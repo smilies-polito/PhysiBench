@@ -1,0 +1,1020 @@
+{
+  "format_version": 2,
+  "protocol_seed": 41,
+  "n_protocols": 48,
+  "initial_position_coverage": {
+    "domain_half": 206.0,
+    "grid": 3,
+    "min_cells_per_sector": 5
+  },
+  "protocols": [
+    {
+      "treatment_duration": 0.38102068999577143,
+      "treatment_period": 0.11535959315523758,
+      "xmin": 1.6603672431413519,
+      "xmax": 9.13833434772713,
+      "ymin": 5.77939025285932,
+      "ymax": 6.901326573152672,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          14.278611710674916,
+          4.711446899004329
+        ],
+        "density": 0.824967654043858,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 169.17720319776365,
+        "seed": 1188787719
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.43939451090100756,
+      "treatment_period": 0.0775247103969201,
+      "xmin": 1.49835057407401,
+      "xmax": 7.231696718848061,
+      "ymin": 1.6751077963049055,
+      "ymax": 6.54655200922515,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          6.36058982402465,
+          -10.265971825879625
+        ],
+        "density": 0.7359618426474202,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 186.3118992597631,
+        "seed": 312319141
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.09868878061489439,
+      "treatment_period": 0.07179428521115894,
+      "xmin": 9.008272288740049,
+      "xmax": 1.7774274240083643,
+      "ymin": 2.6656186072379517,
+      "ymax": 2.2531745299622354,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -12.455483678920087,
+          15.192973453175462
+        ],
+        "density": 0.8772218826853679,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 180.41033468313094,
+        "seed": 111995590
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.39945273210039434,
+      "treatment_period": 0.05335576708487866,
+      "xmin": 0.9351965343349522,
+      "xmax": 0.21501747245637803,
+      "ymin": 6.564845852052014,
+      "ymax": 8.595006718845998,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          17.504309690573166,
+          7.138760374527536
+        ],
+        "density": 0.45749639377790363,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 176.9893623993146,
+        "seed": 1201499961
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.807149276627079,
+      "treatment_period": 0.3581018188580733,
+      "xmin": 7.202520136720225,
+      "xmax": 6.820563068582969,
+      "ymin": 8.517089616609328,
+      "ymax": 8.387884058753345,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -0.9123170717069256,
+          2.2072251940655834
+        ],
+        "density": 0.268252978378871,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 194.74120843748284,
+        "seed": 548275385
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.601225553813599,
+      "treatment_period": 0.04973872736721385,
+      "xmin": 9.452851358186713,
+      "xmax": 2.2060940740546386,
+      "ymin": 3.6319678078160655,
+      "ymax": 4.5965110272134515,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          -8.802016236574422,
+          3.5574261144306085
+        ],
+        "density": 0.6337034774513985,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 189.4462110288497,
+        "seed": 1763568720
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.2769614858720225,
+      "treatment_period": 0.44872480520623453,
+      "xmin": 3.2573907679255196,
+      "xmax": 9.246237994930553,
+      "ymin": 3.798126189980746,
+      "ymax": 8.851183302308774,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          -14.526045730513172,
+          -8.762691488883922
+        ],
+        "density": 0.6536285318297012,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 183.32769805222352,
+        "seed": 2013415587
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.49278699106775326,
+      "treatment_period": 0.060982090340456596,
+      "xmin": 3.842057859606147,
+      "xmax": 7.215960854181357,
+      "ymin": 8.22600580733438,
+      "ymax": 4.472374066616385,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -0.09760884652494184,
+          21.06066552100328
+        ],
+        "density": 0.9149760858475513,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 177.62770979612506,
+        "seed": 829093476
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.029843860705062064,
+      "treatment_period": 0.2947569851148486,
+      "xmin": 9.41703141884873,
+      "xmax": 6.3830614204006135,
+      "ymin": 5.129875653851771,
+      "ymax": 6.497008123978559,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          27.82908548083701,
+          27.171482021144953
+        ],
+        "density": 0.233544346748557,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 170.56218077529078,
+        "seed": 760246559
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.21411592276168911,
+      "treatment_period": 0.19964646891479193,
+      "xmin": 9.320814975067735,
+      "xmax": 9.552523963732206,
+      "ymin": 2.8394371384201156,
+      "ymax": 2.5898557047495974,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          12.78639852791374,
+          14.315608365174896
+        ],
+        "density": 0.4235557116371849,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 180.59828588016444,
+        "seed": 1630851670
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.3032256692884151,
+      "treatment_period": 0.39874598566998687,
+      "xmin": 6.915599618173182,
+      "xmax": 2.3904753549084337,
+      "ymin": 5.001321320971099,
+      "ymax": 5.941457185239622,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          20.830941721296107,
+          -10.766247168313434
+        ],
+        "density": 0.3976245313594373,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 174.19039241317347,
+        "seed": 1000870330
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.9399800417515745,
+      "treatment_period": 0.4129941402940637,
+      "xmin": 0.5431738950702947,
+      "xmax": 8.257519006642617,
+      "ymin": 7.164539904670852,
+      "ymax": 7.081759015850819,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          3.1669604389627963,
+          -2.123404090100184
+        ],
+        "density": 0.5988528509285983,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 187.8600931763268,
+        "seed": 115112713
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.5797323969919931,
+      "treatment_period": 0.213849611087095,
+      "xmin": 0.16345331235350535,
+      "xmax": 1.657159467996402,
+      "ymin": 6.154992022649166,
+      "ymax": 4.005767416096898,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          1.0637632660036473,
+          -16.309968090069024
+        ],
+        "density": 0.858871769005219,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 182.75769039621258,
+        "seed": 114095538
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.6220701860179986,
+      "treatment_period": 0.27847004594788743,
+      "xmin": 5.255384424854345,
+      "xmax": 2.4626142819058963,
+      "ymin": 7.257478996084229,
+      "ymax": 0.44276762954448046,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          7.836600608491061,
+          -0.4311976024103146
+        ],
+        "density": 0.6542714985487634,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 179.32136711116692,
+        "seed": 1405918664
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.18967832900173442,
+      "treatment_period": 0.09029340102000544,
+      "xmin": 4.844562939355358,
+      "xmax": 7.541350994908483,
+      "ymin": 8.028009752586257,
+      "ymax": 8.533379052302863,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -18.642756718822262,
+          -19.227696386814646
+        ],
+        "density": 0.84477941433665,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 150.83852585915125,
+        "seed": 1885248243
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.6696663308040557,
+      "treatment_period": 0.37622706114420257,
+      "xmin": 3.72229863047715,
+      "xmax": 7.9491048439654435,
+      "ymin": 0.8502157086002271,
+      "ymax": 3.7062171391507484,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          -3.5880238705755474,
+          -19.792754111029357
+        ],
+        "density": 0.9315961604678009,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 158.01948750910663,
+        "seed": 1506743277
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.8428572417383176,
+      "treatment_period": 0.15770459662420894,
+      "xmin": 9.030865276124514,
+      "xmax": 3.1299868466959033,
+      "ymin": 8.367095367289767,
+      "ymax": 1.949429143409559,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          0.9966380678888029,
+          0.505383940235175
+        ],
+        "density": 0.9170846582394072,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 198.6830140740202,
+        "seed": 1820287782
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.9638014638422574,
+      "treatment_period": 0.13770962330003395,
+      "xmin": 8.49887288617886,
+      "xmax": 7.7966722304928595,
+      "ymin": 3.4586964532159934,
+      "ymax": 1.6818709487379424,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          6.22059176428888,
+          -2.1908687192599086
+        ],
+        "density": 0.7268515899926351,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 188.57158963758718,
+        "seed": 2028854014
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.5725934706035707,
+      "treatment_period": 0.08066912704717782,
+      "xmin": 9.379584137048843,
+      "xmax": 8.032453791256644,
+      "ymin": 0.25510741425048944,
+      "ymax": 2.7587271125958623,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          13.304923512492586,
+          -17.63414962333232
+        ],
+        "density": 0.4006223256962378,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 159.66390029781903,
+        "seed": 227672539
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.27059593264686665,
+      "treatment_period": 0.0462352710492257,
+      "xmin": 8.454859350944089,
+      "xmax": 9.948654664509666,
+      "ymin": 3.0536616709914632,
+      "ymax": 4.049712633811367,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          28.265685764679567,
+          -7.913459868277307
+        ],
+        "density": 0.8305050099769071,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 168.68784638045463,
+        "seed": 52449304
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.41990849118715057,
+      "treatment_period": 0.11059277518795008,
+      "xmin": 8.268359393081465,
+      "xmax": 0.6135791015805026,
+      "ymin": 6.110477102496822,
+      "ymax": 0.21224887468460185,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          -23.845091629119974,
+          3.8366921887836867
+        ],
+        "density": 0.9703499583734885,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 171.0534198917728,
+        "seed": 2126506614
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.9817459422759852,
+      "treatment_period": 0.3642608229804273,
+      "xmin": 6.342223316781553,
+      "xmax": 4.573130358538338,
+      "ymin": 0.8233732394959647,
+      "ymax": 8.932043592019635,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          8.589768010605795,
+          8.840511162163441
+        ],
+        "density": 0.8158242223857006,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 190.63430754765469,
+        "seed": 393983027
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.08688142856458592,
+      "treatment_period": 0.3410718834687961,
+      "xmin": 2.743297923515037,
+      "xmax": 9.693949254675857,
+      "ymin": 3.8798895679728,
+      "ymax": 8.954320701513762,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          4.485628751174314,
+          -15.78508154207762
+        ],
+        "density": 0.9383023668226651,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 180.91688595386694,
+        "seed": 657348276
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.38489713038849627,
+      "treatment_period": 0.23524137288238728,
+      "xmin": 3.7059780759978986,
+      "xmax": 9.555512933973183,
+      "ymin": 9.193306720775857,
+      "ymax": 8.985465231772569,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -6.59360135149257,
+          -9.882592920937707
+        ],
+        "density": 0.9879429616678499,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 184.3569396781965,
+        "seed": 682944324
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.7985832487803978,
+      "treatment_period": 0.24267604757962352,
+      "xmin": 7.357588714977483,
+      "xmax": 2.4467160942939947,
+      "ymin": 2.2360667705702575,
+      "ymax": 0.26043383994173386,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -21.56649658998012,
+          -28.640660754489765
+        ],
+        "density": 0.6669180751284969,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 156.43927342619008,
+        "seed": 749740908
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.08113808990990268,
+      "treatment_period": 0.03646762876052284,
+      "xmin": 7.045796806595962,
+      "xmax": 1.117926521727468,
+      "ymin": 3.5258981323045067,
+      "ymax": 1.475744254195157,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -0.18301183025324014,
+          0.6082289144058133
+        ],
+        "density": 0.31662349034156567,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 199.32337711754147,
+        "seed": 860430410
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.0833670642056944,
+      "treatment_period": 0.08057327474276943,
+      "xmin": 0.6816685338586848,
+      "xmax": 7.171360586405088,
+      "ymin": 2.4208078192449065,
+      "ymax": 2.125776130844651,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -32.51695956817651,
+          0.7382028405909509
+        ],
+        "density": 0.5326875775883995,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 160.92831987569886,
+        "seed": 2052763095
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.44556957095571414,
+      "treatment_period": 0.4552771909035141,
+      "xmin": 7.826959072524254,
+      "xmax": 6.243967396305871,
+      "ymin": 3.039662774517269,
+      "ymax": 9.40104522522189,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -11.633680874689329,
+          -1.3768960590467536
+        ],
+        "density": 0.8877901801671222,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 172.3468106804634,
+        "seed": 97951321
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.8167090485997227,
+      "treatment_period": 0.4603149083215432,
+      "xmin": 2.30640084213368,
+      "xmax": 3.462612635078691,
+      "ymin": 1.1164443597599483,
+      "ymax": 2.896803638937351,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          6.927946272989129,
+          -4.119543364490687
+        ],
+        "density": 0.2047135562612672,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 192.80626559250754,
+        "seed": 1119342635
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.7488989149339771,
+      "treatment_period": 0.3350211222423778,
+      "xmin": 5.925715373868225,
+      "xmax": 9.243800123723972,
+      "ymin": 5.940223239335118,
+      "ymax": 5.0352013458093134,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          2.9299686110904553,
+          -8.968618160030122
+        ],
+        "density": 0.7120503791007597,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 187.014524675538,
+        "seed": 985321860
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.017640365519419166,
+      "treatment_period": 0.22069237602463582,
+      "xmin": 2.4665076430633293,
+      "xmax": 4.0832070975201535,
+      "ymin": 8.3667602644491,
+      "ymax": 9.63828510253163,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          5.794010003042967,
+          -7.396124119444081
+        ],
+        "density": 0.47615360132070095,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 187.64747449638799,
+        "seed": 1861507883
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.03395978199310623,
+      "treatment_period": 0.16362164383927053,
+      "xmin": 8.355354290712885,
+      "xmax": 4.018766261805231,
+      "ymin": 0.5720746418283551,
+      "ymax": 4.7006942368787055,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          -4.513185465353223,
+          -6.782352690074572
+        ],
+        "density": 0.6275347855337895,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 189.78726991304293,
+        "seed": 2016449574
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.4468469502861995,
+      "treatment_period": 0.3848618571256391,
+      "xmin": 2.3825948542077082,
+      "xmax": 4.820342474053314,
+      "ymin": 7.60375075199185,
+      "ymax": 0.9033335889272143,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          -30.59818043270669,
+          -9.903680215787372
+        ],
+        "density": 0.8713271359311452,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 165.39263131126484,
+        "seed": 635516216
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.5938446101835348,
+      "treatment_period": 0.49707361110452253,
+      "xmin": 9.59750282293479,
+      "xmax": 8.28067379074695,
+      "ymin": 3.233835873861186,
+      "ymax": 8.467143790974125,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          -2.0336962350268686,
+          -3.3785815727438284
+        ],
+        "density": 0.6365939164259002,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 196.55316493330457,
+        "seed": 300738445
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.8103317773644836,
+      "treatment_period": 0.35311195982378796,
+      "xmin": 4.584919596243058,
+      "xmax": 0.06092857811601404,
+      "ymin": 7.117363706790874,
+      "ymax": 7.2382116255926,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          3.696995913697741,
+          6.106143849803541
+        ],
+        "density": 0.3476119763050942,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 183.47865350191984,
+        "seed": 2004818411
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.7652296135958903,
+      "treatment_period": 0.07869276794567515,
+      "xmin": 7.742334611140343,
+      "xmax": 1.772480531407531,
+      "ymin": 9.796227726143613,
+      "ymax": 0.32187622319193254,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -14.711893438507087,
+          4.592315124966653
+        ],
+        "density": 0.41243374306160474,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 156.02355875144485,
+        "seed": 71866872
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.05477211527236148,
+      "treatment_period": 0.09298199918099603,
+      "xmin": 2.762825102965568,
+      "xmax": 4.501297632201239,
+      "ymin": 4.651580224989431,
+      "ymax": 9.081606004051832,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -4.20612466624884,
+          -38.103391007561854
+        ],
+        "density": 0.22975981495999795,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 161.7987481106284,
+        "seed": 1488514303
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.651525494427732,
+      "treatment_period": 0.42503105102763195,
+      "xmin": 5.094242134778373,
+      "xmax": 4.164838741420328,
+      "ymin": 1.9559427545545949,
+      "ymax": 9.185774178886989,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          -7.600022616729964,
+          -1.2748119689962856
+        ],
+        "density": 0.7152143047531789,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 187.910909806522,
+        "seed": 1113926050
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.505129830322531,
+      "treatment_period": 0.24104083774911084,
+      "xmin": 0.6803929536293907,
+      "xmax": 0.6437306216948369,
+      "ymin": 2.6855386907668177,
+      "ymax": 6.763830456135937,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -17.547176218509215,
+          18.13431908900391
+        ],
+        "density": 0.7153779645702454,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 173.22548651200043,
+        "seed": 134393172
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.8058393074511455,
+      "treatment_period": 0.1515532654971734,
+      "xmin": 7.752383111909684,
+      "xmax": 7.497989803475327,
+      "ymin": 9.515237128200635,
+      "ymax": 4.1446219422527655,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -15.824830633410224,
+          16.806137822875883
+        ],
+        "density": 0.7430355593937732,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 171.27933260669712,
+        "seed": 468945618
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.7769901008136719,
+      "treatment_period": 0.45085695604307136,
+      "xmin": 5.811535642543312,
+      "xmax": 5.406974282197302,
+      "ymin": 0.1812832049656743,
+      "ymax": 8.638872821504885,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          7.301503861264507,
+          -5.483483984341806
+        ],
+        "density": 0.6813307273118394,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 184.45092154111921,
+        "seed": 1993116607
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.7245819195765477,
+      "treatment_period": 0.16744913563524277,
+      "xmin": 9.946367096513127,
+      "xmax": 6.708034649312058,
+      "ymin": 2.402096852054277,
+      "ymax": 8.080698852003584,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          4.851435446003631,
+          -1.782732255259317
+        ],
+        "density": 0.8047850827608798,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 191.82425646630466,
+        "seed": 551523506
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.8223360800900987,
+      "treatment_period": 0.10755876214988924,
+      "xmin": 9.864164515257842,
+      "xmax": 5.7559142387842535,
+      "ymin": 9.087110787437476,
+      "ymax": 5.169975299492705,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          -0.6717909398063,
+          22.802085960896086
+        ],
+        "density": 0.4233444989780214,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 164.54788313935006,
+        "seed": 359764853
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.7317231151904816,
+      "treatment_period": 0.3940018615504881,
+      "xmin": 5.273410835113114,
+      "xmax": 7.085486534294773,
+      "ymin": 6.354308330504903,
+      "ymax": 4.153314570361931,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          12.977700332946057,
+          -16.94934489192477
+        ],
+        "density": 0.9337747120892601,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 179.76813858771732,
+        "seed": 8225832
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.1046927619857968,
+      "treatment_period": 0.3220774058005459,
+      "xmin": 0.6603894853264047,
+      "xmax": 1.3183366506840233,
+      "ymin": 0.7950515486428844,
+      "ymax": 9.52610211020253,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          -1.8120223137459592,
+          1.010828464611187
+        ],
+        "density": 0.5790358808413734,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 196.8813854878301,
+        "seed": 937334532
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.26289946271015774,
+      "treatment_period": 0.4499047551690968,
+      "xmin": 9.126411548287999,
+      "xmax": 2.276500921145809,
+      "ymin": 9.089965987621921,
+      "ymax": 4.186669356873516,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          -10.300182667811901,
+          -4.198339948482889
+        ],
+        "density": 0.4934492394767297,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 179.31147244265455,
+        "seed": 939365996
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.7029217063755067,
+      "treatment_period": 0.4162202336416337,
+      "xmin": 6.577484148029483,
+      "xmax": 9.62465259191329,
+      "ymin": 7.645896232825398,
+      "ymax": 0.0032964084300213248,
+      "initial_positions": {
+        "type": "square",
+        "center": [
+          3.136590017779028,
+          -2.961741040093349
+        ],
+        "density": 0.8485960511125339,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 182.28131683122598,
+        "seed": 344715475
+      },
+      "absolute": false
+    },
+    {
+      "treatment_duration": 0.5845401484901558,
+      "treatment_period": 0.11203359402361945,
+      "xmin": 2.7599934159980766,
+      "xmax": 8.831959886257316,
+      "ymin": 1.8290687948871232,
+      "ymax": 8.31739327819006,
+      "initial_positions": {
+        "type": "circle",
+        "center": [
+          0.9083352402831242,
+          6.966124595866747
+        ],
+        "density": 0.503698710825855,
+        "cell_type": "default",
+        "mode": "sparse",
+        "length": 192.87308852719877,
+        "seed": 2013460776
+      },
+      "absolute": false
+    }
+  ]
+}
