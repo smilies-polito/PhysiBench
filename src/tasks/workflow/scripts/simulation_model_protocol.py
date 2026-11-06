@@ -82,8 +82,8 @@ class Protocols:
     initial_positions: InitialPosition
     # False (default): treatment_duration/treatment_period sono FRAZIONI (di
     # max_time / del period), come usato dai 48 protocolli di test in
-    # create_boolean_variants.py/make_model_generic.py (Protocols.get_random()
-    # qui sotto) -- comportamento invariato.
+    # online_protocols.json (Protocols.get_random() qui sotto) -- comportamento
+    # invariato.
     # True: treatment_duration/treatment_period sono gia' minuti ASSOLUTI,
     # stesso spazio parametri (5-800/5-200/0-10) usato da
     # data_extraction_hpc.py per i 2000 -- usato da Context in

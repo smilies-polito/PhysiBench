@@ -14,7 +14,7 @@ endif
 ### MaBoSS configuration
 # MaBoSS max nodes. 256 (not the PhysiCell upstream default of 128): PhysiBench
 # reference models go up to 157 nodes (macrophage) before any mutation, and
-# make_generic()/create_boolean_variants.py can add up to MAX_CREATED_NODES=45
+# make_generic() and the mutation operators (mutate()) can add up to MAX_CREATED_NODES=45
 # more (see config.yaml), so the true ceiling is 202 -- 128 is not enough and
 # makes MaBoSS abort with BNException("maximum node count exceeded") instead
 # of failing gracefully (found via physibench_pipeline_smoke_test on

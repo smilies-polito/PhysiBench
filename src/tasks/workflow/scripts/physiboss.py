@@ -305,8 +305,8 @@ def run_protocols_pool(model: ModelParameters, protocols, sim_params: Simulation
     alla volta con LocalPhysiboss.run_local. Comportamento di DEFAULT (non
     un'opzione): sostituisce il ciclo sequenziale che era il collo di
     bottiglia piu' lento della pipeline locale (i 48 protocolli di test
-    online, ripetuti per ogni candidato mutato in create_boolean_variants.py/
-    make_model_generic.py).
+    online, ripetuti per ogni candidato mutato negli stadi vecchi, oggi
+    rimossi, base_pool/pool).
 
     process_fn(index, output_dir_or_None) e' chiamata una volta per
     protocollo, con l'indice ORIGINALE in `protocols` (non l'ordine di
@@ -335,8 +335,8 @@ def run_protocols_pool(model: ModelParameters, protocols, sim_params: Simulation
                 if _lpb.run_isolated_simulation_native(job_dir, project_bin):
                     # LocalPhysiboss.run_local ritorna LocalPhysiboss.OUTPUT_DIR
                     # (la sottocartella "output", non la job dir radice) --
-                    # process_fn (alive_cells() in make_model_generic.py/
-                    # create_boolean_variants.py) si aspetta esattamente
+                    # process_fn (alive_cells() negli stadi vecchi base_pool/
+                    # pool) si aspetta esattamente
                     # quel path per leggere i risultati MultiCellDS. Tornare
                     # job_dir invece della sua sottocartella "output" faceva
                     # fallire *ogni* protocollo con FileNotFoundError dentro

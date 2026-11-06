@@ -719,3 +719,52 @@ def save_to_file(model, filename):
     with open(f"{filename}.cfg", 'w') as file:
         file.write(model.export_cfg())
 
+
+
+# ---------------------------------------------------------------------------
+# Operatori di mutazione. Spostati qui da create_boolean_variants.py (change
+# repo-cleanup-src-data-output) senza modifiche: stesse chiamate a
+# np.random.choice, quindi stessa sequenza di mutazioni a parita' di stato
+# di np.random. MUTATION_P e' una variabile di MODULO: chi usa mutate() deve
+# impostare boolean_model_mutation.MUTATION_P (un "from ... import *" seguito
+# da un assegnamento locale NON la cambia qui).
+# ---------------------------------------------------------------------------
+
+# Global variable for mutation probabilities (set via command line)
+MUTATION_P = None
+
+MUTATION_TYPES = [
+    "switch_nodes_logic",
+    "replace_logical_operator",
+    "replace_node_inside_logic",
+    "negate_subexpression",
+    "add_input_to_logic",
+    "add_new_node",
+    "randomize_node_logic",
+    "randomize_parameter",
+]
+
+def mutate(file, temp_dir, N_ITER, created_nodes=0, max_created_nodes=45):
+    n_added = 0
+    mutation_counts = {t: 0 for t in MUTATION_TYPES}
+    print(f"Mutating {file}")
+    with open(f"{file}.bnd", 'r') as bnd_file:
+        with open(f"{file}.cfg", 'r') as cfg_file:
+            boolean_model = BooleanModel()
+            boolean_model.import_from_bnd(bnd_file, cfg_file)
+            for _ in range(N_ITER):
+                operation = np.random.choice(
+                    [boolean_model.switch_nodes_logic, boolean_model.replace_logical_operator,
+                        boolean_model.replace_node_inside_logic, boolean_model.negate_subexpression,
+                        boolean_model.add_input_to_logic, boolean_model.add_new_node, boolean_model.randomize_node_logic,
+                        boolean_model.randomize_parameter],
+                    p=MUTATION_P)
+                if operation == boolean_model.add_new_node:
+                    if created_nodes+n_added >= max_created_nodes:
+                        continue
+                    n_added += 1
+                operation()
+                mutation_counts[operation.__name__] += 1
+            save_to_file(boolean_model, temp_dir + "/tmp_boolean_model")
+    return n_added, mutation_counts
+

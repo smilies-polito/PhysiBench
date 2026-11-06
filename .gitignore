@@ -1,7 +1,7 @@
 **/.snakemake/
 **__pycache__/
 container.sif
-results/*
+output/*
 data/*
 !data/simulation_dataset/initial_positions.json
 src/bin/physiboss/

@@ -3,27 +3,12 @@
 #--------------------------------------------------#
 
 source_boolean_models_dir: "../../data/reference_models"
-base_pool_dir: "../../data/boolean_models/base_pool"
 mutated_boolean_models_dir: "../../data/boolean_models/mutated"
-# Checkpoint per la ripresa start-and-stop della rule pool. DEVE stare fuori
-# dagli output della rule (mutated_boolean_models_dir e la sua .tmp): Snakemake
-# cancella gli output di una rule prima di rieseguirla -- Job.prepare() chiama
-# remove_existing_output(), che per un output directory() finisce in
-# shutil.rmtree() -- quindi un checkpoint interno viene distrutto prima di
-# poter essere letto e il resume non parte mai (verificato su snakemake 9.14.3).
-pool_checkpoint_path: "../../data/boolean_models/mutated.checkpoint.pkl"
+# Numero di modelli del paper originale: base della quota del livello 2 del
+# clustering, round(target_number_of_models / numero di interfacce tenute).
 target_number_of_models: 2122
+# Interfacce tenute per modello di base (k del livello 1 del clustering).
 NUM_GENERICS_BY_FAMILY: 12
-# Frazione minima della popolazione iniziale che deve restare viva perche' un
-# base model venga accettato. Prima il controllo chiedeva solo che il 5% dei
-# valori della firma fosse non nullo: passavano modelli con 0,1 cellule vive di
-# media, e dei 63 base model generati solo 6 superavano le 20 cellule (mediana
-# 0,0). Quei base model non vitali diventavano i genitori dei 2122 mutanti, e il
-# filtraggio offline (std > 30) non poteva poi trovare niente.
-BASE_POOL_MIN_ALIVE_FRACTION: 0.25
-
-MIN_DISTANCE: 0.15 # Min. distance threshold to the closest existing model
-MAX_TESTED: 200000 # Quit after testing this number of mutations
 
 MUTATION_P: [
     0.15,  #Switch nodes logic
@@ -50,9 +35,9 @@ MAX_MUTATIONS: 2000
 # numero di protocolli o un'altra forma delle dataclass fa abortire il run.
 online_protocols_file: "../../data/boolean_models/online_protocols.json"
 
-PROTOCOL_SEED: 41     # i 48 protocolli di valutazione online (make_model_generic.py, create_boolean_variants.py)
-INTERFACE_SEED: 42    # assegnazione dell'interfaccia generica (make_generic(), solo rule base_pool)
-MUTATION_SEED: 43     # selezione dell'operatore di mutazione e dei nodi coinvolti (rule pool)
+PROTOCOL_SEED: 41     # i 48 protocolli di valutazione online (file rilasciato online_protocols_file)
+INTERFACE_SEED: 42    # estrazione delle interfacce candidate (livello 1 del clustering)
+MUTATION_SEED: 43     # estrazione dei mutanti candidati: numero di mutazioni, operatori e nodi (livello 2)
 SAMPLING_SEED: 44     # generazione di subjects/contexts per il sampling (rule sampling) -- anche il
                        # seed con cui i 215 contesti vengono sottocampionati dalla griglia a 2000
                        # (doe_covering_array.subsample_pairwise_from_pool, vedi Context.get_covering_vector
@@ -79,7 +64,7 @@ REPLICATES: 3
 # Sensitivity Analysis / Sampling                  #
 #--------------------------------------------------#
 
-sampling_dir: "../../results/sampling"
+sampling_dir: "../../output/sampling"
 sampling_number_of_contexts: 215
 
 # Divisione del filtraggio fra due cluster (Polito / Unito). Con entrambi a null
@@ -148,7 +133,7 @@ local_pool_extraction_script_name: "extraction_pool_job.sh"
 #--------------------------------------------------#
 # Filtering of models                              #
 #--------------------------------------------------#
-filtering_output_dir: "../../results/filtering" # Store there filtering related
+filtering_output_dir: "../../output/filtering" # Store there filtering related
 filtered_output_dir: "../../data/boolean_models/benchmark_suite" # Store the final, filtered dataset and a manifest file
 filtered_output_dir_flattened: "../../data/boolean_models/filtered"
 # Le soglie di sensitivity giudicano la MAGNITUDINE della risposta, non la sua
@@ -162,13 +147,13 @@ abs_std_threshold: 30.0    # su std (gia' non-negativa per definizione)
 norm_std_threshold: 0.2    # su |std/media|
 
 # R1.2.a rebuttal (caratterizzazione strutturale del pool, tenuti vs scartati dall'offline filtering)
-resource_characterization_csv: "../../results/resource_characterization/model_characterization.csv"
+resource_characterization_csv: "../../output/resource_characterization/model_characterization.csv"
 
 
 #--------------------------------------------------#
 # Static distance measures                         #
 #--------------------------------------------------#
-static_distance_dir: "../../results/static_distances"
+static_distance_dir: "../../output/static_distances"
 STATIC_DISTANCE_NUM_PROCESSES: 32
 STATIC_DISTANCE_MAX_GRAPHS: -1 # -1 to use all graphs
 STATIC_DISTANCE_GW_RESTARTS: 5 # riavvii casuali per NetworkGW (problema non convesso)
@@ -198,7 +183,7 @@ extraction_remote_script: "/home/(user)/(some_path)/run_job_data_extraction.sh"
 #--------------------------------------------------#
 # Individual Simulations Run                       #
 #--------------------------------------------------#
-simulations_run_base_output: "../../results/simulations_run"
+simulations_run_base_output: "../../output/simulations_run"
 protocol_treatment_duration: 0.5
 protocol_treatment_period: 0.1
 protocol_xmin: 0

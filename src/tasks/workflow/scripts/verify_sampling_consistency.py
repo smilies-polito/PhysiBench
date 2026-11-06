@@ -32,7 +32,7 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--result-dir", required=True,
-                   help="results/sampling/results, con una cartella per simulazione")
+                   help="output/sampling/results, con una cartella per simulazione")
     p.add_argument("--subjects", type=int, nargs="+", required=True,
                    help="indici dei soggetti da controllare")
     p.add_argument("--contexts", type=int, nargs="+",

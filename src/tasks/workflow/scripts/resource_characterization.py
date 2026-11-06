@@ -21,7 +21,7 @@ R1.2.a -- "Technical validation should better characterize the resource":
 R1.4.a -- "Additional information on dataset representativeness":
   - "How much do network sizes vary?"                        -> colonna num_nodes (= R1.2.a)
   - "How many mutations are typically introduced?"            -> colonna n_mutations (vedi
-    load_mutation_counts: richiede che create_boolean_variants.py abbia gia' scritto
+    load_mutation_counts: richiede che lo stadio dei mutanti abbia gia' scritto
     mutation_counts.jsonl -- NON recuperabile per pool generati prima di questa modifica)
   - "How balanced are the seven source-model families?"       -> colonna family (= R1.2.a)
   - "Does the mutation procedure introduce systematic biases?" -> NON operazionalizzato qui
@@ -176,8 +176,8 @@ def load_retained_set(filtered_pool_dir: str):
 
 def load_mutation_counts(mutated_pool_dir: str):
     """
-    Legge mutated_boolean_models_dir/mutation_counts.jsonl (scritto da
-    create_boolean_variants.py ad ogni candidato ACCETTATO, per R1.4.a:
+    Legge mutated_boolean_models_dir/mutation_counts.jsonl (scritto dallo
+    stadio dei mutanti per ogni modello del pool, per R1.4.a:
     "how many mutations are typically introduced") e ritorna
     {(family, variant_id): n_mutations}.
 

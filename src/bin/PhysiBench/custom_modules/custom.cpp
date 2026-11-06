@@ -225,20 +225,7 @@ void post_update_intracellular( Cell* pCell, Phenotype& phenotype, double dt )
 	// a un reset.
 	static int nSub = microenvironment.find_density_index( "input_sub" );
 
-	bool input_node = pCell->phenotype.intracellular->get_boolean_variable_value( "input_sub" );
-	double before = phenotype.molecular.internalized_total_substrates[nSub];
-
 	phenotype.molecular.internalized_total_substrates[nSub] = 0.0;
-
-	double after = phenotype.molecular.internalized_total_substrates[nSub];
-
-	// DEBUG (da togliere prima dei batch): una riga per chiamata a MaBoSS.
-	#pragma omp critical
-	std::cout << "[post_update_intracellular] t=" << PhysiCell_globals.current_time
-	          << " cell=" << pCell->ID
-	          << " input_sub_node=" << input_node
-	          << " internalized_before=" << before
-	          << " internalized_after=" << after << std::endl;
 	return;
 }
 

@@ -3,7 +3,7 @@
 #--------------------------------------------------#
 
 base_pool_dir: "../../../data/boolean_models/base_pool"
-optimization_results_dir: "../../../results/optimization"
+optimization_results_dir: "../../../output/optimization"
 
 #--------------------------------------------------#
 # Remote execution                                 #
