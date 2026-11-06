@@ -52,7 +52,7 @@ The workflow consists of several key stages designed to generate and validate a 
 
 4. **Model Filtering** (rule `filtering`): Discards weakly informative models by analyzing their population-level responses in a set of evaluation functions across the sampled parameter space. Models are retained only if they demonstrate sufficient absolute and relative variability, evaluated via standard deviation and coefficient of variation thresholds.
 
-5. **Static Distance Validation** (rule `static_distances`): Quantifies the true structural diversity of the curated model collection by converting the Boolean rules into graph representations. It calculates pairwise global distance metrics—DeltaCon, Ipsen-Mikhailov, and Quantum Jensen-Shannon Divergence—to ensure topological distinction.
+5. **Static Distance Validation** (rule `static_distances`): Quantifies the true structural diversity of the curated model collection by converting the Boolean rules into graph representations. It calculates pairwise global distance metrics—DeltaCon, Ipsen-Mikhailov, and network Gromov-Wasserstein—to ensure topological distinction.
 
 6. **Multiscale Simulation Extraction** (rule `data_extraction_hpc`): Executes the final, large-scale dataset generation across High-Performance Computing (HPC) resources. It runs a massive grid of parameterizations to extract and save precomputed, time-resolved simulation trajectories for downstream analysis.
 
@@ -106,6 +106,8 @@ You can set up the environment in two ways: using a **Singularity container** (r
 ### Using Singularity (Recommended)
 A Makefile is provided in the root directory to easily build and launch the container with the correct volume bindings.
 
+The simulator version is pinned: the build checks out PhysiCell commit `69a23dbe` (release 1.14.2, 2025-01-31), which ships PhysiBoSS 2.2.3 and downloads MaBoSS v2.5.6. Every build therefore produces the same simulator used to generate the benchmark (`PHYSICELL_COMMIT` in the `makefile`).
+
 To build the container (container.sif):
 
 ```bash
@@ -127,7 +129,7 @@ cd src/data_generation
 If you prefer to work outside Singularity, you can create the environment with Conda using the provided YAML file:
 
 ```bash
-conda env create -f src/tasks/workflow/env/env.yaml
+conda env create -f src/tasks/workflow/env/env.yml
 conda activate <env_name>
 ```
 
@@ -248,12 +250,18 @@ extraction_remote_script: "/home/your-user/.../run_job.sh" # Remote script for t
 **Outputs**: `data/boolean_models/mutated`
 **Config Hyperparameters**:
 - `target_number_of_models`: 2,122
-- `MIN_DISTANCE`: 0.15
+- `MIN_DISTANCE`: 0.15 (novelty threshold on behavioral-signature distance)
 - `MAX_TESTED`: 200,000
-- `MAX_CREATED_NODES`: 45
+- `MAX_CREATED_NODES`: 45 (max new nodes addable per model lineage, via the `add_new_node` operator)
 - `MIN_MUTATIONS`: 10
 - `MAX_MUTATIONS`: 2,000
-- `MUTATION_P`: Probabilities for different mutation operations (Switch nodes logic, replace logical operator, etc.)
+- `MUTATION_P`: probability of each mutation operator per step -- `[0.15, 0.26, 0.228, 0.25, 0.01, 0.002, 0.1, 0.00]`, respectively for `switch_nodes_logic`, `replace_logical_operator`, `replace_node_inside_logic`, `negate_subexpression`, `add_input_to_logic`, `add_new_node`, `randomize_node_logic`, `randomize_parameter`
+- `NUM_TESTING_PROTOCOLS` (hardcoded in `create_boolean_variants.py`/`make_model_generic.py`, not in config.yaml): 48 evaluation protocols per behavioral signature
+- `online_protocols_file`: released JSON holding the exact 48 online-evaluation protocols and their initial cell configurations. It is a pipeline **input**: when the file is present it is read and the protocols are not regenerated, and protocol validation is skipped because the released set was already validated when written. When absent, the set is generated from `PROTOCOL_SEED`, validated, and written to that path. Delete the file to regenerate it deliberately.
+  The file records `format_version`, `protocol_seed` and `n_protocols` alongside the protocols; a mismatch against the running configuration aborts the run naming the offending field, rather than silently reusing a stale set. Increment `PROTOCOL_FILE_FORMAT_VERSION` in `simulation_model_protocol.py` whenever the `Protocols` or `InitialPosition` dataclasses change shape.
+- Workflow seeds (`config.yaml`): `PROTOCOL_SEED` 41 (online protocols and their initial configurations), `INTERFACE_SEED` 42 (interface-node assignment), `MUTATION_SEED` 43 (mutation operators), `SAMPLING_SEED` 44 (sampling subjects/contexts), `EXTRACTION_GRID_SEED` 46 (shared 2,000-context grid)
+- `REPLICATES`: 3 stochastic replicates per (model, context), each with a distinct PhysiCell random seed
+- Adaptive mutation depth (hardcoded in `create_boolean_variants.py`): `n_iter` decays ×0.75 after an accepted candidate and grows ×1.5 after a discarded one, bounded by `MIN_MUTATIONS`/`MAX_MUTATIONS`
 
 ## 3. Sensitivity Analysis & Sampling (`rule sampling`)
 **Description**: Conducts an off-line sensitivity evaluation by simulating the variant models across hundreds of biological contexts. Uses the PhysiBoSS multiscale framework to evaluate each model under distinct combinations of stimulation and spatial parameters.
@@ -264,25 +272,88 @@ extraction_remote_script: "/home/your-user/.../run_job.sh" # Remote script for t
 - `sampling_number_of_subjects`: 2,122
 - `max_jobs_stop`: 480
 - `max_jobs_resume`: 210
+- `sampling_subject_start` / `sampling_subject_end`: `null` -- see below
+
+#### Splitting the filtering run across two clusters
+
+Filtering is the expensive stage (2,122 x 215 x 3 = 1,368,690 simulations), so it can
+be divided between two HPC sites. **Do not divide the pool directory between them.** A
+subject's index is its position in the sorted listing of the pool, so each half would
+number its models from zero: job names and per-subject output files would collide when
+the results are merged. Both sites keep the whole pool, enumerate all of it, and submit
+only their own range of subjects. Numbering stays global, so nothing collides and the
+merge is a plain union.
+
+A model's initial position is derived from its identity -- `(SAMPLING_SEED, family,
+model_name)` -- and not from its position in the enumeration, so it is the same on both
+sites and unaffected by what else the pool contains.
+
+1. **Each site** runs with its own range, and computes no scores:
+
+   ```
+   # site A
+   python3 workflow/scripts/offline_sampling.py 215 2122 <pool> <work> \
+       --subject-start 0 --subject-end 1061 ...
+   # site B
+   python3 workflow/scripts/offline_sampling.py 215 2122 <pool> <work> \
+       --subject-start 1061 --subject-end 2122 ...
+   ```
+
+   Ranges are half-open, so `[0, 1061)` and `[1061, 2122)` are complementary.
+
+2. **Before merging**, compare the derived initial positions. Two sites running
+   different code or a different `--sampling-seed` produce different positions for the
+   same models, and once the results are merged the difference is invisible:
+
+   ```
+   python3 workflow/scripts/offline_sampling.py 215 2122 <pool> <work> \
+       --initial-positions-digest siteA.json          # on each site
+   python3 workflow/scripts/offline_sampling.py 215 2122 <pool> <work> \
+       --compare-digests siteA.json siteB.json        # exits non-zero if they differ
+   ```
+
+3. **Merge** the two `results/` directories into one (a union: job names are unique),
+   then check that nothing was lost between the ranges:
+
+   ```
+   python3 workflow/scripts/offline_sampling.py 215 2122 <pool> <work> --check-merged
+   ```
+
+4. **Compute the scores once**, over the merged results. A partial run deliberately
+   does not write them:
+
+   ```
+   python3 workflow/scripts/offline_sampling.py 215 2122 <pool> <work> --scores-only
+   ```
+
+Trajectory extraction needs none of this: it is split by handing each site a trimmed
+`initial_positions.json` (`--init-pos-json`) and merging the per-model directories,
+because nothing in it is positional.
 
 #### 4. Model Filtering (`rule filtering`)
 **Description**: Discards weakly informative models by analyzing their population-level responses to a set of evaluation functions across the sampled parameter space. Models are retained only if they demonstrate sufficient absolute and relative variability. The subset is thus filtered down to the final 612 structurally and dynamically diverse Boolean regulatory networks.
 **Inputs**: `results/sampling` (plus the mutated string pool)
 **Outputs**: `results/filtering` (statistics and notebook), `data/boolean_models/filtered` (final models)
 **Config Hyperparameters**:
-- `mean_threshold`: 0.0
-- `abs_std_threshold`: 10
-- `norm_std_threshold`: 0.05
+- `mean_threshold`: 0.0 -- applied to `|mean|`
+- `abs_std_threshold`: 30.0 -- applied to the standard deviation
+- `norm_std_threshold`: 0.2 -- applied to `|std / mean|` (coefficient of variation)
+
+All three conditions must hold for **every** one of the nine evaluation functions.
+They test the *magnitude* of a model's response, not its direction: several evaluation
+functions measure a signed spatial deviation, so a negative average response means the
+cell population concentrates inside the target region rather than outside it, and is
+not evidence that the model is unresponsive.
 
 ## 5. Static Distance Validation (`rule static_distances`)
-**Description**: Quantifies the true structural diversity of the curated model collection by converting the Boolean rules into graph representations. Calculates pairwise global distance metrics across models (DeltaCon, Ipsen-Mikhailov, Quantum Jensen-Shannon Divergence) to ensure topological distinction.
+**Description**: Quantifies the true structural diversity of the curated model collection by converting the Boolean rules into graph representations. Calculates pairwise global distance metrics across models -- Ipsen-Mikhailov (undirected, OR-semantics), DeltaCon (union-of-names alignment with isolated-node padding), and network Gromov-Wasserstein (directed and signed, alignment-free) -- to ensure topological distinction.
 **Inputs**: `data/boolean_models/filtered`
 **Outputs**: `results/static_distances`
 **Config Hyperparameters**:
 - `STATIC_DISTANCE_NUM_PROCESSES`: 32
 - `STATIC_DISTANCE_MAX_GRAPHS`: -1 (uses all graphs)
-- `STATIC_DISTANCE_USE_GLOBAL`: 0
-- `STATIC_DISTANCE_MEASURES`: DeltaCon, IpsenMikhailov, QuantumJSD
+- `STATIC_DISTANCE_GW_RESTARTS`: 5 (random restarts for network Gromov-Wasserstein, a non-convex problem)
+- `STATIC_DISTANCE_MEASURES`: DeltaCon, IpsenMikhailov, NetworkGW
 
 ## 6. Multiscale Simulation Extraction (`rule data_extraction_hpc`)
 **Description**: Executes the final, large-scale dataset generation across High-Performance Computing (HPC) resources on 60 representative models. It runs a massive grid of parameterizations to extract and save 120,000 precomputed, time-resolved simulation trajectories for downstream analysis.

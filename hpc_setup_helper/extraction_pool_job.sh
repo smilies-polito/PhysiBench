@@ -1,0 +1,128 @@
+#!/bin/bash
+# Script di sottomissione per il backend "local-pool" della pipeline di
+# estrazione a griglia (data_extraction_hpc.py --backend local-pool).
+#
+# Stesso principio di sampling_pool_job.sh: un job = un CHUNK di
+# simulazioni (non una sola come in run_job_data_extraction.sh). Per ogni
+# simulazione il worker esegue lo stesso ciclo in due passi di
+# run_job_data_extraction.sh (simulazione, poi postprocess.py che produce
+# post_json/), via local_pool_backend.run_isolated_simulation_with_postprocess
+# -- serve quindi lo stesso PYTHON_TOOLS_PATH gia' configurato per
+# run_job_data_extraction.sh (deve contenere postprocess.py).
+#
+# --cpus-per-task va scelto in base al tipo di nodo/partizione target: il
+# numero di worker si adatta comunque a runtime a quanto SLURM alloca
+# davvero (SLURM_CPUS_PER_TASK, vedi local_pool_backend.compute_workers).
+#
+# DA PERSONALIZZARE (come run_job_data_extraction.sh):
+#   - le #SBATCH sotto (partizione, cpus-per-task, mem, time)
+#   - "base", "container_sif", "python_tools_path" qui sotto
+#   - python_tools_path deve contenere SIA postprocess.py/postprocess_time.py
+#     (gia' richiesti da run_job_data_extraction.sh) SIA
+#     local_pool_backend.py/local_pool_chunk_worker.py/
+#     data_extraction_physiboss.py/initial_positions.py (nuovi, nessuno
+#     richiede numpy/scipy -- vedi local_pool_chunk_worker.py)
+
+#SBATCH --job-name=PhysiBench_extraction_pool
+#SBATCH --ntasks=1
+#SBATCH --signal=B:TERM@300
+#SBATCH --cpus-per-task=32
+#SBATCH --mem=64G
+#SBATCH --time=24:00:00
+#SBATCH --output=PhysiBench_extraction_pool_%j.out
+#SBATCH --error=PhysiBench_extraction_pool_%j.err
+
+set -euo pipefail
+
+base="/home/CHANGE_ME/masera/meta_model_rick"       # come in run_job_data_extraction.sh
+container_sif="${base}/container.sif"
+python_tools_path="${base}/tools"                    # stesso path di PYTHON_TOOLS_PATH in run_job_data_extraction.sh
+# Template di config da cui prepare_isolated_job costruisce ogni job dir.
+# Nel container /opt/PhysiCell/config e' un symlink a /mounted/config, che
+# esiste solo DURANTE la simulazione: non puo' fare da sorgente. Le immagini
+# costruite dopo il fix lo hanno anche in /opt/physibench_config_template;
+# questa variabile permette di aggiornarlo senza ricostruire il container.
+export PHYSIBENCH_CONFIG_TEMPLATE="${base}/config_template"
+
+chunk_name="${1:?Usage: extraction_pool_job.sh <chunk_name>}"
+job_path="${base}/jobs/${chunk_name}"
+result_path="${base}/results/${chunk_name}"
+
+echo "SLURM Job ID: $SLURM_JOB_ID"
+echo "Chunk: $chunk_name"
+echo "Started at: $(date)"
+echo "SLURM_CPUS_PER_TASK: ${SLURM_CPUS_PER_TASK:-unset}"
+
+mkdir -p "$result_path"
+
+# --------------------------------------------------------------------------
+# Sopravvivenza al walltime (caso critico: SLURM uccide il job a tempo scaduto).
+#
+# --signal=B:TERM@300 fa arrivare un SIGTERM alla shell di batch 300 s prima
+# del limite. Il worker gira quindi in background con `wait`: un comando in
+# foreground bloccherebbe il trap fino alla propria fine, cioe' fino al
+# SIGKILL, e il trap non servirebbe a niente.
+#
+# harvest() sposta sotto result_path i job gia' completati (ognuno ha il suo
+# finished.ok per-task, indipendente dall'esito del chunk) e scrive il marker
+# di chunk. La invoca ogni via d'uscita -- fine normale, errore, SIGTERM da
+# walltime -- ed e' idempotente, cosi' il client trova sempre il lavoro fatto
+# e risottomette solo cio' che manca davvero.
+#
+# Resta il caso senza rimedio locale: SIGKILL secco, crash del nodo, OOM.
+# Li' non gira nessun trap; a coprirlo e' il client, che rileva il chunk morto
+# via squeue e recupera anche da job_path/jobs.
+# --------------------------------------------------------------------------
+harvested=0
+harvest() {
+    local reason="$1"
+    local code="$2"
+    if [ "$harvested" -eq 1 ]; then return 0; fi
+    harvested=1
+    mkdir -p "$result_path/jobs"
+    mv "$job_path"/jobs/* "$result_path/jobs/" 2>/dev/null || true
+    if [ "$code" -eq 0 ]; then
+        touch "$result_path/finished.ok"
+    else
+        echo "reason=${reason} exit_code=${code}" > "$result_path/finished.err"
+    fi
+    echo "Chunk $chunk_name harvested (${reason}, exit_code=${code}) at $(date)"
+}
+
+on_term() {
+    echo "SIGTERM ricevuto (walltime imminente): raccolgo i job completati ed esco." >&2
+    harvest "walltime" 143
+    exit 143
+}
+trap on_term TERM
+trap 'harvest "exit" $?' EXIT
+
+if command -v apptainer >/dev/null 2>&1; then
+    CONTAINER_RUNTIME="apptainer"
+elif command -v singularity >/dev/null 2>&1; then
+    CONTAINER_RUNTIME="singularity"
+else
+    echo "ERROR: neither apptainer nor singularity is available on this node." >&2
+    exit 127
+fi
+
+# `set -e` e' disattivato attorno al wait: un worker fallito deve passare da
+# harvest(), non far uscire la shell saltando il trap.
+# Il worker gira SUL NODO, non dentro il container: dentro l'immagine non
+# esiste nessun runtime container, e il worker ne lancia uno per ogni
+# simulazione (run_isolated_simulation). Annidare apptainer non e'
+# possibile. Dipende solo dalla stdlib proprio per poter girare con il
+# python3 di sistema del nodo -- nessun numpy/scipy richiesto.
+python3 "${python_tools_path}/local_pool_chunk_worker.py" \
+        --chunk-dir "$job_path" \
+        --pipeline extraction \
+        --container-sif "$container_sif" \
+        --python-tools-path "$python_tools_path" &
+worker_pid=$!
+set +e
+wait "$worker_pid"
+exit_code=$?
+set -e
+
+harvest "done" "$exit_code"
+exit "$exit_code"

@@ -39,7 +39,7 @@ class Operator:
     def mutate_operator(self):
         if (self.node_2 is None):
             raise Exception("Cannot mutate unary operator")
-        self.operator = np.random.choice(list(set(['&', '|', '+', '-', '*', '/'])-set([self.operator])))
+        self.operator = np.random.choice(sorted(set(['&', '|', '+', '-', '*', '/']) - set([self.operator])))
     def replace_child(self, new_child):
         if (self.node_2 is None):
             self.node_1 = new_child
@@ -275,6 +275,11 @@ class BooleanModel:
         self.nodes = {}
         self.variables = {}
         self.additional = []
+        # R3.3.a rebuttal: quale nodo del modello sorgente ricopre ciascun ruolo
+        # di interfaccia. Popolato da make_generic(); None finche' non e' stata
+        # chiamata. Serve a poter documentare l'assegnazione senza rigenerare il
+        # base pool (l'informazione altrimenti si perde nella rinomina).
+        self.interface_assignment = None
 
     def to_conjunctive_form(self):
         def recursive_to_conjunctive(node):
@@ -394,6 +399,12 @@ class BooleanModel:
                 self.nodes[name] = node
 
     def to_graph_matrix(self, shuffle_nodes=False):
+        """Ritorna (matrix, names): la matrice di adiacenza firmata (+1 attivante,
+        -1 inibente) e la lista dei nomi dei nodi nello stesso ordine di riga/
+        colonna usato per costruirla. I nomi servono all'allineamento per nome
+        richiesto da DeltaCon (matrix[i][j] da solo non basta a sapere quale
+        nodo reale sia l'indice i di un modello diverso -- l'indice e' solo
+        l'ordine di dichiarazione nel .bnd, non un identificatore stabile)."""
         num_nodes = len(self.nodes.keys())
         nodes = list(self.nodes.items())
         if shuffle_nodes:
@@ -409,7 +420,7 @@ class BooleanModel:
             elif isinstance(logic, Operator):
                 if (logic.operator == '&'):
                     add_edge_recursive(node_index, logic.node_1, m)
-                    add_edge_recursive(node_index, logic.node_2, m) 
+                    add_edge_recursive(node_index, logic.node_2, m)
                 elif (logic.operator == "!"):
                     add_edge_recursive(node_index, logic.node_1, -m)
                 else:
@@ -419,7 +430,7 @@ class BooleanModel:
         for name, node in nodes:
             node_index = nodes_to_index[name]
             add_edge_recursive(node_index, node.logic)
-        return matrix
+        return matrix, [name for name, _ in nodes]
 
 
     
@@ -517,38 +528,63 @@ class BooleanModel:
             expressions += f"\tDown: {node.down}\n"
         return f"""Model:\n{nodes}\n{variables}\n{expressions}"""
 
+    # Ruolo di interfaccia -> nomi di nodo gia' esistenti che possono ricoprirlo.
+    # Il primo nome trovato nel modello viene riusato e rinominato nel nome
+    # canonico (la chiave); se nessuno e' presente si rinomina un nodo a caso.
+    #
+    # L'alias "TNF" per l'input: se il modello sorgente ha gia' un nodo TNF
+    # (tnf_cell_fate) deve essere lui a ricevere il ruolo input_sub, non un
+    # nodo a caso. Il mapping in PhysiCell_settings.xml inietta il substrato
+    # TNF direttamente nel nodo input_sub (nessun rename a run time).
+    INTERFACE_ALIASES = {
+        "input_sub": ["input_sub", "TNF"],
+        "Survival":  ["Survival"],
+        "Apoptosis": ["Apoptosis"],
+        "NonACD":    ["NonACD"],
+    }
+
     def make_generic(self):
-        remove_nodes = max(0, len(self.nodes.values())-63)
-        nodes_to_remove = np.random.choice(list(self.nodes.values()), remove_nodes, replace=False)
-        for n in nodes_to_remove:
-            del self.nodes[n.name]
-            n.replaced = np.random.choice(list(self.nodes.values()), 1, replace=False)[0]
-        # 1- Choose input node and set it as input_sub
-        # 2- Choose output node and set it as Survival
-        # 3- One random node becomes sec_activator
-        input_node, output_node, sec_activator, Apoptosis, NonACD = np.random.choice(list(self.nodes.values()), 5, replace=False)
-        del self.nodes[input_node.name]
-        input_node.name = "input_sub"
-        input_node.logic = input_node
-        self.nodes["input_sub"] = input_node
-        del self.nodes[output_node.name]
-        output_node.name = "Survival"
-        self.nodes["Survival"] = output_node
-        del self.nodes[sec_activator.name]
-        sec_activator.name = "sec_activator"
-        self.nodes["sec_activator"] = sec_activator
+        # Assign the standard interface: 1 input (input_sub) + 3 outputs (Survival, Apoptosis, NonACD).
+        # Reuse an existing node with the target name (or one of its aliases) if present;
+        # otherwise rename a random node.
+        interface_names = list(BooleanModel.INTERFACE_ALIASES.keys())
+        # Nessun nome riservato puo' essere estratto a caso per un altro ruolo,
+        # altrimenti un ruolo processato prima potrebbe consumare il nodo che
+        # serve a uno processato dopo.
+        reserved = {n for names in BooleanModel.INTERFACE_ALIASES.values() for n in names}
+        self.interface_assignment = {}
+        for target in interface_names:
+            existing = next(
+                (self.nodes[name] for name in BooleanModel.INTERFACE_ALIASES[target] if name in self.nodes),
+                None
+            )
+            if existing is not None:
+                node = existing                                 # reuse existing node (target name or alias)
+            else:
+                candidates = [n for n in self.nodes.values() if n.name not in reserved]
+                node = np.random.choice(candidates)             # otherwise pick a random unused node
+            self.interface_assignment[target] = {
+                "source_node": node.name,                       # nome nel modello sorgente, prima della rinomina
+                "reused": existing is not None,                 # False = nodo scelto a caso, senza significato biologico
+            }
+            if node.name != target:
+                del self.nodes[node.name]
+                node.name = target
+                self.nodes[target] = node
+            if target == "input_sub":
+                node.logic = node                               # input is a free/controllable node
 
-        del self.nodes[NonACD.name]
-        NonACD.name = "NonACD"
-        self.nodes["NonACD"] = NonACD
-        del self.nodes[Apoptosis.name]
-        Apoptosis.name = "Apoptosis"
-        self.nodes["Apoptosis"] = Apoptosis
-
+        # Parametri di run MaBoSS scritti nel .cfg. Sotto PhysiBoSS contano
+        # poco: max_time viene sovrascritto a ogni aggiornamento con
+        # intracellular_dt/scaling (maboss_network.cpp:127) e time_tick, con
+        # discrete_time=0, e' solo la griglia temporale delle distribuzioni
+        # del run batch di MaBoSS, che PhysiBoSS non usa (a noi serve solo lo
+        # stato finale della traiettoria). Lasciato al default MaBoSS (0.5)
+        # invece di 0.01 perche' non e' una scelta.
         self.additional = [
             "sample_count=1;",
             "max_time=1;",
-            "time_tick=.01;",
+            "time_tick=0.5;",
             "discrete_time=0;",
             "use_physrandgen=FALSE;",
             "seed_pseudorandom=37;",

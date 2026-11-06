@@ -2,7 +2,7 @@ import csv
 from dataclasses import dataclass
 import math
 import random
-from typing import List, Tuple
+from typing import List, Tuple, Optional
 import sys
 
 
@@ -40,6 +40,7 @@ class InitialPosition:
     cell_type: int = 0 #Se vogliamo usare + booleani 
     mode: str = "sparse" #dense, sparse, contour
     length: float = 0.0 #Lato del quadrato o raggio del cerchio
+    seed: Optional[int] = None
 
     def stick_to_limits(self):
         cx, cy = self.center
@@ -54,7 +55,8 @@ class InitialPosition:
         self.center = (cx, cy)
         return self
 
-    def get_random():
+    @staticmethod
+    def get_random(seed: Optional[int] = None):
         # Generate a random length or radius
         length = random.uniform(50, (X_MAX - X_MIN) / 2.6)
         # Generate a random center within the domain boundaries
@@ -72,7 +74,8 @@ class InitialPosition:
             density=density,
             cell_type=cell_type,
             mode=mode,
-            length=length
+            length=length,
+            seed=seed
         )
     def get_cells(self) -> List[Cell]:
         if self.type == "circle":
@@ -81,7 +84,8 @@ class InitialPosition:
                 radius=self.length,
                 density=self.density,
                 cell_type=self.cell_type,
-                mode=self.mode
+                mode=self.mode,
+                seed=self.seed
             )
         elif self.type == "square":
             return fill_square(
@@ -89,7 +93,8 @@ class InitialPosition:
                 half=self.length,
                 density=self.density,
                 cell_type=self.cell_type,
-                mode=self.mode
+                mode=self.mode,
+                seed=self.seed
             )
         else:
             raise ValueError("Type must be 'circle' or 'square'.")
@@ -101,7 +106,8 @@ def fill_circle(
     spacing: float = SPACING_DEFAULT,
     density: float = 0.1,
     cell_type: int = 0,
-    mode: str = "sparse"
+    mode: str = "sparse",
+    seed: Optional[int] = None
 ) -> List[Cell]:
     
     if density < 0 or density > 1:
@@ -148,8 +154,9 @@ def fill_circle(
         if density == 1:
             cells = possible_cells
         else:
+            rng = random.Random(seed) if seed is not None else random
             n_cells = int(density * max_n_cells)
-            cells = random.sample(possible_cells, n_cells)
+            cells = rng.sample(possible_cells, n_cells)
                     
     elif mode == "contour":
         for cell in possible_cells:
@@ -172,7 +179,8 @@ def fill_square(
     spacing: float = SPACING_DEFAULT,
     density: float = 0.1,
     cell_type: int = 0,
-    mode: str = "sparse"
+    mode: str = "sparse",
+    seed: Optional[int] = None
 ) -> List[Cell]:
     
     if density < 0 or density > 1:
@@ -209,8 +217,9 @@ def fill_square(
         if density == 1:
             cells = possible_cells
         else:
+            rng = random.Random(seed) if seed is not None else random
             n_cells = int(density * max_n_cells)
-            cells = random.sample(possible_cells, n_cells)
+            cells = rng.sample(possible_cells, n_cells)
 
     elif mode == "contour":
 

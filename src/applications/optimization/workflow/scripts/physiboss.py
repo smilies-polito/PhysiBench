@@ -83,8 +83,7 @@ class LocalPhysiboss:
             # Booleans were built for a different version of physiboss with 2 different nodes names.
             with open(file_path, 'r') as f:
                 content = f.read()
-            content = content.replace("TNF", "TNFOLD")
-            content = content.replace("input_sub", "TNF")
+            # Nessun rename dei nodi: il mapping XML usa i nomi generici (input_sub, ...).
             with open(file_path, 'w') as f:
                 f.write(content)
 
@@ -313,8 +312,7 @@ class RemotePhysiboss:
                 # Booleans were built for a different version of physiboss with 2 different nodes names.
                 with open(file_path, 'r') as f:
                     content = f.read()
-                content = content.replace("TNF", "TNFOLD")
-                content = content.replace("input_sub", "TNF")
+                # Nessun rename dei nodi: il mapping XML usa i nomi generici (input_sub, ...).
                 with open(file_path, 'w') as f:
                     f.write(content)
 

@@ -5,8 +5,22 @@
 source_boolean_models_dir: "../../data/reference_models"
 base_pool_dir: "../../data/boolean_models/base_pool"
 mutated_boolean_models_dir: "../../data/boolean_models/mutated"
+# Checkpoint per la ripresa start-and-stop della rule pool. DEVE stare fuori
+# dagli output della rule (mutated_boolean_models_dir e la sua .tmp): Snakemake
+# cancella gli output di una rule prima di rieseguirla -- Job.prepare() chiama
+# remove_existing_output(), che per un output directory() finisce in
+# shutil.rmtree() -- quindi un checkpoint interno viene distrutto prima di
+# poter essere letto e il resume non parte mai (verificato su snakemake 9.14.3).
+pool_checkpoint_path: "../../data/boolean_models/mutated.checkpoint.pkl"
 target_number_of_models: 2122
 NUM_GENERICS_BY_FAMILY: 12
+# Frazione minima della popolazione iniziale che deve restare viva perche' un
+# base model venga accettato. Prima il controllo chiedeva solo che il 5% dei
+# valori della firma fosse non nullo: passavano modelli con 0,1 cellule vive di
+# media, e dei 63 base model generati solo 6 superavano le 20 cellule (mediana
+# 0,0). Quei base model non vitali diventavano i genitori dei 2122 mutanti, e il
+# filtraggio offline (std > 30) non poteva poi trovare niente.
+BASE_POOL_MIN_ALIVE_FRACTION: 0.25
 
 MIN_DISTANCE: 0.15 # Min. distance threshold to the closest existing model
 MAX_TESTED: 200000 # Quit after testing this number of mutations
@@ -25,6 +39,41 @@ MAX_CREATED_NODES: 45 # Max number of new nodes in the mutated model. It prevent
 MIN_MUTATIONS: 10
 MAX_MUTATIONS: 2000
 
+# R3.4.a rebuttal (reviewer 3): seed dedicato per fase, non un unico master
+# seed -- ogni fase risemina random/np.random dal proprio valore, quindi e'
+# riproducibile da sola indipendentemente dall'ordine/numero di chiamate
+# stocastiche fatte dalle fasi precedenti nello stesso processo.
+# R3.4.a rebuttal: i 48 protocolli di valutazione online sono un artefatto
+# RILASCIATO, non rigenerato a ogni run. Il file viene letto se esiste, e
+# scritto (dopo la validazione dei protocolli) se manca. Cancellarlo e' il
+# modo deliberato di rigenerarlo. Un file scritto con un altro seed, un altro
+# numero di protocolli o un'altra forma delle dataclass fa abortire il run.
+online_protocols_file: "../../data/boolean_models/online_protocols.json"
+
+PROTOCOL_SEED: 41     # i 48 protocolli di valutazione online (make_model_generic.py, create_boolean_variants.py)
+INTERFACE_SEED: 42    # assegnazione dell'interfaccia generica (make_generic(), solo rule base_pool)
+MUTATION_SEED: 43     # selezione dell'operatore di mutazione e dei nodi coinvolti (rule pool)
+SAMPLING_SEED: 44     # generazione di subjects/contexts per il sampling (rule sampling) -- anche il
+                       # seed con cui i 215 contesti vengono sottocampionati dalla griglia a 2000
+                       # (doe_covering_array.subsample_pairwise_from_pool, vedi Context.get_covering_vector
+                       # in offline_sampling.py)
+EXTRACTION_GRID_SEED: 46   # R3.5.a rebuttal: UNICO seed condiviso da tutti i 60 modelli per il
+                           # covering array della griglia di estrazione, cosi' i 2000 contesti sono
+                           # identici su tutti i modelli (confronti modello-modello appaiati) invece
+                           # che diversi per modello. Usato ANCHE da rule sampling (stesso valore,
+                           # stessa griglia a 2000 di partenza) per ricavarne i 215 contesti del
+                           # sampling come sottocampione letterale -- non un covering array t=2
+                           # separato -- cosi' i parametri sono uniformati fra le due fasi
+                           # (Sezione 2.2.2 del paper: 5-800/5-200/0-10, 10 livelli equispaziati).
+
+# R3.5.a rebuttal (reviewer 3): repliche stocastiche per contesto (random_seed
+# diverso, stessa combo/context), per stimare la variabilita' dovuta al
+# simulatore -- non cambia il numero di contesti distinti (2000 per
+# l'estrazione, sampling_number_of_contexts per il sampling), li ripete
+# REPLICATES volte ciascuno con un seed diverso. Usato sia da rule sampling
+# che da rule data_extraction_hpc.
+REPLICATES: 3
+
 
 #--------------------------------------------------#
 # Sensitivity Analysis / Sampling                  #
@@ -32,6 +81,18 @@ MAX_MUTATIONS: 2000
 
 sampling_dir: "../../results/sampling"
 sampling_number_of_contexts: 215
+
+# Divisione del filtraggio fra due cluster (Polito / Unito). Con entrambi a null
+# il run copre tutti i subject, come sempre. NON dividere la cartella del pool:
+# l'indice del subject e' la posizione nell'elenco ordinato, quindi entrambi i
+# lati ripartirebbero da zero e i nomi dei job si sovrapporrebbero nel merge.
+# Entrambi i siti enumerano TUTTO il pool e sottomettono solo il proprio range.
+# Prima di unire i risultati: confrontare i digest delle posizioni iniziali
+#   python3 workflow/scripts/offline_sampling.py ... --initial-positions-digest sito.json
+#   python3 workflow/scripts/offline_sampling.py ... --compare-digests a.json b.json
+# Dopo il merge: --check-merged, poi --scores-only.
+sampling_subject_start: null
+sampling_subject_end: null
 sampling_number_of_subjects: 2122
 
 # Remote execution settings (set use_remote to true to enable)
@@ -46,15 +107,62 @@ hpc_script_name: "/home/(user)/(some_path)/run_job.sh"
 max_jobs_stop: 480
 max_jobs_resume: 210
 
+# Backend di esecuzione, condiviso da rule sampling e rule data_extraction_hpc:
+#   "local-pool" (DEFAULT): pochi job SLURM (local_pool_chunk_total), ciascuno
+#     esegue un pool di worker locali su un nodo intero (stile tubulomodel
+#     Morris/Sobol) -- richiede uno script sbatch dedicato pre-configurato
+#     sull'HPC (vedi hpc_setup_helper/sampling_pool_job.sh,
+#     hpc_setup_helper/extraction_pool_job.sh) e local_pool_chunk_worker.py
+#     + local_pool_backend.py pre-deployati a fianco di postprocess.py
+#     (stesso path di PYTHON_TOOLS_PATH gia' usato da run_job_data_extraction.sh).
+#     Validato end-to-end su scala ridotta (physibench_pipeline_smoke_test,
+#     variante nativa senza container) prima di essere promosso a default.
+#   "remote-per-job": un job SLURM per simulazione (use_remote/max_jobs_stop/
+#     max_jobs_resume) -- selezionabile esplicitamente (--backend remote-per-job)
+#     quando lo sbatch dedicato per local-pool non e' ancora configurato
+#     sull'HPC di destinazione.
+execution_backend: "local-pool"
+local_pool_chunk_total: 10   # fallback, se una delle due chiavi sotto manca
+
+# Il chunk giusto e' diverso fra le due fasi, perche' lo e' il volume: il
+# sampling e' 2122 x 215 x 3 = 1.368.690 simulazioni in totale, l'estrazione
+# 2000 x 3 meno i 215 x 3 riusati = 5.355 PER MODELLO. Con lo stesso valore
+# per entrambe, un chunk di sampling non entra nel walltime (a 10 fette sono
+# ~4.600 simulazioni sequenziali per worker, ~150 h contro le 24 disponibili)
+# e verrebbe ucciso e risottomesso sei o sette volte prima di chiudere.
+# Sotto le 80 fette il chunk di sampling supera comunque il walltime.
+# Il numero di fette e' anche il numero di job SLURM in coda insieme: se il
+# cluster ne fa girare meno, gli altri restano PENDING e partono dopo.
+local_pool_sampling_chunk_total: 100    # ~15 h/chunk su 30 worker a 120 s/simulazione
+local_pool_extraction_chunk_total: 24   # ~15 min/chunk per modello
+
+# Nota sui core: cpu_sapphire ha nodi da 96 core, e gli sbatch chiedono
+# --cpus-per-task=32, quindi un nodo ospita TRE chunk. Il numero di fette e'
+# il numero di slot da 32 core, non di nodi. compute_workers ne riserva 2,
+# quindi i worker effettivi per chunk sono 30, non 32: i conti di durata
+# vanno fatti su quello.
+local_pool_poll_interval: 30
+local_pool_sampling_script_name: "sampling_pool_job.sh"
+local_pool_extraction_script_name: "extraction_pool_job.sh"
+
 #--------------------------------------------------#
 # Filtering of models                              #
 #--------------------------------------------------#
 filtering_output_dir: "../../results/filtering" # Store there filtering related
 filtered_output_dir: "../../data/boolean_models/benchmark_suite" # Store the final, filtered dataset and a manifest file
-filtered_output_dir_flattened: "../../data/boolean_models/filtered" 
-mean_threshold: 0.0
-abs_std_threshold: 10 #30.0
-norm_std_threshold: 0.05 #0.2
+filtered_output_dir_flattened: "../../data/boolean_models/filtered"
+# Le soglie di sensitivity giudicano la MAGNITUDINE della risposta, non la sua
+# direzione: diverse funzioni di valutazione misurano uno scostamento spaziale
+# firmato (celle fuori meno celle dentro la regione), quindi una media negativa
+# indica concentrazione dentro la regione, non assenza di risposta. Applicare
+# test dipendenti dal segno rendeva impossibile superare il filtro alle due
+# funzioni Squared, strutturalmente non positive, svuotando l'intersezione.
+mean_threshold: 0.0        # su |media|; esclude solo una media esattamente nulla
+abs_std_threshold: 30.0    # su std (gia' non-negativa per definizione)
+norm_std_threshold: 0.2    # su |std/media|
+
+# R1.2.a rebuttal (caratterizzazione strutturale del pool, tenuti vs scartati dall'offline filtering)
+resource_characterization_csv: "../../results/resource_characterization/model_characterization.csv"
 
 
 #--------------------------------------------------#
@@ -63,11 +171,11 @@ norm_std_threshold: 0.05 #0.2
 static_distance_dir: "../../results/static_distances"
 STATIC_DISTANCE_NUM_PROCESSES: 32
 STATIC_DISTANCE_MAX_GRAPHS: -1 # -1 to use all graphs
-STATIC_DISTANCE_USE_GLOBAL: 0
-STATIC_DISTANCE_MEASURES: 
+STATIC_DISTANCE_GW_RESTARTS: 5 # riavvii casuali per NetworkGW (problema non convesso)
+STATIC_DISTANCE_MEASURES:
     - "DeltaCon"
     - "IpsenMikhailov"
-    - "QuantumJSD"
+    - "NetworkGW"
 
 
 #--------------------------------------------------#

@@ -17,3 +17,17 @@ def print_and_log(value):
     print(value)
     with open(LOG_PATH, "a") as f:
         f.write(value + "\n")
+
+# Finestra temporale della firma comportamentale (fase 0 e fase 1).
+# Il paper dichiara "final six recorded time points"; PHYSIBENCH_SIGNATURE_FRAMES
+# permette di provare altre finestre senza toccare il default: "6" (default),
+# "all" (tutti i frame salvati), o un intero N (ultimi N).
+import os as _os
+import numpy as _np
+
+def signature_window(alive_per_frame):
+    spec = _os.environ.get("PHYSIBENCH_SIGNATURE_FRAMES", "6").strip().lower()
+    a = _np.asarray(alive_per_frame)
+    if spec == "all":
+        return a
+    return a[-int(spec):]

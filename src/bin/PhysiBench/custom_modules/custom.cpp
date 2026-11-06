@@ -129,6 +129,10 @@ void create_cell_types( void )
 	cell_defaults.functions.update_phenotype = phenotype_function; 
 	cell_defaults.functions.custom_cell_rule = custom_function; 
 	cell_defaults.functions.contact_function = contact_function; 
+	// Consumo binario della sostanza internalizzata dopo ogni chiamata a MaBoSS
+	// (vedi post_update_intracellular). L'input del mapping legge
+	// "intracellular input_sub" (accumulo dall'ultima chiamata / volume).
+	cell_defaults.functions.post_update_intracellular = post_update_intracellular; 
 	
 	/*
 	   This builds the map of cell definitions and summarizes the setup. 
@@ -209,6 +213,34 @@ void custom_function( Cell* pCell, Phenotype& phenotype , double dt )
 
 void contact_function( Cell* pMe, Phenotype& phenoMe , Cell* pOther, Phenotype& phenoOther , double dt )
 { return; } 
+
+void post_update_intracellular( Cell* pCell, Phenotype& phenotype, double dt )
+{
+	// Uptake e consumo binari: la cellula assorbe tutto il substrato del suo
+	// voxel (uptake_rate "pozzo" nell'XML), MaBoSS legge l'accumulo dall'ultima
+	// chiamata (segnale "intracellular input_sub"), e qui, subito dopo che gli
+	// output sono stati applicati, l'accumulo viene azzerato. PhysiCell non
+	// consuma mai da solo gli internalizzati (release notes 1.5.0); questo e'
+	// l'equivalente del "digest" di sample_projects/virus_macrophage, ridotto
+	// a un reset.
+	static int nSub = microenvironment.find_density_index( "input_sub" );
+
+	bool input_node = pCell->phenotype.intracellular->get_boolean_variable_value( "input_sub" );
+	double before = phenotype.molecular.internalized_total_substrates[nSub];
+
+	phenotype.molecular.internalized_total_substrates[nSub] = 0.0;
+
+	double after = phenotype.molecular.internalized_total_substrates[nSub];
+
+	// DEBUG (da togliere prima dei batch): una riga per chiamata a MaBoSS.
+	#pragma omp critical
+	std::cout << "[post_update_intracellular] t=" << PhysiCell_globals.current_time
+	          << " cell=" << pCell->ID
+	          << " input_sub_node=" << input_node
+	          << " internalized_before=" << before
+	          << " internalized_after=" << after << std::endl;
+	return;
+}
 
 void treatment_function () 
 {

@@ -29,13 +29,28 @@ def load_json(path: Path) -> Any:
         return json.load(handle)
 
 
-def simulation_id_from_path(path: Path) -> int:
+def simulation_id_from_path(path: Path):
+    """(simulation_ID, replicate) dal nome del file.
+
+    simulation_ID identifica il CONTESTO (1..grid size), replicate quale delle
+    ripetizioni stocastiche di quel contesto e' (1..n). La forma del dataset e'
+    "N contesti ripetuti r volte", non un elenco piatto di simulazioni scorrelate,
+    e l'indirizzamento lo rispecchia: le ripetizioni di un contesto si trovano
+    fissando simulation_ID e variando replicate. Chi aggrega su repliche non deve
+    decodificare niente, e chi vuole isolare la variabilita' stocastica nemmeno.
+    """
     prefix = "input_parameters_"
     suffix = ".json"
     name = path.name
     if not name.startswith(prefix) or not name.endswith(suffix):
         raise ValueError(f"Unexpected input parameters filename: {name}")
-    return int(name[len(prefix):-len(suffix)])
+    stem = name[len(prefix):-len(suffix)]
+    parts = stem.split("_")
+    if len(parts) != 2:
+        raise ValueError(
+            f"Unexpected input parameters filename: {name}. Expected "
+            f"input_parameters_<simulation_ID>_<replicate>.json")
+    return int(parts[0]), int(parts[1])
 
 
 def parse_model_key(model_key: str) -> Tuple[str, str, Optional[str]]:
@@ -64,8 +79,25 @@ def build_manifest(
 
         reference_model, variant_id, model_id = parse_model_key(model_dir.name)
 
+        # R3.1.b rebuttal (reviewer 3): il .bnd/.cfg del modello Boolean --
+        # NON le posizioni iniziali, che restano solo in initial_positions.json
+        # (una per reference_model/variant_ID/model_ID, condivisa dalle 2000
+        # simulazioni di quel modello, elencata li' e non qui per evitare di
+        # ripeterla 2000 volte). data_extraction_hpc.py (load_initial_positions)
+        # copia il .bnd/.cfg del modello in mnt_root/<reference_model>/<variant_ID>.bnd|.cfg
+        # -- stesso file per ogni model_ID/simulation_ID di quella (reference_model,
+        # variant_ID), quindi calcolato una volta sola per cartella, non per simulazione.
+        bnd_path = mnt_root / reference_model / f"{variant_id}.bnd"
+        cfg_path = mnt_root / reference_model / f"{variant_id}.cfg"
+        if not bnd_path.is_file() or not cfg_path.is_file():
+            print(f"Warning: missing .bnd/.cfg for {reference_model}/{variant_id} "
+                  f"(expected at {bnd_path} / {cfg_path}) -- bnd_file/cfg_file will be null "
+                  f"for this model's entries.")
+        bnd_file = str(bnd_path.relative_to(mnt_root)) if bnd_path.is_file() else None
+        cfg_file = str(cfg_path.relative_to(mnt_root)) if cfg_path.is_file() else None
+
         for input_path in sorted(input_dir.glob("input_parameters_*.json")):
-            simulation_id = simulation_id_from_path(input_path)
+            simulation_id, replicate = simulation_id_from_path(input_path)
             # Validate file content is readable, but do not store it in the manifest.
             load_json(input_path)
 
@@ -75,6 +107,9 @@ def build_manifest(
                     "variant_ID": variant_id,
                     "model_ID": model_id,
                     "simulation_ID": simulation_id,
+                    "replicate": replicate,
+                    "bnd_file": bnd_file,
+                    "cfg_file": cfg_file,
                 }
             )
 
@@ -84,6 +119,7 @@ def build_manifest(
             entry["variant_ID"],
             "" if entry["model_ID"] is None else entry["model_ID"],
             entry["simulation_ID"],
+            entry["replicate"],
         )
     )
     return manifest

@@ -1,0 +1,253 @@
+"""
+doe_covering_array.py
+----------------------
+Costruzione della griglia di 6 parametri (treatment_period, treatment_duration,
+xmin, xmax, ymin, ymax) via covering array combinatorio (AETG/Cohen, Dalal,
+Parelius, Patton 1996), invece di campionamento puramente casuale.
+
+Modulo condiviso, estratto da data_extraction_hpc.py (che lo usava per i 2000
+contesti dell'estrazione) cosi' anche offline_sampling.py puo' costruire lo
+STESSO identico spazio parametri/griglia per i 215 contesti del sampling
+(vedi subsample_pairwise_from_pool piu' sotto) -- un'unica fonte di verita'
+per range/livelli, cosi' i due non possono divergere per errore.
+"""
+
+import itertools
+import random
+from typing import List, Tuple
+
+import numpy as np
+
+
+def get_values_and_intermediates(start: float, stop: float, num: int):
+    lin = np.linspace(start, stop, num)
+    mids = [(lin[i] + lin[i + 1]) / 2 for i in range(len(lin) - 1)]
+    return lin.tolist(), mids
+
+
+# 6 parametri, 10 valori equispaziati ciascuno -- stesso range documentato
+# nel paper (Sezione 2.2.2): stimulation duration 5-200, stimulation period
+# 5-800, xmin/xmax/ymin/ymax 0-10, tutti "10 evenly spaced values".
+_DOE_PARAMETERS = None  # inizializzato al primo uso da _doe_parameters()
+
+
+def _doe_parameters():
+    global _DOE_PARAMETERS
+    if _DOE_PARAMETERS is None:
+        treatment_periods, _ = get_values_and_intermediates(5, 800, 10)  # minutes
+        treatment_durations, _ = get_values_and_intermediates(5, 200, 10)  # minutes
+        xmins, _ = get_values_and_intermediates(0, 10, 10)
+        xmaxs, _ = get_values_and_intermediates(0, 10, 10)
+        ymins, _ = get_values_and_intermediates(0, 10, 10)
+        ymaxs, _ = get_values_and_intermediates(0, 10, 10)
+        _DOE_PARAMETERS = [treatment_periods, treatment_durations, xmins, xmaxs, ymins, ymaxs]
+    return _DOE_PARAMETERS
+
+
+def _doe_row_is_valid(row) -> bool:
+    # Unico vincolo reale: treatment_duration (row[1]) <= treatment_period (row[0]).
+    return row[1] <= row[0]
+
+
+def _doe_random_valid_row(rng):
+    params = _doe_parameters()
+    while True:
+        row = tuple(rng.choice(params[c]) for c in range(len(params)))
+        if _doe_row_is_valid(row):
+            return row
+
+
+def _doe_required_tuples(cols):
+    params = _doe_parameters()
+    value_lists = [params[c] for c in cols]
+    req = set()
+    for combo in itertools.product(*value_lists):
+        d = dict(zip(cols, combo))
+        if 0 in d and 1 in d and d[1] > d[0]:
+            continue
+        req.add(combo)
+    return req
+
+
+def _doe_seeded_candidate_row(cols, target_tuple, rng):
+    params = _doe_parameters()
+    n_factors = len(params)
+    fixed = dict(zip(cols, target_tuple))
+    for _ in range(200):
+        row = [fixed.get(c, None) for c in range(n_factors)]
+        for c in range(n_factors):
+            if row[c] is None:
+                row[c] = rng.choice(params[c])
+        row = tuple(row)
+        if _doe_row_is_valid(row):
+            return row
+    return None
+
+
+def build_covering_array(t: int, seed: int, candidates_per_round: int = 60):
+    """
+    Covering array greedy (AETG/Cohen, Dalal, Parelius, Patton 1996), stessa
+    implementazione gia' validata (esaustivamente, prima di essere adottata
+    qui) in covering_array_grid_size.py: garantisce che ogni combinazione
+    valida di t colonne su 6 compaia almeno una volta fra le righe generate,
+    invece di sperare che un campionamento random ce la faccia per caso.
+    """
+    params = _doe_parameters()
+    n_factors = len(params)
+    rng = random.Random(seed)
+    column_subsets = list(itertools.combinations(range(n_factors), t))
+    uncovered = {cols: _doe_required_tuples(cols) for cols in column_subsets}
+
+    rows = []
+    while sum(len(s) for s in uncovered.values()) > 0:
+        best_row, best_gain = None, -1
+        for _ in range(candidates_per_round):
+            if rng.random() < 0.7:
+                nonempty = [c for c in column_subsets if uncovered[c]]
+                cols = rng.choice(nonempty)
+                target = rng.choice(sorted(uncovered[cols]))
+                cand = _doe_seeded_candidate_row(cols, target, rng)
+                if cand is None:
+                    continue
+            else:
+                cand = _doe_random_valid_row(rng)
+
+            gain = sum(
+                1 for cols in column_subsets
+                if tuple(cand[c] for c in cols) in uncovered[cols]
+            )
+            if gain > best_gain:
+                best_gain, best_row = gain, cand
+
+        if best_row is None or best_gain <= 0:
+            remaining = sum(len(s) for s in uncovered.values())
+            raise RuntimeError(
+                f"Covering array bloccato con {remaining} tuple ancora scoperte, "
+                f"nessun candidato utile in {candidates_per_round} tentativi."
+            )
+
+        rows.append(best_row)
+        for cols in column_subsets:
+            uncovered[cols].discard(tuple(best_row[c] for c in cols))
+
+    return rows
+
+
+def verify_covering_array(rows, t: int):
+    """Verifica ESAUSTIVA indipendente dalla costruzione -- non ci si fida del conteggio interno del greedy."""
+    for cols in itertools.combinations(range(len(_doe_parameters())), t):
+        req = _doe_required_tuples(cols)
+        covered = set(tuple(row[c] for c in cols) for row in rows)
+        if req - covered:
+            return False
+    return True
+
+
+def build_combinations_topN(N: int, seed: int, t: int = 3) -> List[Tuple[float, float, float, float, float, float]]:
+    """
+    Griglia costruita per copertura combinatoria (DoE, Cohen/Dalal/Parelius/
+    Patton 1996) invece che a campionamento casuale: garantisce che ogni
+    combinazione di t=3 parametri (3-way coverage) compaia almeno una volta,
+    invece di affidarsi al caso come faceva random.shuffle(combos)[:N]. Con
+    la griglia attuale (6 fattori x 10 livelli) la 3-way coverage richiede
+    ~1818 righe -- sotto N=2000, quindi ci sta comodamente nel budget
+    esistente.
+
+    seed e' UNICO e condiviso (non diversificato per modello, R3.5.a
+    rebuttal): stesso seed -> stesse identiche righe, per ogni chiamante.
+    """
+    rows = build_covering_array(t=t, seed=seed)
+    if not verify_covering_array(rows, t=t):
+        raise RuntimeError("Covering array costruito non supera la verifica esaustiva -- bug, non procedere.")
+
+    rng = random.Random(seed + 1)
+    seen = set(rows)
+    if len(rows) < N:
+        # Padding: righe valide aggiuntive, senza duplicati, oltre alla
+        # copertura minima gia' garantita.
+        while len(rows) < N:
+            cand = _doe_random_valid_row(rng)
+            if cand not in seen:
+                seen.add(cand)
+                rows.append(cand)
+    elif len(rows) > N:
+        print(f"⚠️ build_combinations_topN: N={N} e' sotto le {len(rows)} righe richieste per "
+              f"la {t}-way coverage -- la copertura combinatoria NON e' garantita con questo N.")
+        rng.shuffle(rows)
+        rows = rows[:N]
+
+    return rows
+
+
+def subsample_pairwise_from_pool(pool_rows, target_n: int, seed: int, t: int = 2):
+    """
+    Seleziona un sottoinsieme di pool_rows -- MAI righe nuove, solo scelte
+    tra quelle gia' presenti in pool_rows -- che raggiunge la copertura
+    t-way (default t=2, "tutte le coppie di parametri"), poi lo completa
+    fino a target_n pescando altre righe, sempre da pool_rows, finche' non
+    se ne raggiunge il numero richiesto.
+
+    Usato per derivare i 215 contesti del sampling come sottocampione
+    LETTERALE dei 2000 dell'estrazione (build_combinations_topN(2000,
+    seed=EXTRACTION_GRID_SEED)), invece di costruire un covering array t=2
+    indipendente: ogni contesto usato nel sampling e' quindi uno dei 2000
+    usati nell'estrazione, non un valore generato da un run separato
+    dell'algoritmo -- nessun numero nuovo viene introdotto.
+
+    Selezione greedy di set-cover: ad ogni passo sceglie, tra le righe del
+    pool NON ancora scelte, quella che copre il maggior numero di tuple
+    t-way ancora scoperte. Il pool viene rimescolato (seed) prima di partire
+    per non favorire sistematicamente le prime righe di pool_rows (che sono
+    nell'ordine in cui il covering array t=3 le ha generate, non casuale).
+    """
+    params = _doe_parameters()
+    n_factors = len(params)
+    column_subsets = list(itertools.combinations(range(n_factors), t))
+    uncovered = {cols: _doe_required_tuples(cols) for cols in column_subsets}
+
+    rng = random.Random(seed)
+    remaining = list(pool_rows)
+    rng.shuffle(remaining)
+
+    selected: List[Tuple] = []
+    while sum(len(s) for s in uncovered.values()) > 0 and remaining:
+        best_idx, best_gain = None, -1
+        for idx, row in enumerate(remaining):
+            gain = sum(
+                1 for cols in column_subsets
+                if tuple(row[c] for c in cols) in uncovered[cols]
+            )
+            if gain > best_gain:
+                best_gain, best_idx = gain, idx
+        if best_gain <= 0:
+            break
+        row = remaining.pop(best_idx)
+        selected.append(row)
+        for cols in column_subsets:
+            uncovered[cols].discard(tuple(row[c] for c in cols))
+
+    still_uncovered = sum(len(s) for s in uncovered.values())
+    if still_uncovered > 0:
+        raise RuntimeError(
+            f"subsample_pairwise_from_pool: il pool fornito ({len(pool_rows)} righe) non copre tutte le "
+            f"{t}-way tuple richieste (ne restano {still_uncovered} scoperte) -- serve un pool piu' grande."
+        )
+
+    if len(selected) > target_n:
+        print(f"⚠️ subsample_pairwise_from_pool: target_n={target_n} e' sotto le {len(selected)} righe "
+              f"servite per la {t}-way coverage dentro questo pool -- la copertura NON e' garantita con questo N.")
+        rng.shuffle(selected)
+        return selected[:target_n]
+
+    # Padding fino a target_n, sempre pescando dal pool (remaining e' gia'
+    # mischiato e non contiene righe gia' selezionate).
+    while len(selected) < target_n and remaining:
+        selected.append(remaining.pop(0))
+
+    if len(selected) < target_n:
+        raise RuntimeError(
+            f"subsample_pairwise_from_pool: pool esaurito ({len(pool_rows)} righe) prima di raggiungere "
+            f"target_n={target_n}."
+        )
+
+    return selected

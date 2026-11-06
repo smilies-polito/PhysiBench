@@ -12,13 +12,19 @@ rule data_extraction_hpc:
         remote_results = config["extraction_remote_results"],
         run_script = config["extraction_remote_script"],
         grid_size = config["extraction_grid_size"],
+        grid_seed = config.get("EXTRACTION_GRID_SEED", 46),
+        replicates = config.get("REPLICATES", 3),
         max_concurrent = config["extraction_max_concurrent"],
         save_time = config["extraction_save_time"],
         max_retries = config["extraction_max_retries"],
         stale_minutes = config["extraction_stale_minutes"],
         init_pos_json = config["extraction_init_pos_json"],
         times_dir = config["extraction_times_dir"],
-        base_output_dir = config["extraction_results_dir"]
+        base_output_dir = config["extraction_results_dir"],
+        backend = config.get("execution_backend", "local-pool"),
+        chunk_total = config.get("local_pool_extraction_chunk_total", config.get("local_pool_chunk_total", 10)),
+        pool_script_name = config.get("local_pool_extraction_script_name", "extraction_pool_job.sh"),
+        poll_interval = config.get("local_pool_poll_interval", 30),
     shell:
         """
         python workflow/scripts/data_extraction_hpc.py \\
@@ -28,6 +34,8 @@ rule data_extraction_hpc:
             --remote-results '{params.remote_results}' \\
             --run-script '{params.run_script}' \\
             --grid-size {params.grid_size} \\
+            --grid-seed {params.grid_seed} \\
+            --replicates {params.replicates} \\
             --max-concurrent {params.max_concurrent} \\
             --save-time {params.save_time} \\
             --max-retries {params.max_retries} \\
@@ -35,7 +43,11 @@ rule data_extraction_hpc:
             --base-mount-path '{params.base_output_dir}' \\
             --init-pos-json '{params.init_pos_json}' \\
             --input-pool {input.filtered_models} \\
-            --times-dir '{params.times_dir}'
+            --times-dir '{params.times_dir}' \\
+            --backend '{params.backend}' \\
+            --chunk-total {params.chunk_total} \\
+            --pool-script-name '{params.pool_script_name}' \\
+            --poll-interval {params.poll_interval}
         """
 
 rule data_extraction_generate_manifest:

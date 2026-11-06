@@ -1,5 +1,10 @@
 # 1- Run sampling required for sensitivity analysis
-# 1- Run sampling required for sensitivity analysis
+# NOTE (Start-and-Stop Resumption):
+# offline_sampling.py persists subjects.csv and contexts.pickle with embedded seeds,
+# skips already completed simulations in results/, and writes evaluation tables atomically.
+# If interrupted with Ctrl+C, re-run with:
+#   snakemake -R sampling --keep-incomplete
+# to resume completed simulation jobs and evaluations cleanly without data corruption.
 rule sampling:
     input:
         pool = config["mutated_boolean_models_dir"],
@@ -16,7 +21,24 @@ rule sampling:
         remote_temp = lambda wildcards: f"--remote-temp-path '{config['remote_temp_path']}'" if config.get("remote_temp_path") else "",
         max_jobs_stop = config.get("max_jobs_stop", 480),
         max_jobs_resume = config.get("max_jobs_resume", 210),
-        hpc_script_name = config.get("hpc_script_name", "")
+        hpc_script_name = config.get("hpc_script_name", ""),
+        backend = config.get("execution_backend", "local-pool"),
+        chunk_total = config.get("local_pool_sampling_chunk_total", config.get("local_pool_chunk_total", 10)),
+        pool_script_name = config.get("local_pool_sampling_script_name", "sampling_pool_job.sh"),
+        poll_interval = config.get("local_pool_poll_interval", 30),
+        sampling_seed = config.get("SAMPLING_SEED", 45),
+        extraction_grid_seed = config.get("EXTRACTION_GRID_SEED", 46),
+        replicates = config.get("REPLICATES", 3),
+        # Range di subject di QUESTO sito. Con entrambi a null il run copre tutto,
+        # esattamente come prima. Servono a dividere il filtraggio fra due cluster
+        # SENZA dividere la cartella del pool: entrambi enumerano tutti i subject
+        # (numerazione globale), ciascuno sottomette il proprio range.
+        subject_range = (
+            (f"--subject-start {config['sampling_subject_start']} "
+             if config.get("sampling_subject_start") is not None else "")
+            + (f"--subject-end {config['sampling_subject_end']} "
+               if config.get("sampling_subject_end") is not None else "")
+        ),
     shell:
         """
         python workflow/scripts/offline_sampling.py \
@@ -31,7 +53,15 @@ rule sampling:
             {params.remote_temp} \
             --max-jobs-stop "{params.max_jobs_stop}" \
             --max-jobs-resume "{params.max_jobs_resume}" \
-            --remote-script-name "{params.hpc_script_name}"
+            --remote-script-name "{params.hpc_script_name}" \
+            --backend "{params.backend}" \
+            --chunk-total "{params.chunk_total}" \
+            --pool-script-name "{params.pool_script_name}" \
+            --poll-interval "{params.poll_interval}" \
+            --sampling-seed "{params.sampling_seed}" \
+            --extraction-grid-seed "{params.extraction_grid_seed}" \
+            --replicates "{params.replicates}" \
+            {params.subject_range}
         """
 
 rule filtering:
@@ -46,7 +76,8 @@ rule filtering:
         norm_std_threshold = config["norm_std_threshold"],
         output_dir = config["filtering_output_dir"],
         filtered_output_dir = config["filtered_output_dir"],
-        mutated_models_pool = config["mutated_boolean_models_dir"]
+        mutated_models_pool = config["mutated_boolean_models_dir"],
+        extraction_init_pos_json = config.get("extraction_init_pos_json", ""),
     shell:
         """
         export OUTPUT_DIR="{params.output_dir}" && \
@@ -56,12 +87,33 @@ rule filtering:
         export NORM_STD_THRESHOLD="{params.norm_std_threshold}" && \
         export FILTERED_OUTPUT_DIR="{params.filtered_output_dir}" && \
         export MUTATED_BOOLEAN_MODELS_DIR="{params.mutated_models_pool}" && \
+        export EXTRACTION_INIT_POS_JSON="{params.extraction_init_pos_json}" && \
         jupyter nbconvert --to notebook --execute \
         --allow-errors \
         --ExecutePreprocessor.timeout=-1 \
         --output-dir="{params.output_dir}" \
         --output=sensitivity_analysis_output.ipynb \
         workflow/scripts/sensitivity_analysis.ipynb
+        """
+
+rule resource_characterization:
+    # R1.2.a rebuttal letter (reviewer 1): dimensione rete, grado nodi,
+    # diversita' regole logiche, tenuti vs scartati dall'offline filtering,
+    # e -- via sampling_dir -- distribuzione degli output di simulazione
+    # per modello (vedi docstring dello script per i dettagli/limiti).
+    input:
+        mutated_pool = config["mutated_boolean_models_dir"],
+        filtered_pool = config["filtered_output_dir"],
+        sampling_dir = config["sampling_dir"],
+    output:
+        csv = config["resource_characterization_csv"],
+    shell:
+        """
+        python workflow/scripts/resource_characterization.py \
+            --mutated-pool "{input.mutated_pool}" \
+            --filtered-pool "{input.filtered_pool}" \
+            --sampling-dir "{input.sampling_dir}" \
+            --output-csv "{output.csv}"
         """
 
 rule filtered_flattened:
@@ -82,7 +134,7 @@ rule static_distances:
     params:
         num_processes = config["STATIC_DISTANCE_NUM_PROCESSES"],
         max_graphs = config["STATIC_DISTANCE_MAX_GRAPHS"],
-        use_global = config["STATIC_DISTANCE_USE_GLOBAL"],
+        gw_restarts = config["STATIC_DISTANCE_GW_RESTARTS"],
         distance_types = config["STATIC_DISTANCE_MEASURES"],
     shell:
         """
@@ -91,6 +143,6 @@ rule static_distances:
                 {output.static_distances_dir} \
                 {params.num_processes} \
                 {params.max_graphs} \
-                {params.use_global} \
+                {params.gw_restarts} \
                 {params.distance_types}
         """

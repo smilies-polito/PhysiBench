@@ -1,5 +1,5 @@
-Bootstrap: library
-From: ubuntu:20.04
+Bootstrap: docker
+From: ubuntu:22.04
 
 
 %runscript
@@ -15,7 +15,7 @@ From: ubuntu:20.04
             export PATH="/opt/mamba/bin:$PATH"
         fi
     fi
-    conda activate bidms
+    conda activate PhysiBench
 %files
     post.bash /opt/post.bash
     ../src/tasks/workflow/env/env.yml /root/env.yml
@@ -23,10 +23,13 @@ From: ubuntu:20.04
 
 %environment
 	export PROMPT_COMMAND='source /opt/mamba/init.bash; unset PROMPT_COMMAND'
+	# Usa la libstdc++ dell'env conda (ha CXXABI_1.3.15 richiesto da scipy/torch);
+	# quella di sistema (ubuntu 22.04) e' troppo vecchia.
+	export LD_LIBRARY_PATH=/opt/mamba/envs/PhysiBench/lib:$LD_LIBRARY_PATH
 
 %post
     export TZ=America/Los_Angeles
-    apt update 
+    apt update
     apt install -y python3 pip wget
     export DEBIAN_FRONTEND=noninteractive
     export TZ=Etc/UTC
@@ -40,8 +43,19 @@ From: ubuntu:20.04
     apt install -y --only-upgrade libstdc++6
     apt install -y graphviz
 
-    # Build physicell 
-    cd /bin/PhysiCell && make
+    # Build physicell
+    # "make PhysiBench" e' il passo che CONFIGURA il progetto: copia
+    # custom_modules, main.cpp, il Makefile del progetto (che imposta
+    # PROGRAM_NAME) e i suoi config nella root di PhysiCell. Senza, "make"
+    # compila il sample project di default (heterogeneity) e il container
+    # non contiene affatto PhysiBench.
+    cd /bin/PhysiCell && make PhysiBench && make clean && make
+    # Verifica che sia stato compilato il progetto giusto. Il Makefile di
+    # PhysiBench imposta PROGRAM_NAME := project, che e' il binario che la
+    # pipeline invoca (BIN_NAME in physiboss.py, ./project negli script HPC).
+    # Senza "make PhysiBench" il build produce invece ./heterogeneity, e la
+    # differenza si scoprirebbe solo a simulazioni gia' lanciate.
+    cd /bin/PhysiCell && test -x ./project || { echo "FATAL: PhysiBench not configured -- './project' missing (built the wrong sample project?)"; exit 1; }
     # Create symbolic link from unexisting directory - that will be mounted - to PhysiCell config
     cd /bin/PhysiCell && rm -rf config && ln -s /virtualconfig config
     # Same for output

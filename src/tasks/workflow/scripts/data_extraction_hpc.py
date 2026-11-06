@@ -3,18 +3,18 @@
 
 import argparse
 import os
+import pickle
+import shutil
 import time
-import random
-import itertools
 import subprocess
 import json
+import re
 from dataclasses import dataclass
 from typing import List, Tuple, Dict, Optional
 
-import numpy as np
-
 from data_extraction_physiboss import Physiboss, ModelParameters, Protocols
-from initial_positions import InitialPosition
+from initial_positions import InitialPosition, log_coverage_parameters
+from doe_covering_array import build_combinations_topN
 
 # ==================== CONFIG HPC (GLOBAL VARIABLES FROM CLI) ====================
 remote_user = None
@@ -25,6 +25,18 @@ run_script = None
 
 # ==================== SCHEDULING (GLOBAL VARIABLES FROM CLI) ====================
 GRID_SIZE       = None
+# R3.5.a rebuttal (reviewer 3): un UNICO seed condiviso da tutti i modelli,
+# non piu' uno diverso per modello -- il reviewer chiede esplicitamente
+# "a shared core set of contexts applied to all 60 models" per avere
+# confronti modello-modello appaiati sullo stesso contesto, non un covering
+# array diverso (seppur valido) per ciascuno.
+GRID_SEED       = None
+# R3.5.a rebuttal (reviewer 3): numero di repliche stocastiche per contesto,
+# per stimare la variabilita' dovuta al simulatore (PhysiCell e' deterministico
+# a parita' di random_seed -- vedi _apply_xml_settings in data_extraction_physiboss.py).
+# GRID_SIZE resta il numero di contesti DISTINTI (2000, sempre gli stessi per
+# R3.5.a): il totale di simulazioni per modello e' GRID_SIZE * N_REPLICATES.
+N_REPLICATES    = None
 MAX_CONCURRENT  = None
 SAVE_TIME       = None
 MAX_RETRIES     = None
@@ -59,19 +71,23 @@ def load_initial_positions(pool_directory):
         if key not in seen_models:
             MODELS.append(key)
             seen_models.add(key)
-        center = tuple(
-            (
-                v["center"][0] / 5,
-                v["center"][1] / 5
-            )
-        )
+        # Il centro si usa COM'E'. C'era un "/ 5" qui, residuo di quando
+        # initial_positions.json veniva scritto a mano in unita' diverse: oggi
+        # il file e' generato da subjects.csv (sensitivity_analysis.ipynb cella
+        # 29), cioe' esattamente i valori che il filtraggio ha simulato, sullo
+        # stesso dominio (domain_size 206 in entrambe le fasi). Dividere per 5
+        # trasla la popolazione cellulare: stesso modello, stesso seed, zero
+        # celle in comune fra la meta' riusata e quella estratta -- e la
+        # verifica di equivalenza del converter non poteva vederlo, perche'
+        # confronta cio' che il file DICHIARA, non cio' che viene usato.
         INITIAL_POSITIONS[key] = InitialPosition(
             type=v["type"],
-            center= center,
+            center=tuple(v["center"]),
             density=v["density"],
             cell_type=v["cell_type"],
             mode=v["mode"],
-            length=v["length"]
+            length=v["length"],
+            seed=v.get("seed")
         )
         assert INITIAL_POSITIONS[key].test_boundaries()==True
     for model in MODELS:
@@ -98,7 +114,7 @@ SSH_OPTS = [
 # ==================== SIM PARAMS ====================
 @dataclass
 class SimParams:
-    max_time: int = 1700
+    max_time: int = 2160  # 36h -- allineato a SimulationParameters.get_defaults() (offline_sampling.py)
     domain_size: int = 206
     dt_diffusion: float = 0.256
     dt_mechanics: float = 0.152
@@ -106,31 +122,31 @@ class SimParams:
     num_threads: int = 3
     diffusion_coefficient: float = 1070
     speed: float = 3.3
-    intracellular_dt: float = 518
-    save_time: int = SAVE_TIME  # used by Physiboss to write XML
+    intracellular_dt: float = 10
+    scaling: float = 10  # minuti fisici per 1 unita' di tempo MaBoSS
+    save_time: int = 60  # used by Physiboss to write XML -- NON leggere qui il default a SAVE_TIME
+    # (il global viene risolto al momento dell'IMPORT del modulo, quando SAVE_TIME e' ancora
+    # None: passare sempre save_time=SAVE_TIME esplicitamente quando si istanzia SimParams()).
     
 # ==================== GRID (ASSOLUTA) ====================
-def get_values_and_intermediates(start: float, stop: float, num: int):
-    lin = np.linspace(start, stop, num)
-    mids = [(lin[i] + lin[i+1]) / 2 for i in range(len(lin) - 1)]
-    return lin.tolist(), mids
-
-def build_combinations_topN(N: int) -> List[Tuple[float, float, float, float, float, float]]:
-    treatment_periods, _   = get_values_and_intermediates(5, 800, 10)  # minutes
-    treatment_durations, _ = get_values_and_intermediates(5, 200, 10)  # minutes
-    xmins, _               = get_values_and_intermediates(0, 10, 10)
-    xmaxs, _               = get_values_and_intermediates(0, 10, 10)
-    ymins, _               = get_values_and_intermediates(0, 10, 10)
-    ymaxs, _               = get_values_and_intermediates(0, 10, 10)
-
-    combos_raw = list(itertools.product(
-        treatment_periods, treatment_durations, xmins, xmaxs, ymins, ymaxs
-    ))
-    combos = [c for c in combos_raw if c[1] <= c[0]]  # optional filter
-    random.shuffle(combos)
-    return combos[:N]
+# build_combinations_topN/verify_covering_array ora vivono in
+# doe_covering_array.py (condiviso con offline_sampling.py, che ne deriva i
+# 215 contesti come sottocampione LETTERALE dei 2000 -- vedi
+# subsample_pairwise_from_pool). Importate in cima al file.
 
 # ==================== HPC STATUS HELPERS ====================
+# ssh/scp sono compilati contro l'OpenSSL di SISTEMA. Dentro il container
+# LD_LIBRARY_PATH punta alle librerie di conda (serve alla libstdc++ per
+# numpy/scipy), e quei binari finiscono per caricare una libcrypto di minor
+# version diversa: OpenSSH se ne accorge, stampa "OpenSSL version mismatch"
+# e chiama fatal(). Il driver vedeva solo scp/ssh falliti e ritentava a vuoto
+# ogni 60 s, senza sottomettere niente.
+#
+# Si antepone quindi "env -u LD_LIBRARY_PATH" a ogni invocazione: il processo
+# padre tiene le sue librerie gia' caricate, i figli ssh/scp partono puliti.
+SSH_ENV_PREFIX = ["env", "-u", "LD_LIBRARY_PATH"]
+SSH_ENV_PREFIX_STR = "env -u LD_LIBRARY_PATH"
+
 def check_remote_status(job_name: str) -> str:
     """
     Returns:
@@ -139,7 +155,7 @@ def check_remote_status(job_name: str) -> str:
       - "NONE" otherwise, or on transient SSH failures/timeouts (so the loop can retry)
     """
     cmd = [
-        "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
+        *SSH_ENV_PREFIX, "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
         (
             f"if [ -f {remote_results_path}/{job_name}/finished.ok ]; then echo OK; "
             f"elif [ -f {remote_results_path}/{job_name}/finished.err ]; then echo ERR; "
@@ -267,15 +283,19 @@ def _update_total_row(times_csv: str) -> None:
         w.writerow(totals)
 
 # ==================== FETCH (JSON + TEMPI) ====================
-def check_if_featched(sim_id: int, base_model_dir: str) -> bool:
-    # Local data dirs
-    data_dir = os.path.join(base_model_dir, "data")
-    cell_dir = os.path.join(data_dir, "cell_data")
-    cell_data_path = os.path.join(cell_dir, f"cell_data_{sim_id}.json.gz")
-    print(f"  {cell_data_path}")
+def check_if_featched(context_id: int, replicate: int, base_model_dir: str) -> bool:
+    """True se questa (contesto, replica) e' gia' nel dataset.
+
+    Copre sia le simulazioni prodotte da una run precedente di questa fase, sia
+    quelle riusate dal filtraggio e convertite da convert_sampling_to_dataset.py:
+    hanno lo stesso nome, quindi l'estrazione salta da sola i contesti gia'
+    coperti senza doverne tenere una lista a parte.
+    """
+    cell_data_path = os.path.join(base_model_dir, "data", "cell_data",
+                                  f"cell_data_{context_id}_{replicate}.json.gz")
     return os.path.exists(cell_data_path)
 
-def fetch_jsons(job_name: str, sim_id: int, base_model_dir: str) -> None:
+def fetch_jsons(job_name: str, sim_id: Tuple[int, int], base_model_dir: str) -> None:
     # Local data dirs
     data_dir = os.path.join(base_model_dir, "data")
     cell_dir = os.path.join(data_dir, "cell_data")
@@ -283,9 +303,9 @@ def fetch_jsons(job_name: str, sim_id: int, base_model_dir: str) -> None:
     
     """
     Download ONLY postprocessed JSONs (and CPU time CSV), then clean remote.
-    Rename locally with 'sim_id':
-      - cell_data_<sim_id>.json.gz
-      - input_parameters_<sim_id>.json
+    Rename locally with 'sim_id', che e' la coppia (context_id, replicate):
+      - cell_data_<context_id>_<replicate>.json.gz
+      - input_parameters_<context_id>_<replicate>.json
     Also:
       - read CPU_time_*.csv into per-model times CSV
       - delete copied CPU_time_*.csv to save space
@@ -307,7 +327,7 @@ def fetch_jsons(job_name: str, sim_id: int, base_model_dir: str) -> None:
     while True:
         try:
             subprocess.run([
-                "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
+                *SSH_ENV_PREFIX, "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
                 f"test -d {remote_post} || mkdir -p {remote_post}"
             ], check=True)
             break
@@ -329,45 +349,7 @@ def fetch_jsons(job_name: str, sim_id: int, base_model_dir: str) -> None:
             print(f"⚠️ scp failed while fetching {job_name} ({e}). Retry in 60s...")
             time.sleep(60)
 
-    # Find files and process
-    cell_src = None
-    ip_src = None
-    cpu_files: List[str] = []
-
-    if os.path.isdir(local_tmp):
-        for fname in os.listdir(local_tmp):
-            p = os.path.join(local_tmp, fname)
-            if fname.endswith(".json.gz") and "cell_data" in fname:
-                cell_src = p
-            elif fname.endswith(".json") and "input_parameters" in fname:
-                ip_src = p
-            elif fname.endswith(".csv") and fname.startswith("CPU_time_"):
-                cpu_files.append(p)
-
-    # Move JSONs to final locations with sim_id
-    if cell_src and os.path.isfile(cell_src):
-        dst = os.path.join(cell_dir, f"cell_data_{sim_id}.json.gz")
-        os.replace(cell_src, dst)
-
-    if ip_src and os.path.isfile(ip_src):
-        dst = os.path.join(ip_dir, f"input_parameters_{sim_id}.json")
-        os.replace(ip_src, dst)
-
-    # Parse CPU time CSVs (if any), append to per-model CSV, then delete them
-    times_csv_path = _times_csv_path(base_model_dir)
-    for cpu_csv in cpu_files:
-        metrics = _parse_cpu_time_csv(cpu_csv)
-        row = {
-            "job_name": job_name,
-            "sim_id": str(sim_id),
-            **metrics,
-        }
-        _append_times_row(times_csv_path, row)
-        # delete copied CPU_time csv to free space
-        try:
-            os.remove(cpu_csv)
-        except Exception:
-            pass
+    _process_local_post_json(local_tmp, job_name, sim_id, base_model_dir)
 
     # Clean local temp (entire job tmp)
     subprocess.run(["rm", "-rf", os.path.join(base_model_dir, "tmp", job_name)], check=False)
@@ -377,7 +359,7 @@ def fetch_jsons(job_name: str, sim_id: int, base_model_dir: str) -> None:
     while True:
         try:
             subprocess.run([
-                "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
+                *SSH_ENV_PREFIX, "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
                 f"rm -rf {remote_results_path}/{job_name}"
             ], check=True)
             break
@@ -385,9 +367,92 @@ def fetch_jsons(job_name: str, sim_id: int, base_model_dir: str) -> None:
             print(f"⚠️ ssh failed while cleaning remote dir for {job_name} ({e}). Retry in 60s...")
             time.sleep(60)
 
+
+def _process_local_post_json(local_post_json_dir: str, job_name: str, sim_id: Tuple[int, int], base_model_dir: str) -> None:
+    """
+    Trasforma un post_json/ gia' presente in locale (rinomina con sim_id,
+    registra i tempi CPU) nella struttura finale data/cell_data,
+    data/input_parameters. Estratta da fetch_jsons (era inline li', dopo lo
+    scp) cosi' e' condivisa anche dal merge del backend local-pool, che ha
+    gia' il post_json in locale (scp'd in blocco per l'intero chunk) e non
+    deve rifare uno scp per singola simulazione.
+    """
+    # sim_id e' (context_id, replicate): stesso schema di
+    # convert_sampling_to_dataset.py, cosi' le simulazioni riusate e quelle
+    # estratte sono indistinguibili nel dataset e check_if_featched le vede
+    # entrambe. Spacchettato qui, e non dentro il ramo del cell_data, perche'
+    # nomina anche l'input_parameters.
+    context_id, replicate = sim_id
+    data_dir = os.path.join(base_model_dir, "data")
+    cell_dir = os.path.join(data_dir, "cell_data")
+    ip_dir   = os.path.join(data_dir, "input_parameters")
+    os.makedirs(cell_dir, exist_ok=True)
+    os.makedirs(ip_dir,   exist_ok=True)
+
+    cell_src = None
+    ip_src = None
+    cpu_files: List[str] = []
+
+    if os.path.isdir(local_post_json_dir):
+        for fname in os.listdir(local_post_json_dir):
+            p = os.path.join(local_post_json_dir, fname)
+            if fname.endswith(".json.gz") and "cell_data" in fname:
+                cell_src = p
+            elif fname.endswith(".json") and "input_parameters" in fname:
+                ip_src = p
+            elif fname.endswith(".csv") and fname.startswith("CPU_time_"):
+                cpu_files.append(p)
+
+    if cell_src and os.path.isfile(cell_src):
+        dst = os.path.join(cell_dir, f"cell_data_{context_id}_{replicate}.json.gz")
+        os.replace(cell_src, dst)
+
+    if ip_src and os.path.isfile(ip_src):
+        dst = os.path.join(ip_dir, f"input_parameters_{context_id}_{replicate}.json")
+        os.replace(ip_src, dst)
+
+    times_csv_path = _times_csv_path(base_model_dir)
+    for cpu_csv in cpu_files:
+        metrics = _parse_cpu_time_csv(cpu_csv)
+        row = {
+            "job_name": job_name,
+            "sim_id": f"{sim_id[0]}_{sim_id[1]}",
+            **metrics,
+        }
+        _append_times_row(times_csv_path, row)
+        try:
+            os.remove(cpu_csv)
+        except Exception:
+            pass
+
+# ==================== UNITA' DI LAVORO ====================
+# Una simulazione e' indirizzata da (contesto, replica), non da un contatore
+# piatto: il contesto va da 1 a GRID_SIZE e la replica da 1 a N_REPLICATES.
+# Le tre repliche di un contesto sono la stessa quadrupla con replica diversa,
+# aggregabili quando serve un riassunto e separabili quando serve isolare la
+# variabilita' stocastica.
+#
+# Prima il contesto veniva RICAVATO dall'indice con divmod(sim_idx, N_REPLICATES).
+# Non regge piu': i contesti gia' simulati durante il filtraggio occupano i
+# numeri 1..N e sono convertiti da convert_sampling_to_dataset.py, quindi
+# l'indice di una simulazione non dice piu' quale contesto sia. Le unita' di
+# lavoro portano contesto e replica espliciti.
+WORK_UNITS: List[Tuple[int, int, Tuple[float, float, float, float, float, float]]] = []
+
+
+def build_work_units(combinations, n_replicates, first_context_id: int = 1):
+    """(context_id, replicate, combo) per ogni simulazione, contesti e repliche 1-based."""
+    return [
+        (first_context_id + i, r + 1, combo)
+        for i, combo in enumerate(combinations)
+        for r in range(n_replicates)
+    ]
+
+
 # ==================== SUBMIT ====================
-def submit_one(sim_idx: int,
+def submit_one(context_id: int,
                combo: Tuple[float, float, float, float, float, float],
+               replicate: int,
                sim_params: SimParams,
                model: ModelParameters,
                model_id: Optional[str],
@@ -403,10 +468,14 @@ def submit_one(sim_idx: int,
         initial_positions=init_pos
     )
     model_tag = f"{model.boolean_family}_{model.boolean_model}" if model_id is None else f"{model.boolean_family}_{model.boolean_model}_{model_id}"
-    job_name  = f"{model_tag}_sim_{sim_idx}_TP{tp}_TD{td}"
+    job_name  = f"{model_tag}_sim_{context_id}_{replicate}_TP{tp}_TD{td}"
+    # random_seed 0-based: e' il seed di PhysiCell, non il numero di replica
+    # rilasciato. Le tre repliche di un contesto restano seed 0, 1, 2 come nel
+    # filtraggio, cosi' le run riusate e quelle nuove sono confrontabili.
     Physiboss.run_remote_wt_settings(model, protocol, job_name, sim_params,
-                                     remote_user, remote_host, remote_base, run_script, base_mount_path)
-    return (job_name, sim_idx)
+                                     remote_user, remote_host, remote_base, run_script, base_mount_path,
+                                     random_seed=replicate - 1)
+    return (job_name, (context_id, replicate))
 
 # ==================== RUN (CODA DINAMICA + FAULT TOLERANCE) ====================
 def run_for_one_model(boolean_family: str, boolean_model: str, model_id: Optional[str] = None) -> None:
@@ -414,17 +483,19 @@ def run_for_one_model(boolean_family: str, boolean_model: str, model_id: Optiona
     model = ModelParameters(boolean_family=boolean_family, boolean_model=boolean_model)
 
     model_tag = f"{boolean_family}_{boolean_model}" if model_id is None else f"{boolean_family}_{boolean_model}_{model_id}"
-    base_model_dir = os.path.join(base_mount_path, model_tag) 
+    base_model_dir = os.path.join(base_mount_path, model_tag)
     data_dir = os.path.join(base_model_dir, "data")
     os.makedirs(os.path.join(data_dir, "cell_data"), exist_ok=True)
     os.makedirs(os.path.join(data_dir, "input_parameters"), exist_ok=True)
 
-    combinations = build_combinations_topN(GRID_SIZE)
-    sim_params = SimParams()  # SAVE_TIME in default
+    combinations = build_combinations_topN(GRID_SIZE, seed=GRID_SEED)
+    global WORK_UNITS
+    WORK_UNITS = build_work_units(combinations, N_REPLICATES)
+    sim_params = SimParams(save_time=SAVE_TIME)
 
     submitted = 0
     completed = 0
-    total     = len(combinations)
+    total     = len(combinations) * N_REPLICATES
 
     # in_flight: job_name -> {sim_id, retries, submitted_at}
     in_flight: Dict[str, Dict] = {}
@@ -434,14 +505,15 @@ def run_for_one_model(boolean_family: str, boolean_model: str, model_id: Optiona
         nonlocal completed
         while submitted < total and len(in_flight) < MAX_CONCURRENT:
             # Verify the data isn't already there
-            exists = check_if_featched(submitted, base_model_dir)
+            context_id, replicate, combo = WORK_UNITS[submitted]
+            exists = check_if_featched(context_id, replicate, base_model_dir)
             if exists:
                 #print(f"{base_model_dir}-{submitted}: Skipping - exists already.")
                 submitted += 1
                 completed += 1
                 continue
 
-            job_name, sim_id = submit_one(submitted, combinations[submitted], sim_params, model, model_id, base_model_dir)
+            job_name, sim_id = submit_one(context_id, combo, replicate, sim_params, model, model_id, base_model_dir)
             in_flight[job_name] = {
                 "sim_id": sim_id,
                 "retries": 0,
@@ -476,11 +548,12 @@ def run_for_one_model(boolean_family: str, boolean_model: str, model_id: Optiona
                 if meta["retries"] < MAX_RETRIES:
                     # Remote cleanup and retry
                     subprocess.run([
-                        "ssh", f"{remote_user}@{remote_host}",
+                        *SSH_ENV_PREFIX, "ssh", f"{remote_user}@{remote_host}",
                         f"rm -rf {remote_results_path}/{job_name}"
                     ], check=False)
-                    combo = combinations[sim_id]
-                    new_job_name, _ = submit_one(sim_id, combo, sim_params, model, model_id, base_model_dir)
+                    ctx_id, rep = sim_id
+                    combo_retry = next(c for cid, r, c in WORK_UNITS if cid == ctx_id and r == rep)
+                    new_job_name, _ = submit_one(ctx_id, combo_retry, rep, sim_params, model, model_id, base_model_dir)
                     del in_flight[job_name]
                     in_flight[new_job_name] = {**meta, "retries": meta["retries"] + 1, "submitted_at": time.time()}
                     print(f"🔁 retry {job_name} -> {new_job_name} (attempt {meta['retries']+1}/{MAX_RETRIES})")
@@ -497,8 +570,9 @@ def run_for_one_model(boolean_family: str, boolean_model: str, model_id: Optiona
             else:  # "NONE"
                 if (time.time() - meta["submitted_at"]) > (STALE_MINUTES * 60):
                     if meta["retries"] < MAX_RETRIES:
-                        combo = combinations[sim_id]
-                        new_job_name, _ = submit_one(sim_id, combo, sim_params, model, model_id, base_model_dir)
+                        ctx_id, rep = sim_id
+                        combo_stale = next(c for cid, r, c in WORK_UNITS if cid == ctx_id and r == rep)
+                        new_job_name, _ = submit_one(ctx_id, combo_stale, rep, sim_params, model, model_id, base_model_dir)
                         del in_flight[job_name]
                         in_flight[new_job_name] = {**meta, "retries": meta["retries"] + 1, "submitted_at": time.time()}
                         print(f"🕒 stale → retry {job_name} -> {new_job_name} (attempt {meta['retries']+1}/{MAX_RETRIES})")
@@ -524,6 +598,278 @@ def main():
     for fam, mod, model_id in reversed(MODELS):
         run_for_one_model(fam, mod, model_id)
 
+
+# ==================== BACKEND local-pool (chunked SLURM + pool locale) ====================
+
+def _extraction_job_name(model_tag: str, context_id: int, combo, replicate: int) -> str:
+    """Stesso schema di submit_one: il job porta contesto e replica, non un indice piatto."""
+    tp, td = combo[0], combo[1]
+    return f"{model_tag}_sim_{context_id}_{replicate}_TP{tp}_TD{td}"
+
+
+def _stage_extraction_model_pool(model: ModelParameters, staging_dir: str) -> None:
+    """Copia SOLO il .bnd/.cfg del modello di questo run in staging_dir (layout {family}/{version}.bnd|.cfg), da spedire con ogni chunk."""
+    family, version = model.boolean_family, model.boolean_model
+    os.makedirs(os.path.join(staging_dir, family), exist_ok=True)
+    for ext in ("bnd", "cfg"):
+        src = os.path.join(base_mount_path, family, f"{version}.{ext}")
+        dst = os.path.join(staging_dir, family, f"{version}.{ext}")
+        shutil.copyfile(src, dst)
+
+
+def _chunk_ranges(n_tasks: int, chunk_total: int):
+    chunk_total = max(1, min(chunk_total, max(n_tasks, 1)))
+    base, rem = divmod(n_tasks, chunk_total)
+    ranges = []
+    start = 0
+    for c in range(chunk_total):
+        size = base + (1 if c < rem else 0)
+        ranges.append((start, start + size))
+        start += size
+    return ranges
+
+
+def _pending_extraction_sim_indices(combinations, base_model_dir: str, task_range) -> List[int]:
+    return [sim_idx for sim_idx in range(*task_range)
+            if not check_if_featched(WORK_UNITS[sim_idx][0], WORK_UNITS[sim_idx][1], base_model_dir)]
+
+
+def _prepare_extraction_chunk_payload(chunk_dir_local: str, sim_indices: List[int], combinations,
+                                       model: ModelParameters, model_id: Optional[str], model_tag: str,
+                                       sim_params: SimParams) -> None:
+    os.makedirs(chunk_dir_local, exist_ok=True)
+    model_pool_dir = os.path.join(chunk_dir_local, "model_pool")
+    if os.path.exists(model_pool_dir):
+        shutil.rmtree(model_pool_dir)
+    _stage_extraction_model_pool(model, model_pool_dir)
+
+    key = (model.boolean_family, model.boolean_model, model_id)
+    tasks = []
+    for sim_idx in sim_indices:
+        context_id, replicate, combo = WORK_UNITS[sim_idx]
+        replicate_idx = replicate - 1   # seed PhysiCell, 0-based
+        tp, td, xmin, xmax, ymin, ymax = combo
+        init_pos = INITIAL_POSITIONS.get(key, InitialPosition.get_random())
+        protocol = Protocols(
+            treatment_duration=td, treatment_period=tp,
+            xmin=xmin, xmax=xmax, ymin=ymin, ymax=ymax,
+            initial_positions=init_pos,
+        )
+        # Il nome del job DEVE essere costruito da (contesto, replica), gli stessi
+        # con cui run_for_one_model_local_pool costruisce sim_id_by_job_name: e' la
+        # sola chiave che lega la cartella jobs/<job_name> prodotta dal worker sull'HPC
+        # alla simulazione da cui viene. Con l'indice piatto le due mappe non
+        # combaciavano e il merge scartava ogni job.
+        job_name = _extraction_job_name(model_tag, context_id, combo, replicate)
+        tasks.append((job_name, model, protocol, sim_params, replicate_idx))
+
+    with open(os.path.join(chunk_dir_local, "tasks.pickle"), "wb") as f:
+        # protocol=4 e non il default: il payload viene scritto dal python del
+        # driver e riletto dal python3 DI SISTEMA del nodo, che puo' essere piu'
+        # vecchio. Il protocollo 4 e' leggibile da qualunque Python 3.4+.
+        pickle.dump(tasks, f, protocol=4)
+
+
+# Un chunk ucciso di brutto (SIGKILL, crash del nodo, OOM) non scrive nessun
+# marker: il trap di extraction_pool_job.sh non gira. Senza questo controllo il
+# poll resterebbe su "ancora in esecuzione" per sempre. squeue e' la verita':
+# se il job non e' piu' in coda e nessun marker e' comparso, e' morto.
+SLURM_GRACE_SECONDS = 180   # squeue puo' non vederlo subito dopo sbatch
+
+
+def _parse_slurm_job_id(sbatch_output: str) -> Optional[str]:
+    m = re.search(r"Submitted batch job (\d+)", sbatch_output)
+    return m.group(1) if m else None
+
+
+def _slurm_job_alive(job_id: Optional[str]) -> Optional[bool]:
+    """True in coda/in esecuzione, False sparito, None se squeue non risponde.
+
+    None non e' False: un ssh andato in timeout non e' un job morto, e
+    risottomettere un chunk ancora vivo raddoppierebbe il lavoro.
+    """
+    if job_id is None:
+        return None
+    try:
+        out = subprocess.check_output(
+            [*SSH_ENV_PREFIX, "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
+             f"squeue -h -j {job_id} -o %T || true"],
+            stderr=subprocess.DEVNULL, timeout=20,
+        )
+        return bool(out.decode().strip())
+    except Exception:
+        return None
+
+
+def _submit_extraction_chunk(chunk_dir_local: str, chunk_remote_name: str, pool_script_name: str) -> Optional[str]:
+    while True:
+        try:
+            subprocess.run([
+                *SSH_ENV_PREFIX, "scp", "-r", *SSH_OPTS,
+                chunk_dir_local, f"{remote_user}@{remote_host}:{remote_base}/jobs/{chunk_remote_name}",
+            ], check=True)
+            break
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            print(f"⚠️ scp failed for chunk {chunk_remote_name} ({e}). Retry in 60s...")
+            time.sleep(60)
+    while True:
+        try:
+            out = subprocess.check_output([
+                *SSH_ENV_PREFIX, "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
+                f"sbatch {pool_script_name} {chunk_remote_name}",
+            ], stderr=subprocess.STDOUT).decode()
+            print(out.strip())
+            return _parse_slurm_job_id(out)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            print(f"⚠️ sbatch failed for chunk {chunk_remote_name} ({e}). Retry in 60s...")
+            time.sleep(60)
+
+
+def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, chunk_dir_local: str, base_model_dir: str,
+                                       sim_id_by_job_name: Dict[str, Tuple[int, int]]) -> None:
+    """
+    Recupera in blocco i job del chunk (best-effort: cio' che ha gia' un
+    finished.ok non va perso anche se il chunk nel complesso e' incompleto
+    per walltime) ed elabora ciascun post_json/ gia' locale con
+    _process_local_post_json, esattamente come fetch_jsons ma senza uno
+    scp per singola simulazione.
+    """
+    local_jobs = os.path.join(chunk_dir_local, "fetched_jobs")
+    os.makedirs(local_jobs, exist_ok=True)
+    # Due sorgenti, non una. results/<chunk>/jobs e' dove harvest() sposta i job
+    # quando lo script riesce a girare (fine normale, errore, SIGTERM da
+    # walltime). jobs/<chunk>/jobs e' dove restano se il job e' stato ucciso di
+    # brutto e nessun trap e' partito: le simulazioni completate hanno comunque
+    # il loro finished.ok per-task, e senza questa seconda scp andrebbero perse
+    # e rifatte da zero.
+    for remote_jobs in (f"{remote_results_path}/{chunk_remote_name}/jobs",
+                        f"{remote_base}/jobs/{chunk_remote_name}/jobs"):
+        subprocess.run(
+            [*SSH_ENV_PREFIX, "scp", "-r", *SSH_OPTS, f"{remote_user}@{remote_host}:{remote_jobs}/*", local_jobs],
+            check=False, stderr=subprocess.DEVNULL,
+        )
+
+    merged = 0
+    if os.path.isdir(local_jobs):
+        for job_name in os.listdir(local_jobs):
+            if job_name not in sim_id_by_job_name:
+                continue
+            job_dir = os.path.join(local_jobs, job_name)
+            if not os.path.exists(os.path.join(job_dir, "finished.ok")):
+                continue
+            _process_local_post_json(os.path.join(job_dir, "post_json"), job_name,
+                                      sim_id_by_job_name[job_name], base_model_dir)
+            merged += 1
+    print(f"[local-pool] chunk {chunk_remote_name}: {merged} simulazioni unite in {base_model_dir}/data")
+
+    subprocess.run([
+        *SSH_ENV_PREFIX, "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
+        f"rm -rf {remote_results_path}/{chunk_remote_name} {remote_base}/jobs/{chunk_remote_name}",
+    ], check=False)
+
+
+def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_id: Optional[str],
+                                  chunk_total: int, pool_script_name: str, poll_interval_seconds: int) -> None:
+    print(f"\n=== MODEL (local-pool): {boolean_family}/{boolean_model} ===")
+    model = ModelParameters(boolean_family=boolean_family, boolean_model=boolean_model)
+    model_tag = f"{boolean_family}_{boolean_model}" if model_id is None else f"{boolean_family}_{boolean_model}_{model_id}"
+    base_model_dir = os.path.join(base_mount_path, model_tag)
+    data_dir = os.path.join(base_model_dir, "data")
+    os.makedirs(os.path.join(data_dir, "cell_data"), exist_ok=True)
+    os.makedirs(os.path.join(data_dir, "input_parameters"), exist_ok=True)
+
+    combinations = build_combinations_topN(GRID_SIZE, seed=GRID_SEED)
+    global WORK_UNITS
+    WORK_UNITS = build_work_units(combinations, N_REPLICATES)
+    sim_params = SimParams(save_time=SAVE_TIME)
+    # Forzato a 1: local_pool_backend.compute_workers() dimensiona i worker
+    # assumendo 1 thread OpenMP per simulazione (vedi local_pool_backend.py).
+    sim_params.num_threads = 1
+
+    ranges = _chunk_ranges(len(combinations) * N_REPLICATES, chunk_total)
+    chunks_root = os.path.join(base_model_dir, "chunks")
+    os.makedirs(chunks_root, exist_ok=True)
+
+    pending_chunks = set(range(len(ranges)))
+    attempt = {c: 0 for c in pending_chunks}
+    in_flight: Dict[int, str] = {}
+
+    while pending_chunks or in_flight:
+        for chunk_id in list(pending_chunks):
+            pending_sim_indices = _pending_extraction_sim_indices(combinations, base_model_dir, ranges[chunk_id])
+            if not pending_sim_indices:
+                pending_chunks.discard(chunk_id)
+                continue
+            chunk_dir_local = os.path.join(chunks_root, f"chunk_{chunk_id}")
+            _prepare_extraction_chunk_payload(chunk_dir_local, pending_sim_indices, combinations,
+                                               model, model_id, model_tag, sim_params)
+            sim_id_by_job_name = {}
+            for sim_idx in pending_sim_indices:
+                context_id, replicate, combo = WORK_UNITS[sim_idx]
+                job_name = _extraction_job_name(model_tag, context_id, combo, replicate)
+                # (contesto, replica), non l'indice piatto: e' cio' che
+                # _process_local_post_json spacchetta per nominare i file finali.
+                sim_id_by_job_name[job_name] = (context_id, replicate)
+            with open(os.path.join(chunk_dir_local, "job_index.pickle"), "wb") as f:
+                pickle.dump(sim_id_by_job_name, f)
+            chunk_remote_name = f"{model_tag}_extract_chunk_{chunk_id}_a{attempt[chunk_id]}"
+            print(f"➡️ submitting chunk {chunk_id} ({len(pending_sim_indices)} sim) as {chunk_remote_name}")
+            slurm_job_id = _submit_extraction_chunk(chunk_dir_local, chunk_remote_name, pool_script_name)
+            in_flight[chunk_id] = {
+                "remote_name": chunk_remote_name,
+                "slurm_job_id": slurm_job_id,
+                "submitted_at": time.time(),
+            }
+            pending_chunks.discard(chunk_id)
+
+        if not in_flight:
+            break
+
+        time.sleep(poll_interval_seconds)
+        for chunk_id in list(in_flight.keys()):
+            meta = in_flight[chunk_id]
+            chunk_remote_name = meta["remote_name"]
+            status = check_remote_status(chunk_remote_name)
+
+            reason = None
+            if status in ("OK", "ERR"):
+                reason = f"marker finished.{status.lower()}"
+            elif (time.time() - meta["submitted_at"]) > SLURM_GRACE_SECONDS:
+                # Nessun marker. Se SLURM non ha piu' il job in coda, e' morto
+                # senza che il trap sia riuscito a girare (SIGKILL, nodo caduto,
+                # OOM): va raccolto e risottomesso, non atteso all'infinito.
+                # _slurm_job_alive puo' tornare None (squeue irraggiungibile):
+                # in quel caso non si conclude niente e si riprova al giro dopo.
+                alive = _slurm_job_alive(meta["slurm_job_id"])
+                if alive is False:
+                    reason = "sparito da squeue senza marker"
+                elif alive is None and (time.time() - meta["submitted_at"]) > STALE_MINUTES * 60:
+                    reason = f"nessun marker e nessuna risposta da squeue da {STALE_MINUTES} minuti"
+
+            if reason is None:
+                print(f"⏳ chunk {chunk_id} ({chunk_remote_name}) ancora in esecuzione...")
+                continue
+
+            print(f"📥 chunk {chunk_id} ({chunk_remote_name}) da recuperare: {reason}")
+            chunk_dir_local = os.path.join(chunks_root, f"chunk_{chunk_id}")
+            with open(os.path.join(chunk_dir_local, "job_index.pickle"), "rb") as f:
+                sim_id_by_job_name = pickle.load(f)
+            _fetch_and_merge_extraction_chunk(chunk_remote_name, chunk_dir_local, base_model_dir, sim_id_by_job_name)
+            del in_flight[chunk_id]
+            attempt[chunk_id] += 1
+            # Rimesso fra i pending: al giro dopo _pending_extraction_sim_indices
+            # ricalcola cosa manca davvero e risottomette solo quello. Se non
+            # manca niente, il chunk viene semplicemente scartato.
+            pending_chunks.add(chunk_id)
+
+    _update_total_row(_times_csv_path(base_model_dir))
+    print(f"🎉 Completed (local-pool) {boolean_family}/{boolean_model}. Data in: {data_dir}")
+
+
+def main_local_pool(chunk_total: int, pool_script_name: str, poll_interval_seconds: int) -> None:
+    for fam, mod, model_id in reversed(MODELS):
+        run_for_one_model_local_pool(fam, mod, model_id, chunk_total, pool_script_name, poll_interval_seconds)
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Data extraction HPC")
     parser.add_argument("--remote-user", default="rsmeriglio", help="HPC username")
@@ -532,6 +878,13 @@ if __name__ == "__main__":
     parser.add_argument("--remote-results", default="", help="HPC results dir (default: REMOTE_BASE/results)")
     parser.add_argument("--run-script", default="", help="HPC run script path (default: REMOTE_BASE/run_job.sh)")
     parser.add_argument("--grid-size", type=int, default=2000, help="Grid size combinations")
+    parser.add_argument("--grid-seed", type=int, default=46,
+                        help="Seed UNICO condiviso da tutti i modelli per il covering array (R3.5.a rebuttal, reviewer 3): "
+                             "stesso valore per ogni modello, cosi' i 2000 contesti sono identici su tutti e 60 (confronti appaiati)")
+    parser.add_argument("--replicates", type=int, default=3,
+                        help="R3.5.a rebuttal (reviewer 3): repliche stocastiche per contesto (random_seed diverso, "
+                             "stessa combo), per stimare la variabilita' dovuta al simulatore. Non cambia il numero "
+                             "di contesti distinti (--grid-size): il totale di simulazioni per modello e' grid-size * replicates.")
     parser.add_argument("--max-concurrent", type=int, default=100, help="Max parallel jobs")
     parser.add_argument("--save-time", type=int, default=60, help="Save interval (min) written in XML")
     parser.add_argument("--max-retries", type=int, default=1, help="Max retries for failed job")
@@ -540,6 +893,17 @@ if __name__ == "__main__":
     parser.add_argument("--init-pos-json", default=os.path.join(os.path.dirname(__file__), "initial_positions.json"), help="Initial positions JSON")
     parser.add_argument("--input-pool", help="Where to find boolean models")
     parser.add_argument("--times-dir", help="Directory to store times")
+    parser.add_argument("--backend", choices=["remote-per-job", "local-pool"], default="local-pool",
+                        help="local-pool (default): pochi job SLURM (--chunk-total), ciascuno esegue le sue "
+                             "simulazioni con un pool di worker locali su un nodo intero (stile tubulomodel "
+                             "Morris/Sobol). remote-per-job: un job SLURM per simulazione -- selezionabile "
+                             "esplicitamente se lo sbatch dedicato per local-pool non e' ancora pronto sull'HPC.")
+    parser.add_argument("--chunk-total", type=int, default=10,
+                        help="Solo --backend local-pool: in quante fette dividere la griglia per modello (default: 10)")
+    parser.add_argument("--pool-script-name", default="extraction_pool_job.sh",
+                        help="Solo --backend local-pool: script sbatch remoto per un chunk")
+    parser.add_argument("--poll-interval", type=int, default=30,
+                        help="Solo --backend local-pool: secondi fra un poll e l'altro dei chunk in esecuzione")
 
     args = parser.parse_args()
 
@@ -551,6 +915,8 @@ if __name__ == "__main__":
     run_script = args.run_script or f"{remote_base}/run_job.sh"
 
     GRID_SIZE = args.grid_size
+    GRID_SEED = args.grid_seed
+    N_REPLICATES = args.replicates
     MAX_CONCURRENT = args.max_concurrent
     SAVE_TIME = args.save_time
     MAX_RETRIES = args.max_retries
@@ -575,6 +941,7 @@ if __name__ == "__main__":
     run_script: {run_script}
 
     GRID_SIZE: {GRID_SIZE}
+    N_REPLICATES: {N_REPLICATES} (totale simulazioni/modello: {GRID_SIZE * N_REPLICATES})
     MAX_CONCURRENT: {MAX_CONCURRENT}
     SAVE_TIME: {SAVE_TIME}
     MAX_RETRIES: {MAX_RETRIES}
@@ -590,11 +957,15 @@ if __name__ == "__main__":
 """)
 
     time.sleep(60)
+    log_coverage_parameters()
     load_initial_positions(input_directory)
 
     # We keep a small global wall/CPU time for the orchestrator itself (not used in per-model CSVs)
     start = time.time()
-    main()
+    if args.backend == "local-pool":
+        main_local_pool(args.chunk_total, args.pool_script_name, args.poll_interval)
+    else:
+        main()
     total = time.time() - start
 
     # Orchestrator timings (optional; not requested in per-model CSVs)

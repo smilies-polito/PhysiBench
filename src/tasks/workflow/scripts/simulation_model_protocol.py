@@ -1,12 +1,35 @@
 import os
-from dataclasses import dataclass
+import json
+import os
+from dataclasses import dataclass, asdict
 import random
-from initial_positions import InitialPosition
+from typing import List, Optional, Tuple
+from initial_positions import InitialPosition, X_MIN, X_MAX, Y_MIN, Y_MAX, coverage_parameters
+
+# R3.4.a rebuttal (reviewer 3): "the exact 48 online protocols ... should be
+# released as immutable files". Il set di protocolli e' la BASE DI CONFRONTO
+# delle firme comportamentali: se cambia, cambia quali candidati sono stati
+# accettati nel pool, cioe' l'intero benchmark. Rigenerarlo da PROTOCOL_SEED
+# lo lega alla versione del codice (verificato: cambiando make_generic per
+# l'alias TNF, lo stesso INTERFACE_SEED produce un'assegnazione diversa) e,
+# tramite test_and_fix_test_protocols(), anche al comportamento del simulatore.
+# Rilasciarlo come file lo rende indipendente da entrambi.
+#
+# INCREMENTARE format_version ogni volta che Protocols o InitialPosition
+# cambiano forma: un file scritto con una versione diversa viene rifiutato
+# invece di essere ricostruito storto.
+#
+# Versione 2 (change rmse-distance-and-sector-coverage): il file registra anche
+# i parametri del vincolo di copertura dei settori (initial_position_coverage),
+# e le posizioni iniziali sono estratte sotto quel vincolo. Un file della
+# versione 1 contiene posizioni che non lo rispettano (anche anelli "contour")
+# e va rigenerato, non letto.
+PROTOCOL_FILE_FORMAT_VERSION = 2
 
 #############################################################
 #    ModelParameters:
 #        - Parameters that define a model: boolean family and model
-#    Usage: 
+#    Usage:
 #        ModelParameters(
 #            boolean_family="name_of_boolean_family",
 #            boolean_model="name_of_boolean_model"
@@ -14,7 +37,7 @@ from initial_positions import InitialPosition
 #
 #    Protocols:
 #        - Individual protocols for the simulation: treatment duration and period, initial positions, domain size
-#    Usage: 
+#    Usage:
 #        Protocols(
 #            treatment_duration=0.5, # 0-1
 #            treatment_period=0.1, # 0-0.5
@@ -37,23 +60,36 @@ from initial_positions import InitialPosition
 @dataclass
 class ModelParameters:
     boolean_family: str
-    boolean_model: str 
+    boolean_model: str
 
     def get_XML_parameters(self):
         return []
 
 @dataclass
 class Protocols:
+    # Cambiando la forma di questa dataclass (o di InitialPosition) va
+    # incrementato PROTOCOL_FILE_FORMAT_VERSION in cima al file, altrimenti un
+    # set di protocolli rilasciato con la forma vecchia verrebbe ricaricato
+    # storto invece che rifiutato.
     SIMULATION_MAX_TIME = 5000
 
-    treatment_duration: float #0-1
-    treatment_period: float #0-0.5
+    treatment_duration: float #0-1 (fraction mode) or minutes (absolute mode, see `absolute`)
+    treatment_period: float #0-0.5 (fraction mode) or minutes (absolute mode)
     xmin: float #0-10
     xmax: float #0-10
     ymin: float #0-10
     ymax: float #0-10
     initial_positions: InitialPosition
-
+    # False (default): treatment_duration/treatment_period sono FRAZIONI (di
+    # max_time / del period), come usato dai 48 protocolli di test in
+    # create_boolean_variants.py/make_model_generic.py (Protocols.get_random()
+    # qui sotto) -- comportamento invariato.
+    # True: treatment_duration/treatment_period sono gia' minuti ASSOLUTI,
+    # stesso spazio parametri (5-800/5-200/0-10) usato da
+    # data_extraction_hpc.py per i 2000 -- usato da Context in
+    # offline_sampling.py (i 215), uniformato ai 2000 pescandone un
+    # sottoinsieme via doe_covering_array.subsample_pairwise_from_pool.
+    absolute: bool = False
 
     @staticmethod
     def get_random():
@@ -64,13 +100,24 @@ class Protocols:
             xmax=random.uniform(0, 10),
             ymin=random.uniform(0, 10),
             ymax=random.uniform(0, 10),
-            initial_positions=InitialPosition.get_random()
+            initial_positions=InitialPosition.get_random(seed=random.randint(0, 2**31 - 1))
         )
+
     def test(self):
-        if not (0 <= self.treatment_duration <= 1):
-            raise ValueError("treatment_duration must be between 0 and 1")
-        if not (0 <= self.treatment_period <= 0.5):
-            raise ValueError("treatment_period must be between 0 and 0.5")
+        if self.absolute:
+            # Stesso spazio/vincoli di data_extraction_hpc.py._doe_parameters()
+            # e _doe_row_is_valid(): duration 5-200, period 5-800, duration <= period.
+            if not (5 <= self.treatment_duration <= 200):
+                raise ValueError("treatment_duration must be between 5 and 200 (absolute mode)")
+            if not (5 <= self.treatment_period <= 800):
+                raise ValueError("treatment_period must be between 5 and 800 (absolute mode)")
+            if self.treatment_duration > self.treatment_period:
+                raise ValueError("treatment_duration must be <= treatment_period (absolute mode)")
+        else:
+            if not (0 <= self.treatment_duration <= 1):
+                raise ValueError("treatment_duration must be between 0 and 1")
+            if not (0 <= self.treatment_period <= 0.5):
+                raise ValueError("treatment_period must be between 0 and 0.5")
         if not (0 <= self.xmin <= 10):
             raise ValueError("xmin must be between 0 and 10")
         if not (0 <= self.xmax <= 10):
@@ -84,14 +131,26 @@ class Protocols:
         if self.ymax - self.ymin > 10:
             raise ValueError("ymax - ymin must be less than or equal to 10")
     def get_XML_parameters(self):
+        # Passthrough assoluto (nessuna correzione/scala): treatment_duration
+        # e treatment_period sono gia' minuti, scritti cosi' come sono --
+        # stessa semantica di data_extraction_physiboss.Protocols.get_XML_parameters().
         return [
-            ("treatment_duration", (Protocols.SIMULATION_MAX_TIME * self.treatment_period) * self.treatment_duration),
-            ("treatment_period", Protocols.SIMULATION_MAX_TIME * self.treatment_period),
+            ("treatment_duration", self.treatment_duration),
+            ("treatment_period", self.treatment_period),
         ]
     def get_XML_parameters_corrected(self, MAX_TIME):
+        # treatment_period/treatment_duration sono scritti nell'XML come
+        # <... type="int" units="minutes">: se una frazione molto piccola
+        # (random.uniform(0, ...) puo' avvicinarsi a 0) scala a meno di 1
+        # minuto, PhysiCell li tronca a 0, e il binario va in floating
+        # point exception/segfault appena il modulo di trattamento prova a
+        # usarli come divisore per il duty cycle -- va quindi garantito un
+        # minimo di 1 minuto per entrambi, preservando duration <= period.
+        period = max(1.0, MAX_TIME * self.treatment_period)
+        duration = min(period, max(1.0, period * self.treatment_duration))
         return [
-            ("treatment_duration", (MAX_TIME * self.treatment_period) * self.treatment_duration),
-            ("treatment_period", MAX_TIME * self.treatment_period),
+            ("treatment_duration", duration),
+            ("treatment_period", period),
         ]
     def get_conditions(self):
         return [
@@ -101,7 +160,72 @@ class Protocols:
             ("ymax", self.ymax),
         ]
 
-@dataclass 
+
+def save_protocol_set(path: str, protocols: List["Protocols"], seed: int) -> None:
+    """Serializza il set di protocolli come artefatto rilasciato.
+
+    JSON e non pickle: il file finisce nel repository rilasciato, dev'essere
+    ispezionabile e diffabile, e non deve dipendere da una versione di Python.
+    Le guardie (format_version/protocol_seed/n_protocols) stanno nello stesso
+    oggetto dei dati, non in un manifesto separato che potrebbe divergere.
+    """
+    payload = {
+        "format_version": PROTOCOL_FILE_FORMAT_VERSION,
+        "protocol_seed": int(seed),
+        "n_protocols": len(protocols),
+        # Parametri del vincolo di copertura dei settori con cui sono state
+        # estratte le posizioni iniziali (dal formato 2).
+        "initial_position_coverage": coverage_parameters(),
+        "protocols": [asdict(p) for p in protocols],
+    }
+    directory = os.path.dirname(os.path.abspath(path))
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w") as f:
+        json.dump(payload, f, indent=2)
+    os.replace(tmp_path, path)
+
+
+def load_protocol_set(path: str, seed: int, n_expected: int) -> List["Protocols"]:
+    """Carica il set rilasciato, rifiutando un file che non corrisponde al run.
+
+    Un file stantio -- scritto con un altro seed, un altro numero di protocolli
+    o un'altra forma delle dataclass -- non deve essere riusato in silenzio: la
+    base di confronto delle firme cambierebbe senza che nessuno se ne accorga.
+    Si abortisce con un messaggio che nomina il file e il campo discordante.
+    """
+    with open(path, "r") as f:
+        payload = json.load(f)
+
+    def _mismatch(field, found, expected):
+        raise ValueError(
+            f"Protocol set file '{path}' does not match this run: {field} is {found!r}, "
+            f"expected {expected!r}. Restore the expected value, or delete the file to "
+            f"regenerate the protocol set from PROTOCOL_SEED."
+        )
+
+    found_version = payload.get("format_version")
+    if found_version != PROTOCOL_FILE_FORMAT_VERSION:
+        _mismatch("format_version", found_version, PROTOCOL_FILE_FORMAT_VERSION)
+    found_seed = payload.get("protocol_seed")
+    if found_seed != int(seed):
+        _mismatch("protocol_seed", found_seed, int(seed))
+    found_n = payload.get("n_protocols")
+    if found_n != n_expected:
+        _mismatch("n_protocols", found_n, n_expected)
+
+    protocols = []
+    for entry in payload["protocols"]:
+        entry = dict(entry)
+        ip = InitialPosition(**entry.pop("initial_positions"))
+        ip.center = tuple(ip.center)          # JSON rende le tuple liste
+        protocols.append(Protocols(initial_positions=ip, **entry))
+    if len(protocols) != n_expected:
+        _mismatch("number of deserialised protocols", len(protocols), n_expected)
+    return protocols
+
+@dataclass
 class SimulationParameters:
     domain_size: float  # 200-500
     max_time: float     # 2000-5000
@@ -114,34 +238,84 @@ class SimulationParameters:
     intracellular_dt: int = 1000 #500 - 1800
 
     save_interval: int = 1000
+    scaling: float = 60  # minuti fisici per 1 unita' di tempo MaBoSS (vedi <scaling> nel PhysiCell_settings.xml)
     @staticmethod
     def get_defaults():
         return SimulationParameters(
             domain_size=206,
-            max_time=1700,
+            max_time=2160,  # 36h
             dt_diffusion=0.256,
             dt_mechanics=0.152,
             dt_phenotype=5.718,
             num_threads=3,
             diffusion_coefficient=1070.0,
             speed=3.3,
-            intracellular_dt=518,
-            save_interval=1000
+            # intracellular_dt=120 / scaling=1: ogni ~120 min (lognormale,
+            # time_stochasticity=0.5 nell'XML, quindi cellule non sincrone)
+            # PhysiBoSS fissa input_sub dal TNF locale e fa avanzare MaBoSS di
+            # intracellular_dt/scaling = 120 unita' (maboss_network.cpp:127);
+            # con scaling=1 un'unita' MaBoSS = 1 min, cioe' la rete si mette
+            # in pari con il tempo fisico trascorso. Con rate 1 nei .bnd un
+            # nodo pronto a scattare lo fa in ~1 min: 120 unita' bastano a
+            # raggiungere l'attrattore. In 2160 min: ~18 chiamate a MaBoSS
+            # per cellula, ognuna una run continua di 120 unita' (con tutti i
+            # salti che i rate permettono); input letto e output applicati
+            # una volta per chiamata, ai suoi bordi.
+            # Storia: 518/60 (dal primo commit, dic 2025, senza derivazione),
+            # poi 311/13 (tutorial upstream 1440/60 scalato a 2160 min).
+            # Il ciclo cellulare (0.0006/min) e' tempo fisico e non dipende
+            # da questi due valori. max_time 2160 e save_interval 60:
+            # sampling ed estrazione assumono 2160/60 = 36 frame.
+            intracellular_dt=120,
+            save_interval=60,
+            scaling=1,
         )
     @staticmethod
     def get_test_defaults():
-        return SimulationParameters(
-            domain_size=206,
-            max_time=1700,
-            dt_diffusion=0.256,
-            dt_mechanics=0.152,
-            dt_phenotype=5.718,
-            num_threads=3,
-            diffusion_coefficient=1070.0,
-            speed=3.3,
-            intracellular_dt=518,
-            save_interval=100
-        )
+        """Identici a get_defaults(): il filtro online deve valutare i candidati
+        nello STESSO regime in cui verranno poi filtrati e simulati.
+
+        Prima differivano su tre parametri, e tutti e tre nella direzione di far
+        girare meno la rete booleana:
+
+            max_time          1700  contro 2160
+            intracellular_dt   518  contro   10   (52 volte meno aggiornamenti)
+            scaling             60  contro   10   (default della dataclass, mai
+                                                   impostato qui: 6 volte piu'
+                                                   lento in tempo fisico)
+
+        Il filtro online selezionava quindi per novita' comportamentale in un
+        regime in cui l'intracellulare e' quasi congelato, e i modelli accettati
+        venivano poi valutati -- e messi nel dataset -- in un regime del tutto
+        diverso. Nessuno dei due set e' dichiarato nel paper o nella rebuttal,
+        che parlano genericamente di "fixed simulator settings".
+
+        Resta una funzione separata perche' i chiamanti la usano per nome; se in
+        futuro il filtro online dovesse tornare a un regime piu' economico, va
+        fatto sapendo che cambia cio' che viene selezionato.
+        """
+        # PHYSIBENCH_LEGACY=1 ripristina i valori che il filtro online usava
+        # prima dell'uniformazione, per poter confrontare A/B senza toccare il
+        # codice. Non usarlo per produrre dati: il filtro selezionerebbe di
+        # nuovo in un regime diverso da quello in cui i modelli vengono poi
+        # valutati e simulati.
+        # PHYSIBENCH_LEGACY_SIMPARAMS=1: SOLO i parametri di simulazione legacy,
+        # senza toccare la geometria della popolazione iniziale (che
+        # PHYSIBENCH_LEGACY commuta insieme). Serve a isolare l'effetto del
+        # regime 1700/518/60 -- quello con cui, nel repo di giugno 2026, girava
+        # ogni stage della pipeline che ha prodotto i 612 -- dall'effetto
+        # della popolazione iniziale.
+        if os.environ.get("PHYSIBENCH_LEGACY") == "1" or \
+           os.environ.get("PHYSIBENCH_LEGACY_SIMPARAMS") == "1":
+            return SimulationParameters(
+                domain_size=206, max_time=1700,
+                dt_diffusion=0.256, dt_mechanics=0.152, dt_phenotype=5.718,
+                num_threads=3, diffusion_coefficient=1070.0, speed=3.3,
+                intracellular_dt=518, save_interval=100,
+                # scaling non veniva impostato: restava il default 60 della
+                # dataclass, contro il 10 di get_defaults()
+            )
+        return SimulationParameters.get_defaults()
 
     def to_hash(self):
         def to_two_decimals(x):

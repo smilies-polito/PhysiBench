@@ -70,6 +70,11 @@ def _parse_settings(settings_xml: str) -> Tuple[Optional[float], Optional[float]
         "TNF_dirichlet_xmax": {"value": as_float(_get_text(".//Dirichlet_options/boundary_value[@ID='xmax']")), "path": "user_parameters/TNF_dirichlet_xmax"},
         "TNF_dirichlet_ymin": {"value": as_float(_get_text(".//Dirichlet_options/boundary_value[@ID='ymin']")), "path": "user_parameters/TNF_dirichlet_ymin"},
         "TNF_dirichlet_ymax": {"value": as_float(_get_text(".//Dirichlet_options/boundary_value[@ID='ymax']")), "path": "user_parameters/TNF_dirichlet_ymax"},
+        # R3.5.a rebuttal (reviewer 3): random_seed identifica la replica stocastica
+        # (stesso contesto, seed diverso) -- serve per distinguere le r repliche di
+        # una stessa combinazione (treatment_period/duration/xmin.../ymax uguali)
+        # negli input_parameters_<sim_id>.json prodotti a valle.
+        "random_seed": {"value": as_float(_get_text(".//random_seed")), "path": "random_seed"},
     }
     if interval is not None:
         params["save_time"] = {"value": interval, "path": "save/full_data/interval"}
@@ -96,13 +101,35 @@ def _cell_data_to_json_gz(out_basename_no_ext: str, sim_output_folder: str,
             if col not in df.columns:
                 df[col] = None
 
-        # mappature fasi (come da tua pipeline)
+        # Mappatura delle fasi PhysiCell (PhysiCell_constants.cpp):
+        #   14  live               -> alive
+        #   100 apoptotic          -> apoptotic
+        #   101 necrotic_swelling  -> necrotic
+        #   102 necrotic_lysed     -> necrotic
+        #
+        # Il 102 era mappato ad "alive". E' il secondo stadio della morte
+        # necrotica, non una cellula viva. In questa configurazione non e' un
+        # caso di bordo: la transizione 101->102 ha rate 9e9/min (istantanea) e
+        # la fase lisata dura ~86400 min contro una simulazione di 2160, quindi
+        # una cellula uccisa via NonACD entra in 102 subito e ci resta per tutta
+        # la simulazione. Con la vecchia mappatura ogni morte necrotica veniva
+        # contata fra le vive, e il conteggio cresceva proprio nei modelli che
+        # uccidevano di piu'. Nota: 14 e 102 collassavano nella stessa stringa,
+        # quindi un dataset generato con la vecchia mappatura non e'
+        # recuperabile a posteriori.
         df = df.copy()
         df["current_phase"] = df["current_phase"].astype(str)
-        df.loc[df.current_phase == "14.0",  "current_phase"] = "alive"
-        df.loc[df.current_phase == "102.0", "current_phase"] = "alive"
-        df.loc[df.current_phase == "100.0", "current_phase"] = "apoptotic"
-        df.loc[df.current_phase == "101.0", "current_phase"] = "necrotic"
+        known = {"14.0": "alive", "100.0": "apoptotic",
+                 "101.0": "necrotic", "102.0": "necrotic"}
+        unmapped = sorted(set(df["current_phase"].unique()) - set(known))
+        if unmapped:
+            # Un codice fuori mappa non deve finire grezzo nel dataset
+            # rilasciato: PhysiCell definisce anche 103 (necrotic) e 104
+            # (debris), non raggiunti con i modelli di morte configurati qui.
+            print(f"WARNING: unmapped PhysiCell phase code(s) {unmapped} at t={t}; "
+                  f"left as-is in the released data", flush=True)
+        for code, label in known.items():
+            df.loc[df.current_phase == code, "current_phase"] = label
 
         key = _format_time_key(float(t))
         data_dict[key] = {

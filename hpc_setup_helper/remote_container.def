@@ -1,5 +1,11 @@
-Bootstrap: library
-From: ubuntu:20.04
+# ubuntu:22.04 come singularity/container.def, NON 20.04: setup_libmaboss.py
+# scarica libMaBoSS gia' compilato (v2.5.6 linux64), costruito con GCC >= 11.
+# Su 20.04 (GCC 9) il link fallisce con "undefined reference to
+# std::__throw_bad_array_new_length", simbolo introdotto in libstdc++ 11.
+# Le due immagini devono stare sulla stessa base, altrimenti compilano -- o non
+# compilano -- in modo diverso.
+Bootstrap: docker
+From: ubuntu:22.04
 
 
 %runscript
@@ -25,7 +31,31 @@ From: ubuntu:20.04
     apt install -y graphviz
     apt install -y apt 
     apt install -y time
-    cd /opt/PhysiCell && make
+    # postprocess.py (fase di estrazione) importa pctk, e viene lanciato con il
+    # python3 DI SISTEMA dentro questo container -- non con un env conda, che
+    # qui non esiste. Senza, ogni simulazione verrebbe calcolata e poi persa
+    # nel post-processing. numpy/pandas arrivano come dipendenze di pctk.
+    pip3 install --no-cache-dir pctk
+    # "make PhysiBench" e' il passo che CONFIGURA il progetto: copia
+    # custom_modules, main.cpp e il Makefile del progetto (che imposta
+    # PROGRAM_NAME := project) nella root di PhysiCell. Senza, "make" compila
+    # il sample project di default e produce ./heterogeneity, mentre tutto --
+    # il %runscript qui sopra, local_pool_backend.run_isolated_simulation,
+    # gli script sbatch -- invoca ./project. Stesso fix gia' applicato a
+    # singularity/container.def: le due immagini devono compilare lo stesso
+    # binario, altrimenti l'HPC simula un modello diverso dal locale.
+    cd /opt/PhysiCell && make PhysiBench && make clean && make
+    # Verifica esplicita: la differenza si scoprirebbe altrimenti solo a
+    # simulazioni gia' lanciate, e su un container gia' distribuito.
+    cd /opt/PhysiCell && test -x ./project || { echo "FATAL: PhysiBench not configured -- './project' missing (built the wrong sample project?)"; exit 1; }
+    # I symlink servono al RUN: la job dir viene bind-montata su /mounted, e
+    # PhysiCell ci trova dentro il proprio config/output. Ma cancellano anche
+    # la sorgente da cui prepare_isolated_job COSTRUISCE ogni job dir: al
+    # momento della preparazione /mounted non e' montato e il symlink e' rotto.
+    # Il template va quindi conservato altrove nell'immagine.
+    # physiboss.py lo cerca qui (o dove indica PHYSIBENCH_CONFIG_TEMPLATE), e
+    # la sua presenza e' cio' che distingue questo container da quello locale.
+    cp -r /opt/PhysiCell/config /opt/physibench_config_template
     rm -rf /opt/PhysiCell/config
     rm -rf /opt/PhysiCell/output
     ln  -s "/mounted/config" "/opt/PhysiCell/config"

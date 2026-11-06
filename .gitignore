@@ -5,3 +5,8 @@ results/*
 data/*
 !data/simulation_dataset/initial_positions.json
 src/bin/physiboss/
+remote_container.sif
+
+!data/boolean_models/
+data/boolean_models/*
+!data/boolean_models/online_protocols.json
