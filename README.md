@@ -226,7 +226,7 @@ BASE/
 ├── jobs/  results/  logs/   # created empty; logs/ must exist before the first submission
 ```
 
-Build the sandbox once: on nodes without `squashfuse`, apptainer otherwise converts the whole `.sif` at every `exec` (measured: a 5 s simulation waiting about 25 min). The sbatch script uses `container_sandbox/` when it exists.
+Build the sandbox once: on nodes without `squashfuse`, apptainer otherwise converts the whole `.sif` at every `exec` (measured: a 5 s simulation waiting about 25 min). The sbatch script uses `container_sandbox/` when it exists. The filtering and extraction pool scripts (`sampling_pool_job.sh`, `extraction_pool_job.sh`) use the same logic and need the same sandbox in their base directory; the `remote-per-job` scripts (`run_job.sh`, `run_job_data_extraction.sh`) still start the `.sif` directly. Rebuild the sandbox whenever `container.sif` changes.
 
 #### Python tools on the HPC
 

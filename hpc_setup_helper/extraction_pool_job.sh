@@ -35,7 +35,23 @@
 set -euo pipefail
 
 base="/home/CHANGE_ME/masera/meta_model_rick"       # come in run_job_data_extraction.sh
-container_sif="${base}/container.sif"
+# Container: la SANDBOX (cartella) se c'e', altrimenti il .sif. Sui nodi manca
+# squashfuse, e con il .sif apptainer converte TUTTA l'immagine in una sandbox
+# temporanea a ogni "apptainer exec" (due per simulazione): misurato il
+# 2026-11-07, ~5 s di simulazione contro ~25 min di attesa per simulazione.
+# La sandbox si costruisce una volta sola dal .sif:
+#   apptainer build --sandbox ${base}/container_sandbox ${base}/container.sif
+# (stessa soluzione usata per il filtraggio offline, ~/repo/PhysyBench).
+if [ -d "${base}/container_sandbox" ]; then
+    container_sif="${base}/container_sandbox"
+else
+    container_sif="${base}/container.sif"
+fi
+# Log del worker subito nel .out (senza buffer).
+export PYTHONUNBUFFERED=1
+# Se container.sif cambia, la sandbox va ricostruita (rm -rf container_sandbox e
+# di nuovo apptainer build): altrimenti girerebbe il simulatore vecchio. Il log
+# del job stampa quale container e' stato usato.
 python_tools_path="${base}/tools"                    # stesso path di PYTHON_TOOLS_PATH in run_job_data_extraction.sh
 # Template di config da cui prepare_isolated_job costruisce ogni job dir.
 # Nel container /opt/PhysiCell/config e' un symlink a /mounted/config, che
@@ -50,6 +66,7 @@ result_path="${base}/results/${chunk_name}"
 
 echo "SLURM Job ID: $SLURM_JOB_ID"
 echo "Chunk: $chunk_name"
+echo "Container: $container_sif"
 echo "Started at: $(date)"
 echo "SLURM_CPUS_PER_TASK: ${SLURM_CPUS_PER_TASK:-unset}"
 
