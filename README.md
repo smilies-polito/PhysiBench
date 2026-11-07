@@ -14,6 +14,12 @@ Derived from seven open biological reference models, the dataset features:
 * **612 variant MaBoSS Boolean regulatory networks:** Filtered from the output of 2,122 candidate networks from a mutation-based pipeline, to maximize structural and dynamical diversity. All models are provided with the code required for direct execution within the shared PhysiBoSS/PhysiCell framework.
 * **120,000 precomputed time-resolved trajectories:** Generated from 60 representative models under multiple stimulation parameterizations and environmental conditions, dramatically lowering the computational barrier to immediate reuse.
 
+> **Branch `development_rebuttal`.** This branch implements the revised construction pipeline
+> (two-level clustering of behavioural signatures, described below). The figures above (612
+> variants out of 2,122 candidates, 60 representative models, 120,000 trajectories) describe the
+> resource released with the preprint; the revised pipeline produces a new pool of 2,144 candidate
+> models, which then goes through offline filtering and extraction.
+
 By coupling diverse intracellular Boolean networks with a consistent agent-based multicellular environment, PhysiBench retains key biological features—such as nonlinearity, stochasticity, feedback, and multiscale coupling—enabling robust, large-scale studies across a broad spectrum of bio-inspired systems.
 
 ![Overview of PhysiBench generation](.img/Pipeline.png)
@@ -30,8 +36,7 @@ By coupling diverse intracellular Boolean networks with a consistent agent-based
   - [Running the Workflow](#running-the-workflow)
   - [Remote Execution (HPC)](#remote-execution-hpc)
 - [Pipeline Steps](#pipeline-steps)
-  - [1. Base Pool Generation (`rule base_pool`)](#1-base-pool-generation-rule_base_pool)
-  - [2. Mutation Pipeline & On-line Evaluation (`rule pool`)](#2-mutation-pipeline--on-line-evaluation-rule_pool)
+  - [1–2. Two-level signature clustering (`rule clustered_pool`)](#12-two-level-signature-clustering-rule-clustered_pool)
   - [3. Sensitivity Analysis & Sampling (`rule sampling`)](#3-sensitivity-analysis--sampling-rule_sampling)
   - [5. Static Distance Validation (`rule static_distances`)](#5-static-distance-validation-rule_static_distances)
   - [6. Multiscale Simulation Extraction (`rule data_extraction_hpc`)](#6-multiscale-simulation-extraction-rule_data_extraction_hpc)
@@ -44,9 +49,11 @@ By coupling diverse intracellular Boolean networks with a consistent agent-based
 
 The workflow consists of several key stages designed to generate and validate a structurally diverse dataset of Boolean models and their multiscale simulations:
 
-1. **Base Pool Generation** (rule `base_pool`): Transforms the source biological reference models into a harmonized set of generic Boolean networks. Each model is equipped with a minimal, consistent interface comprising one input node and three output nodes to enable interoperable multiscale simulations.
+1. **Interfaces** (level 1 of the clustering): each source reference model receives a minimal, consistent interface (one input node and three output nodes). Candidate interfaces are kept only if the input reaches all three outputs in the regulatory graph; up to 120 are drawn per reference model, simulated, and reduced to 12 by k-center clustering on their behavioural signatures (all of them are kept when a model has 12 valid interfaces or fewer).
 
-2. **Mutation Pipeline & On-line Evaluation** (rule `pool`): Applies a stochastic mutation-and-selection process to the base models to create structurally diverse candidate networks. Mutations alter network topology and update rules, such as rewiring logic, replacing operators, and adding nodes. Candidate models are filtered dynamically during generation using a behavioral signature distance threshold to prevent dynamic redundancy.
+2. **Mutants** (level 2): for each kept interface, 320 candidate mutants are drawn (each one is the interface plus a log-uniform number of mutations, kept only if the mutation touches the input-to-output path and the input still reaches all three outputs), simulated, and reduced to 32 by k-center clustering. The result is the pool of 2,144 candidate models.
+
+   At both levels every candidate is simulated on the 48 released evaluation protocols until its noise is estimated to 10 % precision (Hoad, Robinson & Davies 2007 sequential rule, with a jackknife standard error), candidates are compared with the energy distance between their replicate distributions, and each cluster contributes its medoid.
 
 3. **Sensitivity Analysis & Sampling** (rule `sampling`): Conducts an off-line sensitivity evaluation by simulating the variant models across hundreds of biological contexts. This step uses the PhysiBoSS multiscale framework to evaluate each model under distinct combinations of stimulation and spatial parameters.
 
@@ -75,13 +82,15 @@ The repository is organized as follows:
 ├── data/
 │   ├── reference_models/       # Initial reference models to mutate
 │   ├── boolean_models/
-│   │   ├── base_pool/          # Reference models made generic and ready for mutations
-│   │   ├── mutated/            # Generated mutated models
-│   │   └── filtered/           # Generated mutated models after offline filtering
+│   │   ├── online_protocols.json  # Released set of the 48 evaluation protocols (input)
+│   │   ├── clustered_pool/     # Pool produced by the two-level clustering (V0, V1, ... per family)
+│   │   └── filtered/           # Pool after offline filtering
 │   └── multiscale_simulations/ # Results of the multi-scale simulations
-├── results/
+├── output/
+│   ├── clustering/             # Level 1 (per reference model) and level 2 (per interface):
+│   │                           # candidates, replicate counts, distance matrices, selections, reports
 │   ├── sampling/               # Raw data (sensitivity analysis)
-│   └── filtering/              # Statistics for the sampling step (sensitivity analysis)
+│   ├── filtering/              # Statistics for the sampling step (sensitivity analysis)
 │   └── static_distances/       # Raw results and plots for the static distance measures
 ├── singularity/
 │   └── container.def           # Definition file to build the Singularity container
@@ -122,7 +131,7 @@ make launch_container
 Note: This automatically binds the necessary PhysiCell configuration directories and your current working directory. From the container shell:
 ```bash
 conda activate PhysiBench
-cd src/data_generation
+cd src/tasks
 ```
 
 ### Manual Setup (Conda)
@@ -156,8 +165,8 @@ snakemake -j<n> all
 
 Individual steps of the pipeline can be run using specific rule names:
 
-* `snakemake -j<n> base_pool`: generate the generic models pool.
-* `snakemake -j<n> pool`: apply the mutation and online validation pipeline to generate the pool of mutated models.
+* `snakemake -j<n> clustered_pool`: run the two-level clustering (interfaces, then mutants) and write the pool to `data/boolean_models/clustered_pool`. The simulations run on the HPC (see below); the rules are long-running clients, so launch them inside `screen` or `tmux`.
+* `snakemake -j1 reproducibility_test`: run the whole clustering twice with a fake simulator and a local stand-in for the HPC, and check that every output is identical.
 * `snakemake -j<n> sampling`: extract sampling of multiscale simulation outputs from the pool of models. Note: this step is time-consuming.
 * `snakemake -j<n> filtering`: use the output of the sampling step to run the sensitivity analysis and filter the models pool.
 * `snakemake -j<n> static_distances`: compute structural diversity measures on the filtered pool.
@@ -202,6 +211,23 @@ The script must be personalized:
 * Set the desired paths for the input and output directories.
 * Set the path to the image of the singularity container built with `hpc_setup_helper/remote_container.def`.
 
+#### Clustering on the HPC
+
+The clustering uses its own sbatch script, `hpc_setup_helper/clustering_pool_job.sh`. Each job takes a chunk of candidates and applies the sequential replicate rule on the node itself, so no round trip to the client is needed between replicates. Everything lives in one base directory on the HPC (`clustering_remote_base` in `config.yaml`):
+
+```text
+BASE/
+├── clustering_pool_job.sh   # the client submits it as: cd BASE && sbatch clustering_pool_job.sh <chunk>
+├── container.sif            # remote_container.sif
+├── container_sandbox/       # apptainer build --sandbox container_sandbox container.sif (once)
+├── config_template/         # /opt/physibench_config_template copied out of the container
+├── tools/                   # clustering_chunk_worker.py, replicate_rule.py, local_pool_backend.py,
+│                            # physiboss.py, simulation_model_protocol.py, initial_positions.py, postprocess.py
+├── jobs/  results/  logs/   # created empty; logs/ must exist before the first submission
+```
+
+Build the sandbox once: on nodes without `squashfuse`, apptainer otherwise converts the whole `.sif` at every `exec` (measured: a 5 s simulation waiting about 25 min). The sbatch script uses `container_sandbox/` when it exists.
+
 #### Python tools on the HPC
 
 The remote execution script also look for two python scripts: postprocess_time.py and postprocess.py. These scripts can be moved into any directory of the HPC, and their path can be specified in the `hpc_setup_helper/run_job_data_extraction.sh` script under the variable `PYTHON_TOOLS_PATH`
@@ -237,36 +263,40 @@ extraction_remote_script: "/home/your-user/.../run_job.sh" # Remote script for t
 
 # Pipeline Steps
 
-## 1. Base Pool Generation (`rule base_pool`)
-**Description**: Transforms 7 open biological reference models into a harmonized set of generic Boolean networks. Each model is equipped with a minimal, consistent interface (one input node and three output nodes) to enable interoperable multiscale simulations.
-**Inputs**: `data/reference_models`
-**Outputs**: `data/boolean_models/base_pool`
-**Config Hyperparameters**:
-- `NUM_GENERICS_BY_FAMILY`: 12
+## 1–2. Two-level signature clustering (`rule clustered_pool`)
+**Description**: Builds the candidate pool in two levels with the same procedure:
+1. draw structurally valid candidates (seeded, without repetition);
+2. simulate each one until its noise is estimated to a fixed precision;
+3. compare candidates with the energy distance between their replicate distributions;
+4. keep the medoid of each k-center cluster.
 
-## 2. Mutation Pipeline & On-line Evaluation (`rule pool`)
-**Description**: Applies a stochastic mutation-and-selection process to the base models to create structurally diverse candidate networks. Mutations alter network topology and update rules (e.g., rewiring logic, replacing operators, adding nodes). Candidate models are filtered dynamically during generation using a behavioral signature distance threshold to prevent dynamic redundancy, resulting in 2,122 candidate networks.
-**Inputs**: `data/boolean_models/base_pool`
-**Outputs**: `data/boolean_models/mutated`
+Level 1 works on the interfaces of each reference model (rules `interface_candidates`, `interface_simulation`, checkpoint `interface_selection`); level 2 works on the mutants of each kept interface (rules `mutant_candidates`, `mutant_simulation`, `mutant_selection`). Rule `clustered_pool` writes the pool and a cross-branch distance report after each level.
+- **Structural filter.** In the regulatory graph (edge X→Y when X appears in the logic or rates of Y), an interface is a candidate only if its input reaches the three outputs `Survival`, `Apoptosis`, `NonACD`; a mutant only if a node whose rule changed lies on the input-to-output path of the interface or of the mutant, and the input still reaches the three outputs.
+- **Signature.** One replicate is the 48 protocols × 36 frames of `z = ln((N + 1) / (N0 + 1))`, with N the live cells and N0 the cells placed by the protocol.
+- **Replicates at run time.** n0 = 10 replicates, then one at a time until `1.96 · SE / S² ≤ 0.10` holds for 5 consecutive replicates, with S² the mean per-cell variance across replicates and SE its jackknife standard error; no maximum. A candidate is discarded, and replaced by the next one drawn, if any of its simulations fails (simulator error, early termination, or the live-cell cap `MAX_ALIVE_CELLS = 3500` in `main.cpp`, reported separately as `cell_cap`).
+- **Distance and selection.** `D = sqrt(E)`, with E the energy distance (V-statistic) between the empirical distributions of the replicate signatures and the RMS over the 1,728 values as base distance; k-center (first centre = largest sum of distances, ties to the earliest drawn), each candidate assigned to its nearest centre, the medoid of each cluster kept. Silhouette values are reported, not acted upon.
+
+**Inputs**: `data/reference_models`, `data/boolean_models/online_protocols.json`
+**Outputs**: `output/clustering/level1/<reference model>/`, `output/clustering/level2/<interface>/`, `data/boolean_models/clustered_pool` (per family `V0 … V(K−1)` with `pool_index.json`, `mutation_counts.jsonl`, `V<i>_mutations.json`)
 **Config Hyperparameters**:
-- `target_number_of_models`: 2,122
-- `MIN_DISTANCE`: 0.15 (novelty threshold on behavioral-signature distance)
-- `MAX_TESTED`: 200,000
-- `MAX_CREATED_NODES`: 45 (max new nodes addable per model lineage, via the `add_new_node` operator)
-- `MIN_MUTATIONS`: 10
-- `MAX_MUTATIONS`: 2,000
+- `NUM_GENERICS_BY_FAMILY`: 12 (interfaces kept per reference model, level-1 `k`)
+- `target_number_of_models`: 2,122 (level-2 `k = round(2122 / I)`, with `I = Σ min(12, |valid interfaces|) = 67` computed on all reference models, so `k = 32`)
+- `CLUSTERING_M_FACTOR`: 10 (candidates per set = 10 · `k`)
+- `CLUSTERING_FAMILIES`, `CLUSTERING_LEVEL2_INTERFACES`: which reference models and interfaces to run
+- `HOAD_E` 0.10, `HOAD_Z` 1.96, `HOAD_N0` 10, `HOAD_LOOKAHEAD` 5; `REPLICATE_SEED` 47 (replicate seeds differ between candidates)
+- `MAX_CREATED_NODES`: 45 (max new nodes addable per mutant, via the `add_new_node` operator)
+- `MIN_MUTATIONS` / `MAX_MUTATIONS`: 10 / 2,000 (range of the log-uniform number of mutations per mutant)
 - `MUTATION_P`: probability of each mutation operator per step -- `[0.15, 0.26, 0.228, 0.25, 0.01, 0.002, 0.1, 0.00]`, respectively for `switch_nodes_logic`, `replace_logical_operator`, `replace_node_inside_logic`, `negate_subexpression`, `add_input_to_logic`, `add_new_node`, `randomize_node_logic`, `randomize_parameter`
-- `NUM_TESTING_PROTOCOLS` (hardcoded in `create_boolean_variants.py`/`make_model_generic.py`, not in config.yaml): 48 evaluation protocols per behavioral signature
+- `clustering_candidates_per_chunk`, `clustering_max_inflight_chunks`, `clustering_remote_*`: HPC execution
 - `online_protocols_file`: released JSON holding the exact 48 online-evaluation protocols and their initial cell configurations. It is a pipeline **input**: when the file is present it is read and the protocols are not regenerated, and protocol validation is skipped because the released set was already validated when written. When absent, the set is generated from `PROTOCOL_SEED`, validated, and written to that path. Delete the file to regenerate it deliberately.
   The file records `format_version`, `protocol_seed` and `n_protocols` alongside the protocols; a mismatch against the running configuration aborts the run naming the offending field, rather than silently reusing a stale set. Increment `PROTOCOL_FILE_FORMAT_VERSION` in `simulation_model_protocol.py` whenever the `Protocols` or `InitialPosition` dataclasses change shape.
-- Workflow seeds (`config.yaml`): `PROTOCOL_SEED` 41 (online protocols and their initial configurations), `INTERFACE_SEED` 42 (interface-node assignment), `MUTATION_SEED` 43 (mutation operators), `SAMPLING_SEED` 44 (sampling subjects/contexts), `EXTRACTION_GRID_SEED` 46 (shared 2,000-context grid)
-- `REPLICATES`: 3 stochastic replicates per (model, context), each with a distinct PhysiCell random seed
-- Adaptive mutation depth (hardcoded in `create_boolean_variants.py`): `n_iter` decays ×0.75 after an accepted candidate and grows ×1.5 after a discarded one, bounded by `MIN_MUTATIONS`/`MAX_MUTATIONS`
+- Workflow seeds (`config.yaml`): `PROTOCOL_SEED` 41 (evaluation protocols and their initial configurations), `INTERFACE_SEED` 42 (interface candidates), `MUTATION_SEED` 43 (mutant candidates), `SAMPLING_SEED` 44 (sampling subjects/contexts), `EXTRACTION_GRID_SEED` 46 (shared 2,000-context grid), `REPLICATE_SEED` 47 (clustering replicates)
+- `REPLICATES`: 3 stochastic replicates per (model, context) in the sampling stage, each with a distinct PhysiCell random seed
 
 ## 3. Sensitivity Analysis & Sampling (`rule sampling`)
 **Description**: Conducts an off-line sensitivity evaluation by simulating the variant models across hundreds of biological contexts. Uses the PhysiBoSS multiscale framework to evaluate each model under distinct combinations of stimulation and spatial parameters.
-**Inputs**: `data/boolean_models/mutated`
-**Outputs**: `results/sampling`
+**Inputs**: `data/boolean_models/clustered_pool`
+**Outputs**: `output/sampling`
 **Config Hyperparameters**:
 - `sampling_number_of_contexts`: 215
 - `sampling_number_of_subjects`: 2,122
@@ -312,7 +342,7 @@ sites and unaffected by what else the pool contains.
        --compare-digests siteA.json siteB.json        # exits non-zero if they differ
    ```
 
-3. **Merge** the two `results/` directories into one (a union: job names are unique),
+3. **Merge** the two sampling result directories into one (a union: job names are unique),
    then check that nothing was lost between the ranges:
 
    ```
@@ -332,8 +362,8 @@ because nothing in it is positional.
 
 #### 4. Model Filtering (`rule filtering`)
 **Description**: Discards weakly informative models by analyzing their population-level responses to a set of evaluation functions across the sampled parameter space. Models are retained only if they demonstrate sufficient absolute and relative variability. The subset is thus filtered down to the final 612 structurally and dynamically diverse Boolean regulatory networks.
-**Inputs**: `results/sampling` (plus the mutated string pool)
-**Outputs**: `results/filtering` (statistics and notebook), `data/boolean_models/filtered` (final models)
+**Inputs**: `output/sampling` (plus the clustered pool)
+**Outputs**: `output/filtering` (statistics and notebook), `data/boolean_models/filtered` (final models)
 **Config Hyperparameters**:
 - `mean_threshold`: 0.0 -- applied to `|mean|`
 - `abs_std_threshold`: 30.0 -- applied to the standard deviation
@@ -348,7 +378,7 @@ not evidence that the model is unresponsive.
 ## 5. Static Distance Validation (`rule static_distances`)
 **Description**: Quantifies the true structural diversity of the curated model collection by converting the Boolean rules into graph representations. Calculates pairwise global distance metrics across models -- Ipsen-Mikhailov (undirected, OR-semantics), DeltaCon (union-of-names alignment with isolated-node padding), and network Gromov-Wasserstein (directed and signed, alignment-free) -- to ensure topological distinction.
 **Inputs**: `data/boolean_models/filtered`
-**Outputs**: `results/static_distances`
+**Outputs**: `output/static_distances`
 **Config Hyperparameters**:
 - `STATIC_DISTANCE_NUM_PROCESSES`: 32
 - `STATIC_DISTANCE_MAX_GRAPHS`: -1 (uses all graphs)
