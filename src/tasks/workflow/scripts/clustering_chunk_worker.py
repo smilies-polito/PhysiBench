@@ -137,6 +137,11 @@ class Chunk:
         self.env_retries = self.cfg.get("env_retries", 2)
         for sub in ("counts", "state", "jobs"):
             os.makedirs(os.path.join(self.dir, sub), exist_ok=True)
+        # summary di una sottomissione precedente: lo riscrive questa, se arriva in fondo
+        try:
+            os.remove(os.path.join(self.dir, "summary.json"))
+        except OSError:
+            pass
         # cartelle di simulazioni interrotte: si rifanno da capo
         shutil.rmtree(os.path.join(self.dir, "jobs"), ignore_errors=True)
         os.makedirs(os.path.join(self.dir, "jobs"))

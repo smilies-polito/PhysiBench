@@ -76,9 +76,11 @@ class SshRemote:
 class LocalRemote:
     """'HPC' locale per i test: esegue il worker in un thread con un simulatore dato."""
 
-    def __init__(self, root, simulate, workers=4, stop_after_first=None):
+    def __init__(self, root, simulate, workers=4, stop_after_first=None, kill_first=None):
         self.root, self.simulate, self.workers = root, simulate, workers
         self.stop_after_first = dict(stop_after_first or {})
+        # kill_first: come stop_after_first, ma senza summary.json (job ucciso da walltime/scancel)
+        self.kill_first = dict(kill_first or {})
         self.threads = {}
         os.makedirs(os.path.join(root, "jobs"), exist_ok=True)
         os.makedirs(os.path.join(root, "results"), exist_ok=True)
@@ -98,9 +100,12 @@ class LocalRemote:
             if os.path.exists(os.path.join(res, m)):
                 os.remove(os.path.join(res, m))
         stop = self.stop_after_first.pop(name, None)
+        kill = self.kill_first.pop(name, None)
 
         def job():
-            w.run_chunk(job_path, self.simulate, self.workers, stop_after=stop, log=lambda *a: None)
+            w.run_chunk(job_path, self.simulate, self.workers, stop_after=stop or kill, log=lambda *a: None)
+            if kill:
+                os.remove(os.path.join(job_path, "summary.json"))
             with tarfile.open(os.path.join(res, "clustering.tar"), "w") as t:
                 for sub in ("counts", "state", "summary.json"):
                     p = os.path.join(job_path, sub)
@@ -168,6 +173,17 @@ def _merge_tar(tar_path, set_dir):
     return summary
 
 
+def _chunk_progress(set_dir, ids):
+    """(simulazioni completate, {id: stato}) per i candidati di un chunk, dai file gia' uniti nell'insieme."""
+    from clustering_chunk_worker import load_counts
+    sims, statuses = 0, {}
+    for cid in ids:
+        sims += len(load_counts(os.path.join(set_dir, "counts", cid + ".jsonl")))
+        p = os.path.join(set_dir, "state", cid + ".json")
+        statuses[cid] = json.load(open(p))["status"] if os.path.isfile(p) else None
+    return sims, statuses
+
+
 def run_set(set_dir, set_name, provider, m, set_cfg, remote, candidates_per_chunk, max_inflight,
             poll_interval=30, max_no_progress=2, log=print):
     """Simula l'insieme finche' i primi m candidati completi in ordine di estrazione non ci sono.
@@ -232,23 +248,28 @@ def run_set(set_dir, set_name, provider, m, set_cfg, remote, candidates_per_chun
                 if ch["job"] is None or remote.alive(ch["job"]) is not False:
                     continue
                 tar = os.path.join(set_dir, "chunks", name, "clustering.tar")
-                summary = _merge_tar(tar, set_dir) if remote.fetch(name, tar) else None
+                fetched = remote.fetch(name, tar)
+                summary = _merge_tar(tar, set_dir) if fetched else None
                 ch["job"] = None
-                if summary is None:
-                    ch["no_progress"] += 1
-                    log(f"[{set_name}] {name}: job ended without results")
-                else:
+                # Progressi e completezza dai file del chunk (counts/, state/), non da
+                # summary.json: il worker lo scrive solo se arriva in fondo, e un job
+                # fermato dal walltime o da scancel non ce l'ha.
+                sims, statuses = _chunk_progress(set_dir, ch["ids"])
+                progressed = sims > ch.get("sims_seen", 0)
+                ch["sims_seen"] = sims
+                ch["no_progress"] = 0 if progressed else ch["no_progress"] + 1
+                ch["complete"] = all(s in ("done", "discarded") for s in statuses.values())
+                if summary is not None:
                     t = timing.setdefault(name, {"submissions": []})
-                    t["submissions"].append({k: summary[k] for k in (
+                    t["submissions"].append({k: summary.get(k) for k in (
                         "simulations_this_run", "simulation_seconds_this_run", "wall_seconds_this_run",
                         "workers", "complete")})
-                    progressed = summary["simulations_this_run"] > 0
-                    ch["no_progress"] = 0 if progressed else ch["no_progress"] + 1
-                    ch["complete"] = summary["complete"]
                     if summary.get("environment_blocked"):
                         log(f"[{set_name}] {name}: environment problems {summary['environment_blocked']}")
-                    log(f"[{set_name}] {name}: complete={summary['complete']} done={len(summary['done'])} "
-                        f"discarded={len(summary['discarded'])}")
+                n_done = sum(1 for s in statuses.values() if s == "done")
+                n_disc = sum(1 for s in statuses.values() if s == "discarded")
+                log(f"[{set_name}] {name}: {'fetched' if fetched else 'NOTHING FETCHED'}, simulations {sims}, "
+                    f"complete={ch['complete']} done={n_done} discarded={n_disc}")
                 if not ch["complete"] and ch["no_progress"] >= max_no_progress:
                     save()
                     raise RuntimeError(f"[{set_name}] chunk {name}: {ch['no_progress']} submissions without "
