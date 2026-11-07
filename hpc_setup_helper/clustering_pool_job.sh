@@ -1,0 +1,153 @@
+#!/bin/bash
+# Script di sottomissione per i chunk del CLUSTERING a due livelli
+# (change two-level-signature-clustering, clustering_hpc.py). Ricavato da
+# sampling_pool_job.sh: cambiano solo il worker lanciato
+# (clustering_chunk_worker.py, che applica la regola di Hoad sul nodo) e cio'
+# che harvest() raccoglie (conteggi e stato dei candidati, non post_json).
+#
+# Testo originale di sampling_pool_job.sh, valido anche qui:
+# Script di sottomissione per il backend "local-pool" della pipeline di
+# sampling/filtering (offline_sampling.py --backend local-pool).
+#
+# Un job = UN CHUNK, cioe' centinaia/migliaia di simulazioni (subject,
+# context), non una sola come in run_job.sh -- il client (offline_sampling.py)
+# prepara gia' la cartella del chunk (config template, model_pool/, tasks.pickle)
+# e la spedisce via scp PRIMA di sottomettere questo script, sullo stesso
+# modello di run_job.sh/run_job_data_extraction.sh. Dentro il chunk, le
+# simulazioni girano in parallelo con un pool di worker locali
+# (local_pool_chunk_worker.py + local_pool_backend.py), ciascuna isolata in
+# un proprio container apptainer/singularity con bind mount dedicato -- vedi
+# local_pool_backend.run_isolated_simulation.
+#
+# --cpus-per-task va scelto in base al tipo di nodo/partizione target: il
+# numero di worker si adatta comunque a runtime a quanto SLURM alloca
+# davvero (SLURM_CPUS_PER_TASK, vedi local_pool_backend.compute_workers),
+# quindi lo stesso script funziona senza modifiche su nodi con core count
+# diversi.
+#
+# DA PERSONALIZZARE (come run_job.sh):
+#   - le #SBATCH sotto (partizione, cpus-per-task, mem, time)
+#   - "base" e "container_sif" qui sotto
+#   - assicurarsi che python_tools_path contenga: local_pool_backend.py,
+#     clustering_chunk_worker.py, replicate_rule.py, physiboss.py,
+#     initial_positions.py, simulation_model_protocol.py, postprocess.py (nessuno di questi richiede numpy/scipy,
+#     girano con il python3 gia' presente nel container -- vedi
+#     local_pool_chunk_worker.py, docstring in testa al file)
+
+#SBATCH --job-name=PhysiBench_clustering_pool
+#SBATCH --ntasks=1
+#SBATCH --signal=B:TERM@300
+#SBATCH --cpus-per-task=32
+#SBATCH --mem=64G
+#SBATCH --time=24:00:00
+#SBATCH --output=PhysiBench_clustering_pool_%j.out
+#SBATCH --error=PhysiBench_clustering_pool_%j.err
+
+set -euo pipefail
+
+base="/home/CHANGE_ME/masera/meta_model_rick"       # come in run_job.sh
+container_sif="${base}/container.sif"
+python_tools_path="${base}/tools"                    # stesso path di PYTHON_TOOLS_PATH in run_job_data_extraction.sh
+# Template di config da cui prepare_isolated_job costruisce ogni job dir.
+# Nel container /opt/PhysiCell/config e' un symlink a /mounted/config, che
+# esiste solo DURANTE la simulazione: non puo' fare da sorgente. Le immagini
+# costruite dopo il fix lo hanno anche in /opt/physibench_config_template;
+# questa variabile permette di aggiornarlo senza ricostruire il container.
+export PHYSIBENCH_CONFIG_TEMPLATE="${base}/config_template"
+
+chunk_name="${1:?Usage: clustering_pool_job.sh <chunk_name>}"
+job_path="${base}/jobs/${chunk_name}"
+result_path="${base}/results/${chunk_name}"
+
+echo "SLURM Job ID: $SLURM_JOB_ID"
+echo "Chunk: $chunk_name"
+echo "Started at: $(date)"
+echo "SLURM_CPUS_PER_TASK: ${SLURM_CPUS_PER_TASK:-unset}"
+
+mkdir -p "$result_path"
+# Marker di una sottomissione precedente dello stesso chunk: via, il client
+# deve leggere solo quelli di questa.
+rm -f "$result_path"/finished.ok "$result_path"/finished.err
+
+# --------------------------------------------------------------------------
+# Sopravvivenza al walltime (caso critico: SLURM uccide il job a tempo scaduto).
+#
+# --signal=B:TERM@300 fa arrivare un SIGTERM alla shell di batch 300 s prima
+# del limite. Il worker gira quindi in background con `wait`: un comando in
+# foreground bloccherebbe il trap fino alla propria fine, cioe' fino al
+# SIGKILL, e il trap non servirebbe a niente.
+#
+# harvest() sposta sotto result_path i job gia' completati (ognuno ha il suo
+# finished.ok per-task, indipendente dall'esito del chunk) e scrive il marker
+# di chunk. La invoca ogni via d'uscita -- fine normale, errore, SIGTERM da
+# walltime -- ed e' idempotente, cosi' il client trova sempre il lavoro fatto
+# e risottomette solo cio' che manca davvero.
+#
+# Resta il caso senza rimedio locale: SIGKILL secco, crash del nodo, OOM.
+# Li' non gira nessun trap; a coprirlo e' il client, che rileva il chunk morto
+# via squeue e recupera anche da job_path/jobs.
+# --------------------------------------------------------------------------
+harvested=0
+harvest() {
+    local reason="$1"
+    local code="$2"
+    if [ "$harvested" -eq 1 ]; then return 0; fi
+    harvested=1
+    # Il worker scrive conteggi e stato DENTRO job_path man mano (una riga per
+    # simulazione completata): il chunk risottomesso riparte da li'. Qui se ne
+    # fa una copia in un unico archivio per il client.
+    if ( cd "$job_path" && tar -cf "$result_path/clustering.tar.tmp" counts state $(ls summary.json 2>/dev/null) ) \
+        && mv "$result_path/clustering.tar.tmp" "$result_path/clustering.tar"; then
+        echo "harvest: clustering.tar creato ($(du -h "$result_path/clustering.tar" | cut -f1))"
+    else
+        echo "harvest: ATTENZIONE, tar fallito (exit $?)" >&2
+    fi
+    if [ "$code" -eq 0 ]; then
+        touch "$result_path/finished.ok"
+    else
+        echo "reason=${reason} exit_code=${code}" > "$result_path/finished.err"
+    fi
+    echo "Chunk $chunk_name harvested (${reason}, exit_code=${code}) at $(date)"
+}
+
+on_term() {
+    echo "SIGTERM ricevuto (walltime imminente): raccolgo i job completati ed esco." >&2
+    harvest "walltime" 143
+    exit 143
+}
+trap on_term TERM
+trap 'harvest "exit" $?' EXIT
+
+if command -v apptainer >/dev/null 2>&1; then
+    CONTAINER_RUNTIME="apptainer"
+elif command -v singularity >/dev/null 2>&1; then
+    CONTAINER_RUNTIME="singularity"
+else
+    echo "ERROR: neither apptainer nor singularity is available on this node." >&2
+    exit 127
+fi
+
+# I job (subject,context) gia' completati hanno il proprio finished.ok dentro
+# job_path/jobs/<job_name>/ indipendentemente dall'esito del worker nel suo
+# complesso -- harvest() li sposta comunque sotto result_path e il client
+# risottomette solo cio' che manca.
+#
+# `set -e` e' disattivato attorno al wait: un worker fallito deve passare da
+# harvest(), non far uscire la shell saltando il trap.
+# Il worker gira SUL NODO, non dentro il container: dentro l'immagine non
+# esiste nessun runtime container, e il worker ne lancia uno per ogni
+# simulazione (run_isolated_simulation). Annidare apptainer non e'
+# possibile. Dipende solo dalla stdlib proprio per poter girare con il
+# python3 di sistema del nodo -- nessun numpy/scipy richiesto.
+python3 "${python_tools_path}/clustering_chunk_worker.py" \
+        --chunk-dir "$job_path" \
+        --container-sif "$container_sif" \
+        --python-tools-path "$python_tools_path" &
+worker_pid=$!
+set +e
+wait "$worker_pid"
+exit_code=$?
+set -e
+
+harvest "done" "$exit_code"
+exit "$exit_code"

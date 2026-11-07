@@ -7,7 +7,7 @@
 # to resume completed simulation jobs and evaluations cleanly without data corruption.
 rule sampling:
     input:
-        pool = config["mutated_boolean_models_dir"],
+        pool = config["clustered_pool_dir"],
     output:
         sampling = directory(config["sampling_dir"]),
     params:
@@ -76,7 +76,7 @@ rule filtering:
         norm_std_threshold = config["norm_std_threshold"],
         output_dir = config["filtering_output_dir"],
         filtered_output_dir = config["filtered_output_dir"],
-        mutated_models_pool = config["mutated_boolean_models_dir"],
+        mutated_models_pool = config["clustered_pool_dir"],
         extraction_init_pos_json = config.get("extraction_init_pos_json", ""),
     shell:
         """
@@ -102,7 +102,7 @@ rule resource_characterization:
     # e -- via sampling_dir -- distribuzione degli output di simulazione
     # per modello (vedi docstring dello script per i dettagli/limiti).
     input:
-        mutated_pool = config["mutated_boolean_models_dir"],
+        mutated_pool = config["clustered_pool_dir"],
         filtered_pool = config["filtered_output_dir"],
         sampling_dir = config["sampling_dir"],
     output:

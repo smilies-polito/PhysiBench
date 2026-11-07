@@ -543,10 +543,17 @@ class BooleanModel:
         "NonACD":    ["NonACD"],
     }
 
-    def make_generic(self):
+    def make_generic(self, assignment=None):
         # Assign the standard interface: 1 input (input_sub) + 3 outputs (Survival, Apoptosis, NonACD).
         # Reuse an existing node with the target name (or one of its aliases) if present;
         # otherwise rename a random node.
+        #
+        # assignment (change two-level-signature-clustering): dict ruolo -> nome
+        # del nodo sorgente, gia' estratto dal chiamante con il proprio
+        # generatore seedato (clustering_candidates.py). Con assignment=None il
+        # comportamento e' quello di prima (estrazione con np.random). I ruoli
+        # riusati (nome o alias gia' presente) restano riusati in ogni caso:
+        # l'assignment li deve riportare uguali, altrimenti e' un errore.
         interface_names = list(BooleanModel.INTERFACE_ALIASES.keys())
         # Nessun nome riservato puo' essere estratto a caso per un altro ruolo,
         # altrimenti un ruolo processato prima potrebbe consumare il nodo che
@@ -560,6 +567,14 @@ class BooleanModel:
             )
             if existing is not None:
                 node = existing                                 # reuse existing node (target name or alias)
+                if assignment is not None and assignment[target] != node.name:
+                    raise ValueError(f"assignment[{target!r}] = {assignment[target]!r}, but the model "
+                                     f"already has {node.name!r} for that role")
+            elif assignment is not None:
+                name = assignment[target]
+                if name in reserved or name not in self.nodes:
+                    raise ValueError(f"assignment[{target!r}] = {name!r} is not a free node of the model")
+                node = self.nodes[name]
             else:
                 candidates = [n for n in self.nodes.values() if n.name not in reserved]
                 node = np.random.choice(candidates)             # otherwise pick a random unused node
@@ -712,6 +727,64 @@ class BooleanModel:
             else:
                 candidate.node_3 = negate(candidate.node_3)
         
+
+# ---------------------------------------------------------------------------
+# Raggiungibilita' (change two-level-signature-clustering, spec
+# structural-candidate-filter). Grafo regolatorio: arco X -> Y se il nome di X
+# compare nella logica o nei rate di Y. Si leggono i nomi dal testo esportato,
+# come lo script con cui sono stati fatti i conteggi su Notion, escludendo i
+# token preceduti da '$' (parametri) o '@' (@logic). Niente auto-anelli: un
+# nodo raggiunge comunque se stesso per definizione.
+# ---------------------------------------------------------------------------
+
+OUTPUT_ROLES = ("Survival", "Apoptosis", "NonACD")
+INPUT_ROLE = "input_sub"
+_NAME_TOKEN = re.compile(r"(?<![\$@\w])[A-Za-z_]\w*")
+
+
+def regulatory_edges(model):
+    """{X: insieme degli Y tali che X compare nella regola (logic, rate_up, rate_down) di Y}."""
+    names = set(model.nodes)
+    out = {n: set() for n in names}
+    for y, node in model.nodes.items():
+        text = " ".join(e.export() for e in (node.logic, node.up, node.down) if e is not None)
+        for x in set(_NAME_TOKEN.findall(text)) & names:
+            if x != y:
+                out[x].add(y)
+    return out
+
+
+def reachable_from(edges, source):
+    """Nodi raggiunti da source, source compreso."""
+    seen, stack = {source}, [source]
+    while stack:
+        for w in edges[stack.pop()]:
+            if w not in seen:
+                seen.add(w)
+                stack.append(w)
+    return seen
+
+
+def reached_outputs(model, edges=None, input_name=INPUT_ROLE, outputs=OUTPUT_ROLES):
+    """O(G): i nodi di output raggiunti dall'input."""
+    edges = edges if edges is not None else regulatory_edges(model)
+    return set(outputs) & reachable_from(edges, input_name)
+
+
+def input_path(model, edges=None, input_name=INPUT_ROLE, outputs=OUTPUT_ROLES):
+    """P(G): nodi raggiunti dall'input che raggiungono almeno un output."""
+    edges = edges if edges is not None else regulatory_edges(model)
+    forward = reachable_from(edges, input_name)
+    reverse = {n: set() for n in edges}
+    for x, ys in edges.items():
+        for y in ys:
+            reverse[y].add(x)
+    backward = set()
+    for o in outputs:
+        if o in reverse:
+            backward |= reachable_from(reverse, o)
+    return forward & backward
+
 
 def save_to_file(model, filename):
     with open(f"{filename}.bnd", 'w') as file:

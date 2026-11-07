@@ -3,7 +3,10 @@
 #--------------------------------------------------#
 
 source_boolean_models_dir: "../../data/reference_models"
-mutated_boolean_models_dir: "../../data/boolean_models/mutated"
+# Pool finale del clustering a due livelli (2144 modelli): lo leggono le rule
+# sampling, filtering e resource_characterization. Sostituisce il vecchio
+# mutated_boolean_models_dir (data/boolean_models/mutated, pool di settembre).
+clustered_pool_dir: "../../data/boolean_models/clustered_pool"
 # Numero di modelli del paper originale: base della quota del livello 2 del
 # clustering, round(target_number_of_models / numero di interfacce tenute).
 target_number_of_models: 2122
@@ -59,6 +62,45 @@ EXTRACTION_GRID_SEED: 46   # R3.5.a rebuttal: UNICO seed condiviso da tutti i 60
 # che da rule data_extraction_hpc.
 REPLICATES: 3
 
+
+#--------------------------------------------------#
+# Clustering a due livelli                         #
+# (change two-level-signature-clustering)          #
+#--------------------------------------------------#
+# Livello 1: per ogni famiglia M = CLUSTERING_M_FACTOR * NUM_GENERICS_BY_FAMILY
+# interfacce candidate (input che raggiunge tutti e 3 gli output), k-center a
+# NUM_GENERICS_BY_FAMILY; le famiglie con |V| <= k le prendono tutte.
+# Livello 2: per ogni interfaccia tenuta k = round(target_number_of_models / I)
+# mutanti, con I calcolato sulla struttura di TUTTE le famiglie di riferimento
+# (5 x 12 + 6 + 1 = 67 -> k = 32, M = 320), qualunque sia la lista qui sotto.
+clustering_output_dir: "../../output/clustering"
+# Famiglie del livello 1, in ordine. Test HPC: solo cell_cycle; poi la lista
+# completa con cell_cycle per prima (i suoi risultati vengono riusati).
+CLUSTERING_FAMILIES: ["cell_cycle"]
+# Interfacce del livello 2: "all" (tutte quelle tenute dalle famiglie sopra)
+# oppure una lista di identificativi, es. ["cell_cycle__I003"].
+CLUSTERING_LEVEL2_INTERFACES: "all"
+CLUSTERING_M_FACTOR: 10
+# Seed delle ripetizioni: seed(candidato, r) = sha256("REPLICATE_SEED:id:r"),
+# diverso per ogni candidato (lo stimatore dell'energy distance richiede
+# ripetizioni indipendenti fra modelli).
+REPLICATE_SEED: 47
+# Regola di Hoad, Robinson e Davies (2007) con errore jackknife sulla varianza
+# media per cella; nessun tetto di ripetizioni.
+HOAD_E: 0.10
+HOAD_Z: 1.96
+HOAD_N0: 10
+HOAD_LOOKAHEAD: 5
+# Esecuzione HPC (backend local-pool, sbatch clustering_pool_job.sh). Un chunk =
+# clustering_candidates_per_chunk candidati con la regola applicata sul nodo
+# (~10 candidati x ~30 ripetizioni x 48 protocolli su 30 worker: da tarare
+# con il test). clustering_max_inflight_chunks = chunk in coda insieme PER
+# INSIEME (famiglia o interfaccia): con piu' insiemi in parallelo si sommano.
+clustering_candidates_per_chunk: 10
+clustering_max_inflight_chunks: 12
+clustering_pool_script_name: "clustering_pool_job.sh"
+clustering_remote_jobs_path: "/home/(user)/(some_path)/jobs"        # = ${base}/jobs dello sbatch
+clustering_remote_results_path: "/home/(user)/(some_path)/results"  # = ${base}/results dello sbatch
 
 #--------------------------------------------------#
 # Sensitivity Analysis / Sampling                  #

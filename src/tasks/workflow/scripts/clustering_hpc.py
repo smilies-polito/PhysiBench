@@ -1,0 +1,286 @@
+"""
+clustering_hpc.py
+-----------------
+Client della simulazione di UN insieme di candidati del clustering (una
+famiglia al livello 1, un'interfaccia al livello 2). Change
+two-level-signature-clustering, spec adaptive-replicate-chunks e
+replicate-count.
+
+Per l'insieme:
+  1. divide i candidati in chunk di `candidates_per_chunk`, in ordine di estrazione;
+  2. prepara ogni chunk (chunk.json, protocols.json, model_pool/) e lo sottomette
+     con clustering_pool_job.sh (stessi ssh/scp/sbatch/squeue del filtraggio
+     offline, importati da offline_sampling.py), al piu' `max_inflight` alla volta;
+  3. a job finito scarica clustering.tar (conteggi e stato); se il chunk non e'
+     completo lo risottomette: il worker riparte da cio' che ha gia' sul nodo;
+  4. quando tutti i chunk sono chiusi, se fra i primi candidati in ordine di
+     estrazione ne mancano di completi (scarti per fallimento), estrae i
+     successivi della stessa sequenza e ripete: l'insieme e' fatto dai primi
+     M candidati completi in ordine di estrazione.
+
+Scrive in set_dir: counts/, state/ (unione dei chunk), chunks/<nome>/ (copie
+locali), timing.json, set_status.json.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import tarfile
+import threading
+import time
+
+
+# --------------------------------------------------------------------------- remoti
+
+class SshRemote:
+    """HPC via ssh/scp/sbatch, con le stesse convenzioni del filtraggio offline."""
+
+    def __init__(self, remote_url, remote_temp_path, remote_results_path, pool_script_name):
+        import offline_sampling as osm
+        self.osm = osm
+        self.url, self.temp, self.results, self.script = remote_url, remote_temp_path, remote_results_path, pool_script_name
+
+    def _ssh(self, cmd, timeout=60):
+        return subprocess.check_output(
+            self.osm.SSH_ENV_PREFIX + ["ssh"] + self.osm.SSH_MULTIPLEX_ARGS_STRINGIFIED.split() + [self.url, cmd],
+            stderr=subprocess.STDOUT, timeout=timeout).decode()
+
+    def ship(self, local_dir, name):
+        """Prima sottomissione: copia la cartella del chunk (che sull'HPC non deve esistere)."""
+        self._ssh(f"test ! -e {self.temp}/{name}")
+        rc = os.system(f"{self.osm.SSH_ENV_PREFIX_STR} scp {self.osm.SSH_MULTIPLEX_ARGS_STRINGIFIED} -r "
+                       f"{local_dir} {self.url}:{self.temp}/{name}")
+        if rc != 0:
+            raise RuntimeError(f"scp of chunk {name} failed (exit {rc})")
+
+    def submit(self, name):
+        out = self._ssh(f"rm -f {self.results}/{name}/finished.ok {self.results}/{name}/finished.err; "
+                        f"sbatch {self.script} {name}")
+        job = self.osm._parse_slurm_job_id(out)
+        if job is None:
+            raise RuntimeError(f"sbatch did not return a job id for {name}: {out.strip()}")
+        return job
+
+    def alive(self, job):
+        return self.osm._slurm_job_alive(job, self.url)
+
+    def fetch(self, name, dest_tar):
+        """Scarica clustering.tar del chunk; True se c'e'."""
+        rc = os.system(f"{self.osm.SSH_ENV_PREFIX_STR} scp {self.osm.SSH_MULTIPLEX_ARGS_STRINGIFIED} "
+                       f"{self.url}:{self.results}/{name}/clustering.tar {dest_tar}")
+        return rc == 0 and os.path.isfile(dest_tar)
+
+
+class LocalRemote:
+    """'HPC' locale per i test: esegue il worker in un thread con un simulatore dato."""
+
+    def __init__(self, root, simulate, workers=4, stop_after_first=None):
+        self.root, self.simulate, self.workers = root, simulate, workers
+        self.stop_after_first = dict(stop_after_first or {})
+        self.threads = {}
+        os.makedirs(os.path.join(root, "jobs"), exist_ok=True)
+        os.makedirs(os.path.join(root, "results"), exist_ok=True)
+
+    def ship(self, local_dir, name):
+        dst = os.path.join(self.root, "jobs", name)
+        if os.path.exists(dst):
+            raise RuntimeError(f"{dst} already exists")
+        shutil.copytree(local_dir, dst)
+
+    def submit(self, name):
+        import clustering_chunk_worker as w
+        job_path = os.path.join(self.root, "jobs", name)
+        res = os.path.join(self.root, "results", name)
+        os.makedirs(res, exist_ok=True)
+        for m in ("finished.ok", "finished.err"):
+            if os.path.exists(os.path.join(res, m)):
+                os.remove(os.path.join(res, m))
+        stop = self.stop_after_first.pop(name, None)
+
+        def job():
+            w.run_chunk(job_path, self.simulate, self.workers, stop_after=stop, log=lambda *a: None)
+            with tarfile.open(os.path.join(res, "clustering.tar"), "w") as t:
+                for sub in ("counts", "state", "summary.json"):
+                    p = os.path.join(job_path, sub)
+                    if os.path.exists(p):
+                        t.add(p, arcname=sub)
+            open(os.path.join(res, "finished.ok"), "w").close()
+
+        th = threading.Thread(target=job, daemon=True)
+        th.start()
+        self.threads[name] = th
+        return name
+
+    def alive(self, job):
+        return self.threads[job].is_alive()
+
+    def fetch(self, name, dest_tar):
+        src = os.path.join(self.root, "results", name, "clustering.tar")
+        if not os.path.isfile(src):
+            return False
+        shutil.copy(src, dest_tar)
+        return True
+
+
+# --------------------------------------------------------------------------- un insieme
+
+def _chunk_name(set_name, index):
+    return f"{set_name}__c{index:03d}"
+
+
+def _prepare_chunk(local_dir, name, candidates, set_cfg):
+    os.makedirs(os.path.join(local_dir, "model_pool"), exist_ok=True)
+    specs = []
+    for c in candidates:
+        fam_dir = os.path.join(local_dir, "model_pool", c["family"])
+        os.makedirs(fam_dir, exist_ok=True)
+        for ext in (".bnd", ".cfg"):
+            shutil.copy(c["base"] + ext, os.path.join(fam_dir, c["model"] + ext))
+        specs.append({"id": c["id"], "family": c["family"], "model": c["model"], "draw_index": c["draw_index"]})
+    shutil.copy(set_cfg["protocols_file"], os.path.join(local_dir, "protocols.json"))
+    cfg = {"chunk": name, "rule": set_cfg["rule"], "replicate_seed": set_cfg["replicate_seed"],
+           "sim_retries": set_cfg.get("sim_retries", 1), "env_retries": set_cfg.get("env_retries", 2),
+           "protocol_seed": set_cfg["protocol_seed"], "sim_params": set_cfg["sim_params"],
+           "expected_frames": set_cfg.get("expected_frames", 37), "candidates": specs}
+    with open(os.path.join(local_dir, "chunk.json"), "w") as f:
+        json.dump(cfg, f, indent=1)
+
+
+def _merge_tar(tar_path, set_dir):
+    """Estrae counts/state/summary del chunk e li copia nell'insieme. Ritorna il summary del chunk."""
+    tmp = tar_path + ".d"
+    shutil.rmtree(tmp, ignore_errors=True)
+    with tarfile.open(tar_path) as t:
+        t.extractall(tmp)
+    for sub in ("counts", "state"):
+        src = os.path.join(tmp, sub)
+        if os.path.isdir(src):
+            os.makedirs(os.path.join(set_dir, sub), exist_ok=True)
+            for f in os.listdir(src):
+                shutil.copy(os.path.join(src, f), os.path.join(set_dir, sub, f))
+    summary = None
+    if os.path.isfile(os.path.join(tmp, "summary.json")):
+        with open(os.path.join(tmp, "summary.json")) as f:
+            summary = json.load(f)
+    shutil.rmtree(tmp, ignore_errors=True)
+    return summary
+
+
+def run_set(set_dir, set_name, provider, m, set_cfg, remote, candidates_per_chunk, max_inflight,
+            poll_interval=30, max_no_progress=2, log=print):
+    """Simula l'insieme finche' i primi m candidati completi in ordine di estrazione non ci sono.
+
+    provider(n) -> i primi n candidati dell'estrazione (prefix-stable), ognuno
+    {id, family, model, draw_index, base} con base = percorso senza estensione.
+    """
+    os.makedirs(os.path.join(set_dir, "chunks"), exist_ok=True)
+    timing_path = os.path.join(set_dir, "timing.json")
+    timing = json.load(open(timing_path)) if os.path.isfile(timing_path) else {}
+    status_path = os.path.join(set_dir, "chunks", "chunks.json")
+    chunks = json.load(open(status_path)) if os.path.isfile(status_path) else {}
+
+    def save():
+        with open(status_path + ".tmp", "w") as f:
+            json.dump(chunks, f, indent=1)
+        os.replace(status_path + ".tmp", status_path)
+        with open(timing_path + ".tmp", "w") as f:
+            json.dump(timing, f, indent=1)
+        os.replace(timing_path + ".tmp", timing_path)
+
+    def state_of(cid):
+        p = os.path.join(set_dir, "state", cid + ".json")
+        return json.load(open(p))["status"] if os.path.isfile(p) else None
+
+    n_wanted = m
+    while True:
+        cands = provider(n_wanted)
+        # nuovi chunk per i candidati non ancora assegnati, in ordine di estrazione
+        assigned = {cid for ch in chunks.values() for cid in ch["ids"]}
+        todo = [c for c in cands if c["id"] not in assigned]
+        start = len(chunks)
+        for i in range(0, len(todo), candidates_per_chunk):
+            part = todo[i:i + candidates_per_chunk]
+            name = _chunk_name(set_name, start + i // candidates_per_chunk)
+            local = os.path.join(set_dir, "chunks", name, "payload")
+            shutil.rmtree(local, ignore_errors=True)
+            _prepare_chunk(local, name, part, set_cfg)
+            chunks[name] = {"ids": [c["id"] for c in part], "shipped": False, "job": None,
+                            "complete": False, "submissions": 0, "no_progress": 0, "done_seen": 0}
+        save()
+
+        # ciclo di sottomissione/attesa
+        while not all(ch["complete"] for ch in chunks.values()):
+            running = [n for n, ch in chunks.items() if ch["job"] is not None]
+            for name, ch in chunks.items():
+                if ch["complete"] or ch["job"] is not None:
+                    continue
+                if len(running) >= max_inflight:
+                    break
+                if not ch["shipped"]:
+                    remote.ship(os.path.join(set_dir, "chunks", name, "payload"), name)
+                    ch["shipped"] = True
+                ch["job"] = remote.submit(name)
+                ch["submissions"] += 1
+                ch["submitted_at"] = time.time()
+                running.append(name)
+                log(f"[{set_name}] submitted {name} (submission {ch['submissions']}, job {ch['job']})")
+                save()
+            time.sleep(poll_interval)
+            for name, ch in chunks.items():
+                if ch["job"] is None or remote.alive(ch["job"]) is not False:
+                    continue
+                tar = os.path.join(set_dir, "chunks", name, "clustering.tar")
+                summary = _merge_tar(tar, set_dir) if remote.fetch(name, tar) else None
+                ch["job"] = None
+                if summary is None:
+                    ch["no_progress"] += 1
+                    log(f"[{set_name}] {name}: job ended without results")
+                else:
+                    t = timing.setdefault(name, {"submissions": []})
+                    t["submissions"].append({k: summary[k] for k in (
+                        "simulations_this_run", "simulation_seconds_this_run", "wall_seconds_this_run",
+                        "workers", "complete")})
+                    progressed = summary["simulations_this_run"] > 0
+                    ch["no_progress"] = 0 if progressed else ch["no_progress"] + 1
+                    ch["complete"] = summary["complete"]
+                    if summary.get("environment_blocked"):
+                        log(f"[{set_name}] {name}: environment problems {summary['environment_blocked']}")
+                    log(f"[{set_name}] {name}: complete={summary['complete']} done={len(summary['done'])} "
+                        f"discarded={len(summary['discarded'])}")
+                if not ch["complete"] and ch["no_progress"] >= max_no_progress:
+                    save()
+                    raise RuntimeError(f"[{set_name}] chunk {name}: {ch['no_progress']} submissions without "
+                                       f"progress -- check the HPC (container, tools, paths) before resuming")
+                save()
+
+        # i primi m completi in ordine di estrazione
+        cands = provider(n_wanted)
+        complete, discarded = [], []
+        for c in cands:
+            s = state_of(c["id"])
+            if s == "done":
+                complete.append(c)
+            elif s == "discarded":
+                discarded.append(c["id"])
+            if len(complete) == m:
+                break
+        if len(complete) == m:
+            break
+        if len(cands) < n_wanted:
+            # spazio esaurito (per esempio una famiglia presa tutta): niente da rimpiazzare
+            log(f"[{set_name}] candidate space exhausted: {len(complete)} complete out of {m} wanted")
+            break
+        missing = m - len(complete)
+        n_wanted += missing
+        log(f"[{set_name}] {len(discarded)} discarded so far: drawing {missing} more candidates (total {n_wanted})")
+
+    selected = complete
+    status = {"set": set_name, "m": m, "drawn": n_wanted,
+              "selected": [c["id"] for c in selected],
+              "discarded": {cid: json.load(open(os.path.join(set_dir, "state", cid + ".json")))["discard"]
+                            for cid in [c["id"] for c in provider(n_wanted)] if state_of(cid) == "discarded"},
+              "chunks": {n: {k: ch[k] for k in ("ids", "submissions")} for n, ch in chunks.items()}}
+    with open(os.path.join(set_dir, "set_status.json"), "w") as f:
+        json.dump(status, f, indent=1)
+    return status
