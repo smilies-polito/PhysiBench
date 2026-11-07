@@ -97,7 +97,8 @@ def set_cfg(cfg):
 
 def make_remote(cfg):
     return ch.SshRemote(cfg["remote_url"], cfg["clustering_remote_jobs_path"],
-                        cfg["clustering_remote_results_path"], cfg["clustering_pool_script_name"])
+                        cfg["clustering_remote_results_path"], cfg["clustering_pool_script_name"],
+                        cfg["clustering_remote_base"])
 
 
 def _json(path, payload):

@@ -98,9 +98,13 @@ HOAD_LOOKAHEAD: 5
 # INSIEME (famiglia o interfaccia): con piu' insiemi in parallelo si sommano.
 clustering_candidates_per_chunk: 10
 clustering_max_inflight_chunks: 12
+# Sull'HPC tutto sta in clustering_remote_base: sbatch viene lanciato da li'
+# (cd base && sbatch clustering_pool_job.sh <chunk>), lo sbatch ricava base da
+# SLURM_SUBMIT_DIR e scrive i log in base/logs (da creare a mano).
+clustering_remote_base: "/home/rsmeriglio/repo/PhysiBench_new_submission"
 clustering_pool_script_name: "clustering_pool_job.sh"
-clustering_remote_jobs_path: "/home/(user)/(some_path)/jobs"        # = ${base}/jobs dello sbatch
-clustering_remote_results_path: "/home/(user)/(some_path)/results"  # = ${base}/results dello sbatch
+clustering_remote_jobs_path: "/home/rsmeriglio/repo/PhysiBench_new_submission/jobs"
+clustering_remote_results_path: "/home/rsmeriglio/repo/PhysiBench_new_submission/results"
 
 #--------------------------------------------------#
 # Sensitivity Analysis / Sampling                  #

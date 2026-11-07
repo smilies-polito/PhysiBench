@@ -40,12 +40,16 @@
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=64G
 #SBATCH --time=24:00:00
-#SBATCH --output=PhysiBench_clustering_pool_%j.out
-#SBATCH --error=PhysiBench_clustering_pool_%j.err
+# Log dentro BASE/logs: il client lancia sbatch da BASE (cd BASE && sbatch ...),
+# e i percorsi relativi di --output/--error partono dalla cartella di
+# sottomissione. SLURM non crea la cartella: BASE/logs deve esistere.
+#SBATCH --output=logs/PhysiBench_clustering_pool_%j.out
+#SBATCH --error=logs/PhysiBench_clustering_pool_%j.err
 
 set -euo pipefail
 
-base="/home/CHANGE_ME/masera/meta_model_rick"       # come in run_job.sh
+# BASE = cartella da cui il client lancia sbatch (clustering_hpc.SshRemote.submit).
+base="${SLURM_SUBMIT_DIR:?SLURM_SUBMIT_DIR not set: submit with cd BASE && sbatch clustering_pool_job.sh <chunk>}"
 container_sif="${base}/container.sif"
 python_tools_path="${base}/tools"                    # stesso path di PYTHON_TOOLS_PATH in run_job_data_extraction.sh
 # Template di config da cui prepare_isolated_job costruisce ogni job dir.

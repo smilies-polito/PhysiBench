@@ -36,10 +36,11 @@ import time
 class SshRemote:
     """HPC via ssh/scp/sbatch, con le stesse convenzioni del filtraggio offline."""
 
-    def __init__(self, remote_url, remote_temp_path, remote_results_path, pool_script_name):
+    def __init__(self, remote_url, remote_temp_path, remote_results_path, pool_script_name, base_dir):
         import offline_sampling as osm
         self.osm = osm
         self.url, self.temp, self.results, self.script = remote_url, remote_temp_path, remote_results_path, pool_script_name
+        self.base = base_dir          # sbatch parte da qui: base dello sbatch e log in base/logs
 
     def _ssh(self, cmd, timeout=60):
         return subprocess.check_output(
@@ -56,7 +57,7 @@ class SshRemote:
 
     def submit(self, name):
         out = self._ssh(f"rm -f {self.results}/{name}/finished.ok {self.results}/{name}/finished.err; "
-                        f"sbatch {self.script} {name}")
+                        f"cd {self.base} && sbatch {self.script} {name}")
         job = self.osm._parse_slurm_job_id(out)
         if job is None:
             raise RuntimeError(f"sbatch did not return a job id for {name}: {out.strip()}")
