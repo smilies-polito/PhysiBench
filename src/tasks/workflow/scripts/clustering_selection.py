@@ -2,19 +2,15 @@
 clustering_selection.py
 -----------------------
 Distanze, selezione e report del clustering a due livelli (change
-two-level-signature-clustering, spec signature-clustering). Gira sul client
+three-replicates-kcenter-clustering, spec signature-clustering). Gira sul client
 con numpy.
 
-  ||u - v||  = sqrt((1/1728) sum_{p,t} (u_{p,t} - v_{p,t})^2)            distanza di base
-  E(A,B)     = (2/(n m)) sum_ij ||x_i - y_j||
-               - (1/n^2) sum_{i,i'} ||x_i - x_i'|| - (1/m^2) sum_{j,j'} ||y_j - y_j'||
-  D(A,B)     = sqrt(E(A,B))
-E e' la V-statistica, cioe' l'energy distance fra le distribuzioni EMPIRICHE
-delle ripetizioni: e' >= 0 e la sua radice e' una metrica esatta, quindi la
-disuguaglianza triangolare (e la garanzia di Gonzalez) vale sui dati.
-Decisione dell'utente del 2026-11-07, al posto della U-statistica: con la U
-la disuguaglianza saltava fino a 0,075 sui dati pilota. Rispetto alla U ha in
-piu' W_A/n + W_B/m (W = distanza media fra ripetizioni dello stesso modello).
+  z̄_A        = (1/R) sum_r z_{r}            firma del candidato: media delle R ripetizioni
+  D(A,B)     = sqrt((1/1728) sum_{p,t} (z̄_A - z̄_B)^2)   distanza euclidea RMS
+D e' una metrica (simmetrica, diagonale nulla, disuguaglianza triangolare), quindi
+la garanzia di Gonzalez di k-center vale sui dati. Sostituisce l'energy distance
+fra le distribuzioni delle ripetizioni (decisione dell'utente del 2026-11-09: 3
+ripetizioni per scelta di costo, ci si fida della media).
 k-center (Gonzalez): primo centro argmax_a sum_b D(a,b), poi il piu' lontano
 dai centri; ogni candidato al centro piu' vicino; rappresentante = medoide.
 Ogni pareggio va al candidato con draw_index piu' basso: le righe sono
@@ -32,11 +28,14 @@ import replicate_rule as rr
 # --------------------------------------------------------------------------- dati
 
 def load_signatures(set_dir, ids):
-    """{id: matrice (ripetizioni x 1728)} dalle righe di conteggi, solo le ripetizioni usate dalla regola."""
+    """{id: firma media (1728 valori)} dalle righe di conteggi delle R ripetizioni del candidato."""
     out = {}
     for cid in ids:
         with open(os.path.join(set_dir, "state", cid + ".json")) as f:
-            n = json.load(f)["replicates"]
+            state = json.load(f)
+        R = state["R"]
+        if state["status"] != "done" or state["replicates"] != R:
+            raise ValueError(f"{cid}: not complete ({state['status']}, {state['replicates']}/{R} replicates)")
         recs = {}
         with open(os.path.join(set_dir, "counts", cid + ".jsonl")) as f:
             for line in f:
@@ -45,55 +44,28 @@ def load_signatures(set_dir, ids):
                 except ValueError:
                     continue
                 recs.setdefault((r["r"], r["p"]), r["counts"])
-        rows = [rr.signature([recs[(r, p)] for p in range(rr.N_PROTOCOLS)]) for r in range(1, n + 1)]
-        out[cid] = np.asarray(rows, dtype=float)
+        rows = [rr.signature([recs[(r, p)] for p in range(rr.N_PROTOCOLS)]) for r in range(1, R + 1)]
+        out[cid] = np.asarray(rows, dtype=float).mean(axis=0)
     return out
 
 
 # --------------------------------------------------------------------------- distanze
 
-def _base_block(X, Y, xx, yy):
-    """Distanze di base RMS fra le righe di X e di Y (forma di Gram, clip a 0)."""
-    d2 = (xx[:, None] + yy[None, :] - 2.0 * X @ Y.T) / X.shape[1]
+def distance_matrix(vectors):
+    """D fra le firme medie (righe), nell'ordine dato: RMS euclidea, forma di Gram con clip a 0."""
+    X = np.asarray(vectors, dtype=float)
+    norms = np.einsum("ij,ij->i", X, X)
+    d2 = (norms[:, None] + norms[None, :] - 2.0 * X @ X.T) / X.shape[1]
     np.maximum(d2, 0.0, out=d2)
-    return np.sqrt(d2)
+    D = np.sqrt(d2)
+    D = 0.5 * (D + D.T)
+    np.fill_diagonal(D, 0.0)
+    return D
 
 
-def energy_matrix(sigs):
-    """(E, D) fra i candidati di sigs (lista di matrici), nell'ordine dato."""
-    k = len(sigs)
-    sizes = np.array([s.shape[0] for s in sigs])
-    if np.any(sizes < 1):
-        raise ValueError("every candidate needs at least 1 replicate")
-    allrows = np.vstack(sigs)
-    norms = np.einsum("ij,ij->i", allrows, allrows)
-    starts = np.concatenate([[0], np.cumsum(sizes)[:-1]])
-    cross = np.zeros((k, k))
-    within = np.zeros(k)
-    for a in range(k):
-        Xa = sigs[a]
-        block = _base_block(Xa, allrows, norms[starts[a]:starts[a] + sizes[a]], norms)
-        own = block[:, starts[a]:starts[a] + sizes[a]]
-        np.fill_diagonal(own, 0.0)
-        sums = np.add.reduceat(block.sum(axis=0), starts)          # somma per candidato
-        cross[a] = sums / (sizes[a] * sizes)
-        within[a] = own.sum() / (sizes[a] * sizes[a])             # V-statistica: n^2
-    cross = 0.5 * (cross + cross.T)
-    E = 2.0 * cross - within[:, None] - within[None, :]
-    np.fill_diagonal(E, 0.0)
-    D = np.sqrt(np.maximum(E, 0.0))
-    return E, D
-
-
-def energy_direct(X, Y):
-    """E (V-statistica) per una coppia, con il doppio ciclo diretto (per le verifiche)."""
-    def nd(u, v):
-        return float(np.sqrt(np.mean((u - v) ** 2)))
-    n, m = len(X), len(Y)
-    c = sum(nd(x, y) for x in X for y in Y) / (n * m)
-    wx = sum(nd(X[i], X[j]) for i in range(n) for j in range(n)) / (n * n)
-    wy = sum(nd(Y[i], Y[j]) for i in range(m) for j in range(m)) / (m * m)
-    return 2 * c - wx - wy
+def distance_direct(a, b):
+    """D per una coppia, calcolata direttamente (per le verifiche)."""
+    return float(np.sqrt(np.mean((np.asarray(a, float) - np.asarray(b, float)) ** 2)))
 
 
 # --------------------------------------------------------------------------- selezione
@@ -143,13 +115,13 @@ def silhouette(D, labels):
 def select(set_dir, ids, k, threshold=0.7):
     """Distanze, k-center, medoidi e report per un insieme; scrive D.npy, ids.json, selection.json, report.json."""
     sigs = load_signatures(set_dir, ids)
-    E, D = energy_matrix([sigs[i] for i in ids])
+    D = distance_matrix([sigs[i] for i in ids])
     centres = k_center(D, k)
     labels = assign(D, centres)
     meds = medoids(D, labels, len(centres))
     mean_s, per_s, s = silhouette(D, labels)
     states = {cid: json.load(open(os.path.join(set_dir, "state", cid + ".json"))) for cid in ids}
-    reps = [states[c]["replicates"] for c in ids]
+    Rs = sorted({states[c]["R"] for c in ids})
     selection = {"k": len(centres), "ids": ids,
                  "centres": [ids[c] for c in centres],
                  "clusters": {ids[centres[j]]: [ids[i] for i in np.where(labels == j)[0]] for j in range(len(centres))},
@@ -157,11 +129,13 @@ def select(set_dir, ids, k, threshold=0.7):
                  "max_distance_to_medoid": float(max(D[i, meds[labels[i]]] for i in range(len(ids))))}
     report = {"silhouette_mean": mean_s, "silhouette_per_cluster": {ids[centres[j]]: v for j, v in per_s.items()},
               "silhouette_threshold": threshold, "weak_structure": bool(mean_s <= threshold),
-              "replicates": {"min": int(min(reps)), "median": float(np.median(reps)), "max": int(max(reps)),
-                             "over_100": [c for c, r in zip(ids, reps) if r > 100]},
-              "N": {c: states[c]["N"] for c in ids}}
+              "replicates_per_candidate": Rs[0] if len(Rs) == 1 else Rs,
+              "distance": "RMS Euclidean between mean signatures"}
     np.save(os.path.join(set_dir, "D.npy"), D)
-    np.save(os.path.join(set_dir, "E.npy"), E)
+    try:                                   # matrice dell'energy distance di una run precedente
+        os.remove(os.path.join(set_dir, "E.npy"))
+    except OSError:
+        pass
     for name, payload in (("ids.json", ids), ("selection.json", selection), ("report.json", report)):
         with open(os.path.join(set_dir, name), "w") as f:
             json.dump(payload, f, indent=1)
@@ -170,34 +144,32 @@ def select(set_dir, ids, k, threshold=0.7):
 
 # --------------------------------------------------------------------------- report fra rami
 
-def noise_s2(state):
-    """S2_n del candidato alla sua ultima ripetizione (dallo stato della regola)."""
-    rule = state["rule"]
-    return rule["s2"].get(str(rule["n"]))
+def branch_of(cid):
+    """Ramo di un modello: la famiglia per un'interfaccia (<fam>__I###), l'interfaccia per un mutante."""
+    return cid.rsplit("__", 1)[0]
 
 
 def cross_branch_report(members, closest=50):
     """Distanze fra tutti i modelli tenuti di un livello, da insiemi diversi.
 
     members: lista di (set_dir, id). Nessuna soglia (decisione dell'utente del
-    2026-11-07: il criterio per "non si distingue dal rumore" e' aperto). Il
-    report da' la distanza minima, la distribuzione delle distanze e le
-    `closest` coppie piu' vicine con il rumore S2 di ciascun modello.
+    2026-11-07). Il report da' la distanza minima, la distribuzione delle
+    distanze e le `closest` coppie piu' vicine, con i rami dei due modelli.
     """
-    sigs, labels, s2 = [], [], []
+    sigs, labels = [], []
     for set_dir, cid in members:
         sigs.append(load_signatures(set_dir, [cid])[cid])
-        with open(os.path.join(set_dir, "state", cid + ".json")) as f:
-            s2.append(noise_s2(json.load(f)))
         labels.append(cid)
-    E, D = energy_matrix(sigs)
+    D = distance_matrix(sigs)
     iu = np.triu_indices(len(labels), 1)
     vals = D[iu]
     order = np.argsort(vals, kind="stable")[:closest]
     pairs = [{"a": labels[iu[0][o]], "b": labels[iu[1][o]], "D": float(vals[o]),
-              "S2_a": s2[iu[0][o]], "S2_b": s2[iu[1][o]]} for o in order]
+              "branch_a": branch_of(labels[iu[0][o]]), "branch_b": branch_of(labels[iu[1][o]]),
+              "same_branch": branch_of(labels[iu[0][o]]) == branch_of(labels[iu[1][o]])} for o in order]
     q = [0, 1, 5, 25, 50, 75, 95, 99, 100]
     return {"n_models": len(labels), "n_pairs": int(len(vals)),
+            "distance": "RMS Euclidean between mean signatures",
             "min_D": float(vals.min()) if len(vals) else None,
             "D_percentiles": dict(zip([str(x) for x in q], np.percentile(vals, q).tolist())) if len(vals) else {},
             "closest_pairs": pairs}, D

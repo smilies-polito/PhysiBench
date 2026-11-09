@@ -53,7 +53,7 @@ The workflow consists of several key stages designed to generate and validate a 
 
 2. **Mutants** (level 2): for each kept interface, 320 candidate mutants are drawn (each one is the interface plus a log-uniform number of mutations, kept only if the mutation touches the input-to-output path and the input still reaches all three outputs), simulated, and reduced to 32 by k-center clustering. The result is the pool of 2,144 candidate models.
 
-   At both levels every candidate is simulated on the 48 released evaluation protocols until its noise is estimated to 10 % precision (Hoad, Robinson & Davies 2007 sequential rule, with a jackknife standard error), candidates are compared with the energy distance between their replicate distributions, and each cluster contributes its medoid.
+   At both levels every candidate is simulated 3 times on the 48 released evaluation protocols (a fixed number of replicates, chosen for cost), its signature is the mean of the 3 replicates, candidates are compared with the RMS Euclidean distance between their mean signatures, and each k-center cluster contributes its medoid.
 
 3. **Sensitivity Analysis & Sampling** (rule `sampling`): Conducts an off-line sensitivity evaluation by simulating the variant models across hundreds of biological contexts. This step uses the PhysiBoSS multiscale framework to evaluate each model under distinct combinations of stimulation and spatial parameters.
 
@@ -167,6 +167,7 @@ Individual steps of the pipeline can be run using specific rule names:
 
 * `snakemake -j<n> clustered_pool`: run the two-level clustering (interfaces, then mutants) and write the pool to `data/boolean_models/clustered_pool`. The simulations run on the HPC (see below); the rules are long-running clients, so launch them inside `screen` or `tmux`.
 * `snakemake -j1 reproducibility_test`: run the whole clustering twice with a fake simulator and a local stand-in for the HPC, and check that every output is identical.
+* `python workflow/scripts/seed_variation_check.py --container ../../remote_container.sif --model-dir <models dir> --model <model id>` (from `src/tasks`): run one protocol with the real simulator and several seeds, and check that different seeds give different simulations and that a seed above `2³¹ − 1` is refused. The fake simulator of the reproducibility test never reads the XML, so it cannot catch a seed the simulator ignores.
 * `snakemake -j<n> sampling`: extract sampling of multiscale simulation outputs from the pool of models. Note: this step is time-consuming.
 * `snakemake -j<n> filtering`: use the output of the sampling step to run the sensitivity analysis and filter the models pool.
 * `snakemake -j<n> static_distances`: compute structural diversity measures on the filtered pool.
@@ -213,7 +214,7 @@ The script must be personalized:
 
 #### Clustering on the HPC
 
-The clustering uses its own sbatch script, `hpc_setup_helper/clustering_pool_job.sh`. Each job takes a chunk of candidates and applies the sequential replicate rule on the node itself, so no round trip to the client is needed between replicates. Everything lives in one base directory on the HPC (`clustering_remote_base` in `config.yaml`):
+The clustering uses its own sbatch script, `hpc_setup_helper/clustering_pool_job.sh`. Each job takes a chunk of candidates and runs all their replicates on the node itself, with the failure rule, so no round trip to the client is needed. Everything lives in one base directory on the HPC (`clustering_remote_base` in `config.yaml`):
 
 ```text
 BASE/
@@ -266,15 +267,15 @@ extraction_remote_script: "/home/your-user/.../run_job.sh" # Remote script for t
 ## 1–2. Two-level signature clustering (`rule clustered_pool`)
 **Description**: Builds the candidate pool in two levels with the same procedure:
 1. draw structurally valid candidates (seeded, without repetition);
-2. simulate each one until its noise is estimated to a fixed precision;
-3. compare candidates with the energy distance between their replicate distributions;
+2. simulate each one 3 times, with distinct seeds, and average the 3 replicate signatures;
+3. compare candidates with the RMS Euclidean distance between their mean signatures;
 4. keep the medoid of each k-center cluster.
 
 Level 1 works on the interfaces of each reference model (rules `interface_candidates`, `interface_simulation`, checkpoint `interface_selection`); level 2 works on the mutants of each kept interface (rules `mutant_candidates`, `mutant_simulation`, `mutant_selection`). Rule `clustered_pool` writes the pool and a cross-branch distance report after each level.
 - **Structural filter.** In the regulatory graph (edge X→Y when X appears in the logic or rates of Y), an interface is a candidate only if its input reaches the three outputs `Survival`, `Apoptosis`, `NonACD`; a mutant only if a node whose rule changed lies on the input-to-output path of the interface or of the mutant, and the input still reaches the three outputs.
-- **Signature.** One replicate is the 48 protocols × 36 frames of `z = ln((N + 1) / (N0 + 1))`, with N the live cells and N0 the cells placed by the protocol.
-- **Replicates at run time.** n0 = 10 replicates, then one at a time until `1.96 · SE / S² ≤ 0.10` holds for 5 consecutive replicates, with S² the mean per-cell variance across replicates and SE its jackknife standard error; no maximum. A candidate is discarded, and replaced by the next one drawn, if any of its simulations fails (simulator error, early termination, or the live-cell cap `MAX_ALIVE_CELLS = 3500` in `main.cpp`, reported separately as `cell_cap`).
-- **Distance and selection.** `D = sqrt(E)`, with E the energy distance (V-statistic) between the empirical distributions of the replicate signatures and the RMS over the 1,728 values as base distance; k-center (first centre = largest sum of distances, ties to the earliest drawn), each candidate assigned to its nearest centre, the medoid of each cluster kept. Silhouette values are reported, not acted upon.
+- **Signature.** One replicate is the 48 protocols × 36 frames of `z = ln((N + 1) / (N0 + 1))`, with N the live cells and N0 the cells placed by the protocol. The signature of a candidate is the mean of its replicate signatures.
+- **Replicates.** Every candidate gets `CLUSTERING_REPLICATES = 3` replicates, at both levels. This is a cost choice: no noise statistic is estimated or used. Averaging replicates is common practice for agent-based models (e.g. PhysiBoSS 2.0 uses 10 replicates and their median), but the number 3 itself is not taken from the literature. Each replicate has its own seed, derived from `REPLICATE_SEED`, the candidate and the replicate number, and kept in `[0, 2³¹ − 1]`: PhysiCell reads `random_seed` as a signed 32-bit integer and saturates larger values. A candidate is discarded, and replaced by the next one drawn, if any of its simulations fails after one retry with the same seed (simulator error, early termination, or the live-cell cap `MAX_ALIVE_CELLS = 3500` in `main.cpp`, reported separately as `cell_cap`).
+- **Distance and selection.** `D` is the RMS Euclidean distance between mean signatures, over the 1,728 values. Selection is k-center (first centre = largest sum of distances, ties to the earliest drawn), with each candidate assigned to its nearest centre and the medoid of each cluster kept: a particular behaviour forms its own cluster, and its medoid represents it. Silhouette values are reported, not acted upon. The cross-branch report lists the minimum, the percentiles and the 50 closest pairs of kept models, with no threshold.
 
 **Inputs**: `data/reference_models`, `data/boolean_models/online_protocols.json`
 **Outputs**: `output/clustering/level1/<reference model>/`, `output/clustering/level2/<interface>/`, `data/boolean_models/clustered_pool` (per family `V0 … V(K−1)` with `pool_index.json`, `mutation_counts.jsonl`, `V<i>_mutations.json`)
@@ -283,7 +284,7 @@ Level 1 works on the interfaces of each reference model (rules `interface_candid
 - `target_number_of_models`: 2,122 (level-2 `k = round(2122 / I)`, with `I = Σ min(12, |valid interfaces|) = 67` computed on all reference models, so `k = 32`)
 - `CLUSTERING_M_FACTOR`: 10 (candidates per set = 10 · `k`)
 - `CLUSTERING_FAMILIES`, `CLUSTERING_LEVEL2_INTERFACES`: which reference models and interfaces to run
-- `HOAD_E` 0.10, `HOAD_Z` 1.96, `HOAD_N0` 10, `HOAD_LOOKAHEAD` 5; `REPLICATE_SEED` 47 (replicate seeds differ between candidates)
+- `CLUSTERING_REPLICATES`: 3 (replicates per candidate, fixed); `REPLICATE_SEED` 47 (replicate seeds differ between candidates, 31-bit)
 - `MAX_CREATED_NODES`: 45 (max new nodes addable per mutant, via the `add_new_node` operator)
 - `MIN_MUTATIONS` / `MAX_MUTATIONS`: 10 / 2,000 (range of the log-uniform number of mutations per mutant)
 - `MUTATION_P`: probability of each mutation operator per step -- `[0.15, 0.26, 0.228, 0.25, 0.01, 0.002, 0.1, 0.00]`, respectively for `switch_nodes_logic`, `replace_logical_operator`, `replace_node_inside_logic`, `negate_subexpression`, `add_input_to_logic`, `add_new_node`, `randomize_node_logic`, `randomize_parameter`

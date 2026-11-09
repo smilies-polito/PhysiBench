@@ -1,31 +1,31 @@
 """
 clustering_chunk_worker.py
 --------------------------
-Worker di un chunk del clustering (change two-level-signature-clustering, spec
-adaptive-replicate-chunks), eseguito SUL NODO HPC dallo sbatch
+Worker di un chunk del clustering (change three-replicates-kcenter-clustering,
+spec adaptive-replicate-chunks), eseguito SUL NODO HPC dallo sbatch
 clustering_pool_job.sh. Solo libreria standard + moduli gia' deployati
 (physiboss.py, simulation_model_protocol.py, initial_positions.py,
 local_pool_backend.py, replicate_rule.py).
 
-Per ogni candidato del chunk applica la regola di Hoad (replicate_rule.py)
-direttamente qui, senza giri con il client: lancia le n0 ripetizioni, poi una
-alla volta finche' la regola non si ferma. Le simulazioni di tutti i candidati
-condividono una coda unica, servita in ordine (draw_index, ripetizione,
+Ogni candidato del chunk riceve R ripetizioni fisse (chunk.json "replicates",
+CLUSTERING_REPLICATES = 3), cioe' R x 48 simulazioni, con la regola sui
+fallimenti (un retry con lo stesso seed, poi scarto). Le simulazioni di tutti i
+candidati condividono una coda unica, servita in ordine (draw_index, ripetizione,
 protocollo), e i worker del nodo.
 
 Struttura del chunk (preparata dal client, clustering_hpc.py):
-  chunk.json          parametri della regola, seed, retry, sim_params, candidati
+  chunk.json          R, seed, retry, sim_params, candidati
   protocols.json      il file dei protocolli rilasciato
   model_pool/<family>/<model>.bnd|.cfg
 Scritti qui:
   counts/<id>.jsonl   una riga per simulazione completata: r, p, seed, 37 conteggi
-  state/<id>.json     stato della regola, esito (active/done/discarded), scarto
+  state/<id>.json     ripetizioni complete, esito (active/done/discarded), scarto
   summary.json        esito del chunk e tempi
   jobs/               cartelle temporanee delle simulazioni (cancellate)
 
-Ripresa: alla partenza si rileggono counts/ e state/; la regola viene
-ricostruita rigiocando le ripetizioni complete in ordine, quindi il risultato
-non dipende da dove il chunk e' stato interrotto.
+Ripresa: alla partenza si rileggono counts/ e state/; le simulazioni gia' fatte
+non si rifanno, quindi il risultato non dipende da dove il chunk e' stato
+interrotto.
 """
 
 import argparse
@@ -80,11 +80,10 @@ class Candidate:
         self.counts_path = os.path.join(chunk.dir, "counts", self.id + ".jsonl")
         self.state_path = os.path.join(chunk.dir, "state", self.id + ".json")
         self.counts = load_counts(self.counts_path)
-        self.rule = rr.HoadRule(**chunk.rule_params)
-        self.rows = []
+        self.R = chunk.R
+        self.seeds = rr.candidate_seeds(chunk.replicate_seed, self.id, self.R)   # errore se due coincidono
         self.status = "active"
         self.discard = None
-        self.scheduled_up_to = 0
         self.attempts = {}            # (r, p) -> tentativi falliti per il modello
         self.env_attempts = {}        # (r, p) -> tentativi falliti per l'ambiente
         self.blocked = None           # problema d'ambiente persistente in QUESTA esecuzione
@@ -94,34 +93,26 @@ class Candidate:
             if saved["status"] == "discarded":
                 self.status, self.discard = "discarded", saved["discard"]
         if self.status != "discarded":
-            self._replay()
+            self.update_status()
 
     def replicate_complete(self, r):
         return all((r, p) in self.counts for p in range(N_PROTOCOLS))
 
-    def _replay(self):
-        """Rigioca la regola sulle ripetizioni complete consecutive (ripresa deterministica)."""
-        while self.status == "active" and self.replicate_complete(self.rule.n + 1):
-            self._consume_next()
+    def complete_replicates(self):
+        return sum(1 for r in range(1, self.R + 1) if self.replicate_complete(r))
 
-    def _consume_next(self):
-        r = self.rule.n + 1
-        self.rows.append(rr.signature([self.counts[(r, p)]["counts"] for p in range(N_PROTOCOLS)]))
-        if not self.rule.update(self.rows):
+    def update_status(self):
+        """active -> done quando tutte le R x 48 simulazioni sono registrate."""
+        if self.status == "active" and self.complete_replicates() == self.R:
             self.status = "done"
 
     def wanted_replicates(self):
-        """Ripetizioni che devono essere in coda ora."""
-        if self.status != "active":
-            return []
-        if self.rule.n < self.rule.n0:
-            return list(range(1, self.rule.n0 + 1))
-        return [self.rule.n + 1]
+        """Ripetizioni che devono essere in coda (tutte e R finche' il candidato e' attivo)."""
+        return list(range(1, self.R + 1)) if self.status == "active" else []
 
     def to_state(self):
         return {"id": self.id, "spec": self.spec, "status": self.status, "discard": self.discard,
-                "rule": self.rule.to_dict(), "replicates": self.rule.n,
-                "N": self.rule.N if self.status == "done" else None}
+                "replicates": self.complete_replicates(), "R": self.R, "seeds": self.seeds}
 
 
 # --------------------------------------------------------------------------- il chunk
@@ -131,7 +122,9 @@ class Chunk:
         self.dir = os.path.abspath(chunk_dir)
         with open(os.path.join(self.dir, "chunk.json")) as f:
             self.cfg = json.load(f)
-        self.rule_params = self.cfg["rule"]
+        self.R = int(self.cfg["replicates"])
+        if self.R < 1:
+            raise ValueError(f"replicates must be >= 1, got {self.R}")
         self.replicate_seed = self.cfg["replicate_seed"]
         self.sim_retries = self.cfg.get("sim_retries", 1)
         self.env_retries = self.cfg.get("env_retries", 2)
@@ -153,7 +146,7 @@ class Chunk:
         _write_json_atomic(cand.state_path, cand.to_state())
 
     def seed(self, cand, r):
-        return rr.replicate_seed(self.replicate_seed, cand.id, r)
+        return cand.seeds[r - 1]
 
 
 def run_chunk(chunk_dir, simulate, workers, stop_after=None, log=print):
@@ -200,12 +193,11 @@ def run_chunk(chunk_dir, simulate, workers, stop_after=None, log=print):
                 f.flush()
                 os.fsync(f.fileno())
             cand.counts[(r, p)] = rec
-            before = cand.rule.n
-            cand._replay()
-            if cand.rule.n != before:
+            if cand.replicate_complete(r):
+                cand.update_status()
                 chunk.save_state(cand)
                 if cand.status == "done":
-                    log(f"[chunk] {cand.id}: done, N={cand.rule.N}, replicates={cand.rule.n}")
+                    log(f"[chunk] {cand.id}: done, replicates={cand.R}")
             if not cand.blocked:
                 schedule(cand)
         elif outcome == "failed":

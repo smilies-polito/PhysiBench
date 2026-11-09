@@ -105,6 +105,12 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
     data_extraction_hpc.py) devono usare seed DIVERSI per ottenere
     realizzazioni stocastiche effettivamente diverse dello stesso contesto.
     """
+    # PhysiCell legge random_seed come int (pugixml as_int satura a 2^31 - 1,
+    # BioFVM/pugixml.cpp:4411): un seed fuori range farebbe girare piu' repliche con
+    # lo stesso seed senza avvisare (bug della run di clustering del 2026-11-07).
+    if isinstance(random_seed, bool) or int(random_seed) != random_seed \
+            or not 0 <= int(random_seed) <= 2 ** 31 - 1:
+        raise ValueError(f"random_seed {random_seed!r} outside [0, 2147483647]")
     # model-level params (se ce ne sono)
     for (name, value) in model.get_XML_parameters():
         elem = root.find(f'.//{name}')

@@ -145,7 +145,7 @@ def _prepare_chunk(local_dir, name, candidates, set_cfg):
             shutil.copy(c["base"] + ext, os.path.join(fam_dir, c["model"] + ext))
         specs.append({"id": c["id"], "family": c["family"], "model": c["model"], "draw_index": c["draw_index"]})
     shutil.copy(set_cfg["protocols_file"], os.path.join(local_dir, "protocols.json"))
-    cfg = {"chunk": name, "rule": set_cfg["rule"], "replicate_seed": set_cfg["replicate_seed"],
+    cfg = {"chunk": name, "replicates": set_cfg["replicates"], "replicate_seed": set_cfg["replicate_seed"],
            "sim_retries": set_cfg.get("sim_retries", 1), "env_retries": set_cfg.get("env_retries", 2),
            "protocol_seed": set_cfg["protocol_seed"], "sim_params": set_cfg["sim_params"],
            "expected_frames": set_cfg.get("expected_frames", 37), "candidates": specs}

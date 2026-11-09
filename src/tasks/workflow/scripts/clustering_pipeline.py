@@ -88,8 +88,10 @@ def sim_params_dict():
 
 
 def set_cfg(cfg):
-    return {"rule": {"e": float(cfg["HOAD_E"]), "z": float(cfg["HOAD_Z"]), "n0": int(cfg["HOAD_N0"]),
-                     "lookahead": int(cfg["HOAD_LOOKAHEAD"])},
+    replicates = int(cfg["CLUSTERING_REPLICATES"])
+    if replicates < 1:
+        raise ValueError(f"CLUSTERING_REPLICATES must be >= 1, got {replicates}")
+    return {"replicates": replicates,
             "replicate_seed": int(cfg["REPLICATE_SEED"]), "protocol_seed": int(cfg["PROTOCOL_SEED"]),
             "protocols_file": cfg.path("online_protocols_file"), "sim_params": sim_params_dict(),
             "sim_retries": 1, "env_retries": 2, "expected_frames": 37}
@@ -277,7 +279,7 @@ def clustered_pool(cfg, interfaces):
                 mc.write(json.dumps({"family": family, "variant_id": v,
                                      "n_mutations": cand["n_mutations"] if cand else 0}) + "\n")
                 index[v] = {"interface": itf, "mutant": mid, "mutant_draw_index": cand["draw_index"] if cand else None,
-                            "replicates": state["replicates"], "N": state["N"]}
+                            "replicates": state["replicates"]}
             _json(os.path.join(fdir, "pool_index.json"), index)
     rep, D = cs.cross_branch_report(members)
     _json(os.path.join(cfg.out, "level2_cross_branch_report.json"), rep)

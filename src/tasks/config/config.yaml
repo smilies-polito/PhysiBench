@@ -65,7 +65,7 @@ REPLICATES: 3
 
 #--------------------------------------------------#
 # Clustering a due livelli                         #
-# (change two-level-signature-clustering)          #
+# (change three-replicates-kcenter-clustering)     #
 #--------------------------------------------------#
 # Livello 1: per ogni famiglia M = CLUSTERING_M_FACTOR * NUM_GENERICS_BY_FAMILY
 # interfacce candidate (input che raggiunge tutti e 3 gli output), k-center a
@@ -81,21 +81,20 @@ CLUSTERING_FAMILIES: ["cell_cycle"]
 # oppure una lista di identificativi, es. ["cell_cycle__I003"].
 CLUSTERING_LEVEL2_INTERFACES: "all"
 CLUSTERING_M_FACTOR: 10
-# Seed delle ripetizioni: seed(candidato, r) = sha256("REPLICATE_SEED:id:r"),
-# diverso per ogni candidato (lo stimatore dell'energy distance richiede
-# ripetizioni indipendenti fra modelli).
+# Seed delle ripetizioni: seed(candidato, r) = sha256("REPLICATE_SEED:id:r")
+# troncato a 31 bit (PhysiCell legge random_seed come int e satura oltre
+# 2^31 - 1: bug della run del 2026-11-07), diverso per ogni candidato.
 REPLICATE_SEED: 47
-# Regola di Hoad, Robinson e Davies (2007) con errore jackknife sulla varianza
-# media per cella; nessun tetto di ripetizioni.
-HOAD_E: 0.10
-HOAD_Z: 1.96
-HOAD_N0: 10
-HOAD_LOOKAHEAD: 5
+# Ripetizioni per candidato, fisse, a entrambi i livelli (change
+# three-replicates-kcenter-clustering): SCELTA DI COSTO del 2026-11-09, non una
+# stima statistica. La firma del candidato e' la media delle ripetizioni.
+# Separato da REPLICATES (filtraggio offline ed estrazione).
+CLUSTERING_REPLICATES: 3
 # Esecuzione HPC (backend local-pool, sbatch clustering_pool_job.sh). Un chunk =
-# clustering_candidates_per_chunk candidati con la regola applicata sul nodo
-# (~10 candidati x ~30 ripetizioni x 48 protocolli su 30 worker: da tarare
-# con il test). clustering_max_inflight_chunks = chunk in coda insieme PER
-# INSIEME (famiglia o interfaccia): con piu' insiemi in parallelo si sommano.
+# clustering_candidates_per_chunk candidati x CLUSTERING_REPLICATES x 48
+# protocolli, eseguiti sul nodo (10 x 3 x 48 = 1440 simulazioni su 30 worker).
+# clustering_max_inflight_chunks = chunk in coda insieme PER INSIEME (famiglia o
+# interfaccia): con piu' insiemi in parallelo si sommano.
 clustering_candidates_per_chunk: 10
 clustering_max_inflight_chunks: 12
 # Sull'HPC tutto sta in clustering_remote_base: sbatch viene lanciato da li'
@@ -130,7 +129,7 @@ sampling_number_of_subjects: 2122
 use_remote: false
 remote_user: "(user)"  # e.g., "user"
 remote_host: "(domain)"  # e.g., "hpc-server.domain"
-remote_url: "(user)@(domain)"  # e.g., "user@hpc-server.domain"
+remote_url: "(user)@(domain)"
 remote_results_path:  "/home/(user)/(some_path)/results_dir"  # e.g., "/home/user/results"
 remote_failed_path: "/home/(user)/(some_path)/failed_jobs"  # e.g., "/home/user/failed"
 remote_temp_path: "/home/(user)/(some_path)/jobs"  # e.g., "/home/user/temp"

@@ -3,12 +3,12 @@
 reproducibility_test.py
 -----------------------
 Verifica di riproducibilita' del clustering a due livelli (change
-two-level-signature-clustering; sostituisce il test degli stadi rimossi
+three-replicates-kcenter-clustering; sostituisce il test degli stadi rimossi
 base_pool/pool).
 
 Esegue DUE volte, in cartelle temporanee separate, l'intera catena
-  candidati interfaccia -> ripetizioni a runtime -> selezione (livello 1)
-  candidati mutanti     -> ripetizioni a runtime -> selezione (livello 2)
+  candidati interfaccia -> R ripetizioni fisse -> firma media, D, k-center (livello 1)
+  candidati mutanti     -> R ripetizioni fisse -> firma media, D, k-center (livello 2)
   pool finale + report fra rami
 con un simulatore FINTO (nessun binario C++: i conteggi dipendono dal
 contenuto del modello, dal protocollo e dal seed della ripetizione) e un "HPC"
@@ -16,6 +16,9 @@ locale (clustering_hpc.LocalRemote), su una versione ridotta della
 configurazione (meno candidati, quota del livello 2 piccola). Controlla che:
   - le due esecuzioni siano identiche: candidati, modelli, conteggi, numero di
     ripetizioni, D, centri, medoidi, pool;
+  - la struttura sia quella attesa: chunk con R e senza parametri della vecchia
+    regola, R x 48 simulazioni per ogni candidato completo, seed in [0, 2^31 - 1]
+    e distinti dentro ogni candidato;
   - cambiando REPLICATE_SEED i conteggi cambino (il test sa fallire).
 Niente viene scritto fuori dalle cartelle temporanee.
 """
@@ -37,6 +40,7 @@ sys.path.insert(0, SCRIPT_DIR)
 
 import clustering_hpc as ch
 import clustering_pipeline as cp
+import replicate_rule as rr
 
 
 def fake_simulator(spec, p, seed, job_dir):
@@ -127,6 +131,37 @@ def compare_trees(a_root, b_root, sub):
     return n, diffs
 
 
+def check_structure(root, R):
+    """Problemi strutturali di una run (lista vuota se tutto torna)."""
+    problems, n_chunks, n_done = [], 0, 0
+    out = os.path.join(root, "output")
+    for dirpath, _, files in os.walk(out):
+        if "chunk.json" in files and "/chunks" in dirpath:
+            n_chunks += 1
+            with open(os.path.join(dirpath, "chunk.json")) as f:
+                c = json.load(f)
+            if c.get("replicates") != R or "rule" in c:
+                problems.append(f"{dirpath}/chunk.json: replicates={c.get('replicates')}, rule={'rule' in c}")
+        if os.path.basename(dirpath) == "state" and "/chunks" not in dirpath:
+            for fname in files:
+                with open(os.path.join(dirpath, fname)) as f:
+                    st = json.load(f)
+                if st["status"] != "done":
+                    continue
+                n_done += 1
+                with open(os.path.join(os.path.dirname(dirpath), "counts", st["id"] + ".jsonl")) as f:
+                    recs = [json.loads(line) for line in f]
+                keys = {(x["r"], x["p"]) for x in recs}
+                seeds = {x["r"]: x["seed"] for x in recs}
+                if keys != {(r, p) for r in range(1, R + 1) for p in range(rr.N_PROTOCOLS)}:
+                    problems.append(f"{st['id']}: {len(keys)} simulations, expected {R * rr.N_PROTOCOLS}")
+                if len(set(seeds.values())) != R or not all(0 <= v <= rr.SEED_MAX for v in seeds.values()):
+                    problems.append(f"{st['id']}: seeds {seeds}")
+    if n_chunks == 0 or n_done == 0:
+        problems.append(f"nothing checked ({n_chunks} chunks, {n_done} complete candidates)")
+    return problems, n_chunks, n_done
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=os.path.join(SCRIPT_DIR, "..", "..", "config", "config.yaml"))
@@ -143,6 +178,12 @@ def main():
         for r in roots:
             print(f"=== run in {r}")
             run_pipeline(r, args.config, small, args.families)
+        R = int(yaml.safe_load(open(args.config))["CLUSTERING_REPLICATES"])
+        problems, n_chunks, n_done = check_structure(roots[0], R)
+        print(f"structure: {n_chunks} chunks, {n_done} complete candidates, {len(problems)} problems")
+        for pr in problems[:20]:
+            print("   PROBLEM", pr)
+        ok &= not problems
         for sub in ("output", "data"):
             n, diffs = compare_trees(roots[0], roots[1], sub)
             print(f"{sub}: {n} files compared, {len(diffs)} different")

@@ -1,20 +1,17 @@
 """
 replicate_rule.py
 -----------------
-Numero di ripetizioni a runtime (change two-level-signature-clustering, spec
-replicate-count). SOLO libreria standard: gira sul nodo HPC con il python3 di
+Ripetizioni dei candidati del clustering (change three-replicates-kcenter-clustering,
+spec replicate-count). SOLO libreria standard: gira sul nodo HPC con il python3 di
 sistema, dove numpy non e' garantito.
 
 Notazione (spec):
   N_{r,p,t}  cellule vive, ripetizione r, protocollo p = 1..48, frame t = 0..36
   z_{r,p,t}  = ln((N_{r,p,t} + 1) / (N_{p,0} + 1)),  t = 1..36  -> 1728 valori
-  S2_n       = (1/1728) sum_{p,t} (1/(n-1)) sum_r (z_{r,p,t} - zbar_{p,t})^2
-  SE_n^2     = ((n-1)/n) sum_i (S2_(-i) - mean_i S2_(-i))^2      (jackknife)
-  d_n        = z * SE_n / S2_n,  d_n = 0 se S2_n = 0
-Regola di Hoad, Robinson e Davies (2007) con l'errore jackknife: n0
-ripetizioni; alla prima n con d_n <= e si segna N = n; servono L ripetizioni
-successive tutte con d <= e, altrimenti si torna a cercare dalla ripetizione
-che ha violato. Nessun tetto.
+Ogni candidato ha R ripetizioni fisse (CLUSTERING_REPLICATES, 3 per scelta di costo,
+2026-11-09); la firma del candidato e' la media delle R firme (clustering_selection).
+La regola sequenziale di Hoad con l'errore jackknife e' stata tolta (resta nella
+storia git, change 2026-11-09-two-level-signature-clustering).
 """
 
 import hashlib
@@ -23,11 +20,36 @@ import math
 N_PROTOCOLS = 48
 N_FRAMES = 37                 # t = 0..36 (max_time 2160, save_interval 60)
 
+# PhysiCell legge <random_seed type="int"> con pugixml as_int(), che oltre INT_MAX
+# satura a 2147483647 (BioFVM/pugixml.cpp:4411): con seed fino a 2^32 - 1 circa
+# meta' delle ripetizioni della run del 2026-11-07 aveva lo stesso seed. Il seed
+# deve stare in [0, SEED_MAX].
+SEED_MAX = 2 ** 31 - 1
+
 
 def replicate_seed(replicate_seed_base, candidate_id, r):
-    """Seed della ripetizione r (1-based) del candidato: funzione fissa, non dipende dall'ordine."""
+    """Seed della ripetizione r (1-based) del candidato: funzione fissa, non dipende dall'ordine.
+
+    sha256 troncato a 32 bit e poi a 31 (maschera del bit alto): i seed che erano gia'
+    <= SEED_MAX non cambiano.
+    """
     text = f"{replicate_seed_base}:{candidate_id}:{r}"
-    return int(hashlib.sha256(text.encode()).hexdigest()[:8], 16)
+    return int(hashlib.sha256(text.encode()).hexdigest()[:8], 16) & SEED_MAX
+
+
+def candidate_seeds(replicate_seed_base, candidate_id, n_replicates):
+    """Seed delle ripetizioni 1..R del candidato; errore se due coincidono (probabilita' ~1e-9 per candidato)."""
+    seeds = [replicate_seed(replicate_seed_base, candidate_id, r) for r in range(1, n_replicates + 1)]
+    if len(set(seeds)) != len(seeds):
+        raise ValueError(f"{candidate_id}: replicate seeds not distinct: {seeds}")
+    return seeds
+
+
+def check_seed(seed):
+    """Errore se il seed non sta in [0, SEED_MAX] (il simulatore lo saturerebbe senza avvisare)."""
+    if isinstance(seed, bool) or int(seed) != seed or not 0 <= int(seed) <= SEED_MAX:
+        raise ValueError(f"random_seed {seed!r} outside [0, {SEED_MAX}]")
+    return int(seed)
 
 
 def signature(counts):
@@ -41,104 +63,6 @@ def signature(counts):
         den = row[0] + 1
         z.extend(math.log((row[t] + 1) / den) for t in range(1, N_FRAMES))
     return z
-
-
-def noise_and_se(rows):
-    """(S2_n, SE_n) per le righe z (n >= 3: il leave-one-out ha bisogno di n - 1 >= 2)."""
-    n = len(rows)
-    if n < 3:
-        raise ValueError("jackknife needs at least 3 replicates")
-    c = len(rows[0])
-    s1 = [0.0] * c
-    s2 = [0.0] * c
-    for row in rows:
-        for j, v in enumerate(row):
-            s1[j] += v
-            s2[j] += v * v
-    full = sum((s2[j] - s1[j] * s1[j] / n) / (n - 1) for j in range(c)) / c
-    loo = []
-    for row in rows:
-        acc = 0.0
-        for j, v in enumerate(row):
-            b1 = s1[j] - v
-            b2 = s2[j] - v * v
-            acc += (b2 - b1 * b1 / (n - 1)) / (n - 2)
-        loo.append(acc / c)
-    mean_loo = sum(loo) / n
-    se = math.sqrt((n - 1) / n * sum((x - mean_loo) ** 2 for x in loo))
-    return full, se
-
-
-class HoadRule:
-    """Macchina a stati della regola. Persistibile con to_dict/from_dict.
-
-    phase: "initial" (meno di n0 ripetizioni), "search" (si cerca la prima n con
-    d_n <= e), "lookahead" (N segnato, si controllano le L successive), "done".
-    """
-
-    def __init__(self, e=0.10, z=1.96, n0=10, lookahead=5):
-        if n0 < 3:
-            raise ValueError("n0 must be >= 3")
-        self.e, self.z, self.n0, self.lookahead = e, z, n0, lookahead
-        self.n = 0
-        self.phase = "initial"
-        self.N = None
-        self.d = {}            # n -> d_n (n >= 3)
-        self.s2 = {}           # n -> S2_n
-
-    def _d(self, s2, se):
-        return 0.0 if s2 == 0 else self.z * se / s2
-
-    def update(self, rows):
-        """Chiamata dopo che la ripetizione n = len(rows) e' completa. Ritorna True se serve un'altra ripetizione."""
-        if self.phase == "done":
-            raise RuntimeError("rule already stopped")
-        if len(rows) != self.n + 1:
-            raise ValueError(f"expected replicate {self.n + 1}, got {len(rows)} rows")
-        self.n = n = len(rows)
-        if n >= 3:
-            s2, se = noise_and_se(rows)
-            self.s2[n], self.d[n] = s2, self._d(s2, se)
-        if self.phase == "initial":
-            if n < self.n0:
-                return True
-            self.phase = "search"
-        dn = self.d[n]
-        if self.phase == "search":
-            if dn <= self.e:
-                self.N, self.phase = n, "lookahead"
-            return True
-        # lookahead
-        if dn > self.e:
-            self.N, self.phase = None, "search"
-            return True
-        if n - self.N == self.lookahead:
-            self.phase = "done"
-            return False
-        return True
-
-    def to_dict(self):
-        return {"e": self.e, "z": self.z, "n0": self.n0, "lookahead": self.lookahead,
-                "n": self.n, "phase": self.phase, "N": self.N,
-                "d": {str(k): v for k, v in self.d.items()},
-                "s2": {str(k): v for k, v in self.s2.items()}}
-
-    @classmethod
-    def from_dict(cls, data):
-        rule = cls(data["e"], data["z"], data["n0"], data["lookahead"])
-        rule.n, rule.phase, rule.N = data["n"], data["phase"], data["N"]
-        rule.d = {int(k): v for k, v in data["d"].items()}
-        rule.s2 = {int(k): v for k, v in data["s2"].items()}
-        return rule
-
-
-def run_rule(rows, **params):
-    """Applica la regola a una sequenza gia' nota di ripetizioni. Ritorna (N, ripetizioni usate) o (None, None)."""
-    rule = HoadRule(**params)
-    for n in range(1, len(rows) + 1):
-        if not rule.update(rows[:n]):
-            return rule.N, n
-    return None, None
 
 
 # ---------------------------------------------------------------------------
