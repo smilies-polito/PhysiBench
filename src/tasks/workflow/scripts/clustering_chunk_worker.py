@@ -120,8 +120,13 @@ class Candidate:
 # --------------------------------------------------------------------------- il chunk
 
 class Chunk:
-    def __init__(self, chunk_dir):
+    def __init__(self, chunk_dir, jobs_root=None):
         self.dir = os.path.abspath(chunk_dir)
+        # Radice delle job dir delle simulazioni. Sull'HPC e' il disco locale del
+        # nodo (clustering_pool_job.sh passa /tmp/physibench_<job id>): su NFS ogni
+        # simulazione era 2,6-3,2 volte piu' lenta (misurato il 2026-11-10, change
+        # clustering-node-local-jobs). Default: dentro il chunk, come prima.
+        self.jobs_root = os.path.abspath(jobs_root) if jobs_root else os.path.join(self.dir, "jobs")
         with open(os.path.join(self.dir, "chunk.json")) as f:
             self.cfg = json.load(f)
         self.R = int(self.cfg["replicates"])
@@ -130,7 +135,7 @@ class Chunk:
         self.replicate_seed = self.cfg["replicate_seed"]
         self.sim_retries = self.cfg.get("sim_retries", 1)
         self.env_retries = self.cfg.get("env_retries", 2)
-        for sub in ("counts", "state", "jobs"):
+        for sub in ("counts", "state"):
             os.makedirs(os.path.join(self.dir, sub), exist_ok=True)
         # summary di una sottomissione precedente: lo riscrive questa, se arriva in fondo
         try:
@@ -138,8 +143,8 @@ class Chunk:
         except OSError:
             pass
         # cartelle di simulazioni interrotte: si rifanno da capo
-        shutil.rmtree(os.path.join(self.dir, "jobs"), ignore_errors=True)
-        os.makedirs(os.path.join(self.dir, "jobs"))
+        shutil.rmtree(self.jobs_root, ignore_errors=True)
+        os.makedirs(self.jobs_root)
         self.candidates = [Candidate(c, self) for c in sorted(self.cfg["candidates"], key=lambda c: c["draw_index"])]
         for c in self.candidates:
             self.save_state(c)
@@ -151,13 +156,35 @@ class Chunk:
         return cand.seeds[r - 1]
 
 
-def run_chunk(chunk_dir, simulate, workers, stop_after=None, log=print):
+FAILED_LOG_BYTES = 64 * 1024
+
+
+def keep_failed_logs(chunk_dir, job_dir, name):
+    """Copia in chunk_dir/failed_logs/ gli ultimi 64 KB di stdout e stderr di una simulazione
+    fallita, prima che la sua job dir (sul disco locale del nodo) venga cancellata."""
+    out_dir = os.path.join(chunk_dir, "failed_logs")
+    os.makedirs(out_dir, exist_ok=True)
+    for src, ext in (("container_stdout.log", "stdout"), ("container_stderr.log", "stderr")):
+        try:
+            with open(os.path.join(job_dir, src), "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - FAILED_LOG_BYTES))
+                data = f.read()
+        except OSError:
+            continue
+        with open(os.path.join(out_dir, f"{name}.{ext}"), "wb") as f:
+            f.write(data)
+
+
+def run_chunk(chunk_dir, simulate, workers, stop_after=None, log=print, jobs_root=None):
     """Esegue il chunk. simulate(cand_spec, protocol_index, seed, job_dir) -> (esito, motivo, counts).
 
     stop_after: per i test, smette di prendere simulazioni nuove dopo questo
     numero di simulazioni completate (simula un'interruzione).
+    jobs_root: dove creare le job dir (default chunk_dir/jobs; sull'HPC il disco
+    locale del nodo).
     """
-    chunk = Chunk(chunk_dir)
+    chunk = Chunk(chunk_dir, jobs_root)
     lock = threading.Condition()
     heap, queued = [], set()
     running = [0]
@@ -250,13 +277,15 @@ def run_chunk(chunk_dir, simulate, workers, stop_after=None, log=print):
                         return
                     lock.wait()
             seed = chunk.seed(cand, r)
-            job_dir = os.path.join(chunk.dir, "jobs", f"{cand.id}__r{r}_p{p}")
+            job_dir = os.path.join(chunk.jobs_root, f"{cand.id}__r{r}_p{p}")
             t0 = time.time()
             try:
                 outcome, reason, counts = simulate(cand.spec, p, seed, job_dir)
             except Exception as e:                        # errore del launcher: ambiente
                 outcome, reason, counts = "environment", f"launcher_exception: {e}", None
             dt = time.time() - t0
+            if outcome == "failed":
+                keep_failed_logs(chunk.dir, job_dir, f"{cand.id}__r{r}_p{p}")
             shutil.rmtree(job_dir, ignore_errors=True)
             with lock:
                 running[0] -= 1
@@ -355,12 +384,15 @@ def main():
     # clustering_pool_job.sh lo passa.
     ap.add_argument("--python-tools-path", required=True)
     ap.add_argument("--workers", type=int, default=None)
+    ap.add_argument("--jobs-root", default=None,
+                    help="radice delle job dir (default: <chunk-dir>/jobs); sull'HPC il disco locale del nodo")
     args = ap.parse_args()
     import local_pool_backend as lpb
     workers = lpb.compute_workers(omp_threads=1, workers_arg=args.workers)
     simulate = make_container_simulator(args.chunk_dir, args.container_sif)
-    print(f"[clustering_chunk_worker] chunk={args.chunk_dir} workers={workers}", flush=True)
-    summary = run_chunk(args.chunk_dir, simulate, workers)
+    print(f"[clustering_chunk_worker] chunk={args.chunk_dir} workers={workers} "
+          f"jobs_root={args.jobs_root or os.path.join(args.chunk_dir, 'jobs')}", flush=True)
+    summary = run_chunk(args.chunk_dir, simulate, workers, jobs_root=args.jobs_root)
     print(f"[clustering_chunk_worker] complete={summary['complete']} done={len(summary['done'])} "
           f"discarded={len(summary['discarded'])} active={len(summary['active'])}", flush=True)
     return 0

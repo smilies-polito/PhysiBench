@@ -75,10 +75,18 @@ export PHYSIBENCH_CONFIG_TEMPLATE="${base}/config_template"
 chunk_name="${1:?Usage: clustering_pool_job.sh <chunk_name>}"
 job_path="${base}/jobs/${chunk_name}"
 result_path="${base}/results/${chunk_name}"
+# Job dir delle simulazioni sul disco LOCALE del nodo, non su NFS (change
+# clustering-node-local-jobs). Misurato il 2026-11-10 su compute-4-7, dt 1.0:
+# cell_cycle__I069 p0 5,0 s in locale, 7,9 s su BeeGFS, 12,6 s su NFS;
+# cell_cycle__I090 p22 12,4 / 19,4 / 35,6 s. Il costo e' l'I/O di PhysiCell
+# durante la run (senza salvare frame su NFS resta lento). Conteggi e stato
+# restano in job_path (NFS); $TMPDIR su Legion non e' impostato.
+local_jobs="/tmp/physibench_${SLURM_JOB_ID}"
 
 echo "SLURM Job ID: $SLURM_JOB_ID"
 echo "Chunk: $chunk_name"
 echo "Container: $container_sif"
+echo "Local job dirs: $local_jobs"
 echo "Started at: $(date)"
 echo "SLURM_CPUS_PER_TASK: ${SLURM_CPUS_PER_TASK:-unset}"
 
@@ -105,6 +113,10 @@ rm -f "$result_path"/finished.ok "$result_path"/finished.err
 # Li' non gira nessun trap; a coprirlo e' il client, che rileva il chunk morto
 # via squeue e recupera anche da job_path/jobs.
 # --------------------------------------------------------------------------
+cleanup_local() {
+    rm -rf "$local_jobs" && echo "cleanup: $local_jobs rimossa"
+}
+
 harvested=0
 harvest() {
     local reason="$1"
@@ -114,7 +126,7 @@ harvest() {
     # Il worker scrive conteggi e stato DENTRO job_path man mano (una riga per
     # simulazione completata): il chunk risottomesso riparte da li'. Qui se ne
     # fa una copia in un unico archivio per il client.
-    if ( cd "$job_path" && tar -cf "$result_path/clustering.tar.tmp" counts state $(ls summary.json 2>/dev/null) ) \
+    if ( cd "$job_path" && tar -cf "$result_path/clustering.tar.tmp" counts state $(ls -d summary.json failed_logs 2>/dev/null) ) \
         && mv "$result_path/clustering.tar.tmp" "$result_path/clustering.tar"; then
         echo "harvest: clustering.tar creato ($(du -h "$result_path/clustering.tar" | cut -f1))"
     else
@@ -126,10 +138,22 @@ harvest() {
         echo "reason=${reason} exit_code=${code}" > "$result_path/finished.err"
     fi
     echo "Chunk $chunk_name harvested (${reason}, exit_code=${code}) at $(date)"
+    # La radice locale si cancella DOPO l'archivio, e a worker fermo (on_term lo
+    # ferma prima di chiamare harvest): una simulazione in corso che perdesse la
+    # sua job dir potrebbe essere registrata come fallita e far scartare a torto
+    # il candidato. harvest() gira su ogni via d'uscita, quindi anche la pulizia.
+    cleanup_local
 }
 
+worker_pid=""
 on_term() {
-    echo "SIGTERM ricevuto (walltime imminente): raccolgo i job completati ed esco." >&2
+    echo "SIGTERM ricevuto (walltime imminente): fermo il worker, raccolgo i job completati ed esco." >&2
+    # Il worker si ferma prima dell'archivio: le simulazioni in corso non
+    # vengono registrate e si rifanno con lo stesso seed alla risottomissione.
+    if [ -n "$worker_pid" ]; then
+        kill -TERM "$worker_pid" 2>/dev/null || true
+        wait "$worker_pid" 2>/dev/null || true
+    fi
     harvest "walltime" 143
     exit 143
 }
@@ -160,7 +184,8 @@ fi
 python3 "${python_tools_path}/clustering_chunk_worker.py" \
         --chunk-dir "$job_path" \
         --container-sif "$container_sif" \
-        --python-tools-path "$python_tools_path" &
+        --python-tools-path "$python_tools_path" \
+        --jobs-root "$local_jobs" &
 worker_pid=$!
 set +e
 wait "$worker_pid"

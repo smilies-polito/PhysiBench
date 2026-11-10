@@ -244,6 +244,15 @@ BASE/
 
 Build the sandbox once: on nodes without `squashfuse`, apptainer otherwise converts the whole `.sif` at every `exec` (measured: a 5 s simulation waiting about 25 min). The sbatch script uses `container_sandbox/` when it exists. The filtering and extraction pool scripts (`sampling_pool_job.sh`, `extraction_pool_job.sh`) use the same logic and need the same sandbox in their base directory; the `remote-per-job` scripts (`run_job.sh`, `run_job_data_extraction.sh`) still start the `.sif` directly. Rebuild the sandbox whenever `container.sif` changes.
 
+Each simulation runs in its own working directory on the node-local disk, `/tmp/physibench_<SLURM job id>/`, not under `BASE/jobs` (Legion does not set `$TMPDIR`). Only its 37 live counts reach `BASE/jobs/<chunk>/counts/`, next to `state/`, and that is all a resubmitted chunk needs to resume. Measured on one Legion node on 2026-11-10, dt 1.0, real time per simulation:
+
+| case | node-local disk | BeeGFS (`/mnt/beegfs`) | NFS (`/home`) |
+|---|---|---|---|
+| about 1000 cells (cell_cycle__I069, protocol 0) | 5.0 s | 7.9 s | 12.6 s |
+| about 3000 cells (cell_cycle__I090, protocol 22) | 12.4 s | 19.4 s | 35.6 s |
+
+NFS stays slow even when no frame is saved, so the cost is the I/O PhysiCell does on its working directory while it runs. The sbatch script removes the local root on every exit path, including the walltime `SIGTERM`, after stopping the worker and writing `clustering.tar`. For a simulation that fails (`error`, `early_termination`, `cell_cap`), the last 64 KB of its stdout and stderr are kept in `failed_logs/<candidate>__r<replicate>_p<protocol>.stdout|.stderr`. They travel in `clustering.tar` and end up in the set directory on the client. Offline filtering and extraction still write under their base directory.
+
 #### Python tools on the HPC
 
 The remote execution script also look for two python scripts: postprocess_time.py and postprocess.py. These scripts can be moved into any directory of the HPC, and their path can be specified in the `hpc_setup_helper/run_job_data_extraction.sh` script under the variable `PYTHON_TOOLS_PATH`

@@ -107,7 +107,7 @@ class LocalRemote:
             if kill:
                 os.remove(os.path.join(job_path, "summary.json"))
             with tarfile.open(os.path.join(res, "clustering.tar"), "w") as t:
-                for sub in ("counts", "state", "summary.json"):
+                for sub in ("counts", "state", "summary.json", "failed_logs"):
                     p = os.path.join(job_path, sub)
                     if os.path.exists(p):
                         t.add(p, arcname=sub)
@@ -154,12 +154,13 @@ def _prepare_chunk(local_dir, name, candidates, set_cfg):
 
 
 def _merge_tar(tar_path, set_dir):
-    """Estrae counts/state/summary del chunk e li copia nell'insieme. Ritorna il summary del chunk."""
+    """Estrae counts/state/summary del chunk e li copia nell'insieme, con i log delle
+    simulazioni fallite (failed_logs/, change clustering-node-local-jobs). Ritorna il summary del chunk."""
     tmp = tar_path + ".d"
     shutil.rmtree(tmp, ignore_errors=True)
     with tarfile.open(tar_path) as t:
         t.extractall(tmp)
-    for sub in ("counts", "state"):
+    for sub in ("counts", "state", "failed_logs"):
         src = os.path.join(tmp, sub)
         if os.path.isdir(src):
             os.makedirs(os.path.join(set_dir, sub), exist_ok=True)
