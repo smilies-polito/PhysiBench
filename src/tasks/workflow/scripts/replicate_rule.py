@@ -67,9 +67,10 @@ def signature(counts):
 
 # ---------------------------------------------------------------------------
 # Esito di una simulazione (spec replicate-count, "A candidate with any failed
-# simulation is discarded"). Si guarda l'output GREZZO, prima di postprocess.py:
-# postprocess riempie i frame mancanti ripetendo l'ultimo, quindi dal post_json
-# una simulazione fermata prima sembrerebbe completa.
+# simulation is discarded"). Si guarda l'output GREZZO e il file dei conteggi
+# scritto da PhysiCell (output/live_counts.txt, interruttore write_live_counts),
+# senza postprocess.py: postprocess riempie i frame mancanti ripetendo l'ultimo,
+# quindi dal post_json una simulazione fermata prima sembrerebbe completa.
 #
 #   environment  il binario non e' partito (nessun "Using config file", la
 #                prima riga che PhysiCell stampa: PhysiCell_settings.cpp:86),
@@ -77,8 +78,12 @@ def signature(counts):
 #                non conta come fallimento del modello
 #   failed       cell_cap (main.cpp: oltre MAX_ALIVE_CELLS esce dal ciclo e
 #                stampa l'avviso), error (codice d'uscita != 0),
-#                early_termination (meno frame del previsto)
-#   ok
+#                early_termination (meno frame del previsto, senza il marker
+#                di estinzione o con un file dei conteggi incoerente)
+#   ok           37 frame, oppure fermata dal marker di estinzione
+#                (interruttore stop_on_extinction, change
+#                clustering-live-counts-early-stop) con l'ultimo frame a 0 vive:
+#                i frame mancanti valgono 0, esattamente (da 0 vive non si torna)
 # ---------------------------------------------------------------------------
 
 import os as _os
@@ -86,6 +91,8 @@ import re as _re
 
 STARTED_MARKER = "Using config file"
 CELL_CAP_MARKER = "The number of live cells exceeds the maximum allowed"
+EXTINCTION_MARKER = "PhysiBench: no live cells at t="     # main.cpp, stop_on_extinction
+LIVE_COUNTS_FILE = "live_counts.txt"                        # main.cpp, write_live_counts
 _FRAME_FILE = _re.compile(r"^output\d{8}\.xml$")
 
 
@@ -104,10 +111,55 @@ def count_raw_frames(output_dir):
         return 0
 
 
+def _stdout(job_dir):
+    return _read(_os.path.join(job_dir, "container_stdout.log")) + \
+        _read(_os.path.join(job_dir, "native_stdout.log"))
+
+
+def read_live_counts(output_dir):
+    """Conteggi delle vive per frame da output/live_counts.txt ("indice tempo vive" per riga).
+
+    Solleva ValueError se il file manca, se una riga non e' leggibile o se gli
+    indici non vanno da 0 senza buchi."""
+    path = _os.path.join(output_dir, LIVE_COUNTS_FILE)
+    try:
+        with open(path) as f:
+            lines = [ln.split() for ln in f if ln.strip()]
+    except OSError as e:
+        raise ValueError(f"{path}: {e}")
+    counts = []
+    for k, parts in enumerate(lines):
+        if len(parts) != 3:
+            raise ValueError(f"{path}: line {k + 1} has {len(parts)} fields, expected 3")
+        index, live = int(parts[0]), int(parts[2])
+        if index != k:
+            raise ValueError(f"{path}: line {k + 1} has frame index {index}, expected {k}")
+        if live < 0:
+            raise ValueError(f"{path}: frame {k} has a negative count")
+        counts.append(live)
+    return counts
+
+
+def live_counts(job_dir, expected_frames=N_FRAMES):
+    """Cellule vive per frame (expected_frames valori) di una simulazione classificata ok.
+
+    Completa con 0 i frame dopo l'estinzione: solo se c'e' il marker e l'ultimo
+    frame salvato ha 0 vive. Il file deve avere una riga per ogni frame su disco."""
+    output_dir = _os.path.join(job_dir, "output")
+    counts = read_live_counts(output_dir)
+    frames = count_raw_frames(output_dir)
+    if len(counts) != frames:
+        raise ValueError(f"{output_dir}: {len(counts)} live counts for {frames} frames")
+    if len(counts) == expected_frames:
+        return counts
+    if 0 < len(counts) < expected_frames and counts[-1] == 0 and EXTINCTION_MARKER in _stdout(job_dir):
+        return counts + [0] * (expected_frames - len(counts))
+    raise ValueError(f"{output_dir}: {len(counts)} frames, expected {expected_frames}, and no valid extinction stop")
+
+
 def classify_simulation(job_dir, exit_code, expected_frames=N_FRAMES):
     """(esito, motivo) di una simulazione appena eseguita in job_dir."""
-    stdout = _read(_os.path.join(job_dir, "container_stdout.log")) + \
-        _read(_os.path.join(job_dir, "native_stdout.log"))
+    stdout = _stdout(job_dir)
     if STARTED_MARKER not in stdout:
         return "environment", "simulator_not_started"
     if CELL_CAP_MARKER in stdout:
@@ -116,6 +168,12 @@ def classify_simulation(job_dir, exit_code, expected_frames=N_FRAMES):
         return "failed", "error"
     frames = count_raw_frames(_os.path.join(job_dir, "output"))
     if frames < expected_frames:
+        if EXTINCTION_MARKER in stdout:
+            try:
+                live_counts(job_dir, expected_frames)
+                return "ok", None
+            except ValueError:
+                pass
         return "failed", "early_termination"
     return "ok", None
 

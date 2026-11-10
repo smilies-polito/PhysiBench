@@ -84,6 +84,10 @@ def sim_params_dict():
     sp = SimulationParameters.get_test_defaults()
     if sp.max_time != 2160 or sp.save_interval != 60:
         raise RuntimeError(f"expected max_time 2160 / save_interval 60 (37 frames), got {sp.max_time}/{sp.save_interval}")
+    # Solo il clustering accende gli interruttori del simulatore (change
+    # clustering-live-counts-early-stop): conta le vive da se', si ferma
+    # all'estinzione (il worker completa i frame con 0), tetto sulle sole vive.
+    sp = dataclasses.replace(sp, write_live_counts=True, stop_on_extinction=True, cell_cap_live_only=True)
     return dataclasses.asdict(sp)
 
 

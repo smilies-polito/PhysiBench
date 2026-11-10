@@ -160,6 +160,17 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
     root.find('.//save/full_data/interval').text = str(sim_params.save_interval)
     # Update random seed (replica stocastica)
     root.find('.//random_seed').text = str(int(random_seed))
+    # Interruttori del clustering (spec simulator-coupling/run-controls). Un template
+    # che non li ha (precedente a clustering-live-counts-early-stop) va bene solo se
+    # restano spenti: per main.cpp un interruttore assente vale spento.
+    for name in ("write_live_counts", "stop_on_extinction", "cell_cap_live_only"):
+        value = bool(getattr(sim_params, name, False))
+        node = root.find('.//user_parameters/' + name)
+        if node is None:
+            if value:
+                raise RuntimeError(f"{name} is on but the XML template has no <{name}>: redeploy config_template")
+            continue
+        node.text = "true" if value else "false"
 
 
 # I due container non hanno lo stesso layout, e physiboss.py li deve distinguere.

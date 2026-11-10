@@ -329,5 +329,15 @@
         <treatment_substrate type="string" units="dimensionless" description="">input_sub</treatment_substrate>
         <treatment_period type="int" units="minutes" description="">800.0</treatment_period>
         <treatment_duration type="int" units="minutes" description="">200.0</treatment_duration>
+        <!-- Interruttori del clustering (change clustering-live-counts-early-stop):
+             spenti qui, li accende solo il clustering (SimulationParameters, scritti da
+             physiboss.py). Filtraggio offline ed estrazione li lasciano spenti, e le loro
+             simulazioni restano quelle di prima. Assenti = spenti (main.cpp). -->
+        <!-- a ogni frame salvato: "indice tempo vive" in output/live_counts.txt -->
+        <write_live_counts type="bool" units="dimensionless" description="">false</write_live_counts>
+        <!-- frame salvato con 0 cellule vive: marker di estinzione e stop -->
+        <stop_on_extinction type="bool" units="dimensionless" description="">false</stop_on_extinction>
+        <!-- tetto di 3500 sulle sole vive invece che su tutti gli agenti -->
+        <cell_cap_live_only type="bool" units="dimensionless" description="">false</cell_cap_live_only>
     </user_parameters>
 </PhysiCell_settings>

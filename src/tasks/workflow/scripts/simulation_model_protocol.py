@@ -239,6 +239,14 @@ class SimulationParameters:
 
     save_interval: int = 1000
     scaling: float = 60  # minuti fisici per 1 unita' di tempo MaBoSS (vedi <scaling> nel PhysiCell_settings.xml)
+    # Interruttori del simulatore che solo il clustering accende (change
+    # clustering-live-counts-early-stop, spec simulator-coupling/run-controls):
+    # conteggio delle vive scritto da PhysiCell, stop all'estinzione, tetto sulle
+    # sole vive. Spenti per ogni altra fase. Fuori da to_hash(): non cambiano gli
+    # identificativi dei risultati delle altre fasi.
+    write_live_counts: bool = False
+    stop_on_extinction: bool = False
+    cell_cap_live_only: bool = False
     @staticmethod
     def get_defaults():
         return SimulationParameters(

@@ -5,7 +5,10 @@ Worker di un chunk del clustering (change three-replicates-kcenter-clustering,
 spec adaptive-replicate-chunks), eseguito SUL NODO HPC dallo sbatch
 clustering_pool_job.sh. Solo libreria standard + moduli gia' deployati
 (physiboss.py, simulation_model_protocol.py, initial_positions.py,
-local_pool_backend.py, replicate_rule.py).
+local_pool_backend.py, replicate_rule.py). postprocess.py non serve piu': i
+conteggi delle vive li scrive PhysiCell (output/live_counts.txt), e ogni
+simulazione avvia il container una sola volta (change
+clustering-live-counts-early-stop).
 
 Ogni candidato del chunk riceve R ripetizioni fisse (chunk.json "replicates",
 CLUSTERING_REPLICATES = 3), cioe' R x 48 simulazioni, con la regola sui
@@ -34,7 +37,6 @@ import heapq
 import json
 import os
 import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -292,8 +294,9 @@ def run_chunk(chunk_dir, simulate, workers, stop_after=None, log=print):
 
 # --------------------------------------------------------------------------- simulazione vera
 
-def make_container_simulator(chunk_dir, container_sif, python_tools_path):
-    """simulate() per il nodo: job dir isolata, container, classificazione sull'output grezzo, postprocess, conteggi."""
+def make_container_simulator(chunk_dir, container_sif):
+    """simulate() per il nodo: job dir isolata, container, classificazione sull'output grezzo,
+    conteggi delle vive dal file scritto da PhysiCell (completati con 0 dopo l'estinzione)."""
     import local_pool_backend as lpb
     import physiboss
     from simulation_model_protocol import (ModelParameters, SimulationParameters,
@@ -304,6 +307,9 @@ def make_container_simulator(chunk_dir, container_sif, python_tools_path):
     protocols = load_protocol_set(os.path.join(chunk_dir, "protocols.json"),
                                   cfg["protocol_seed"], N_PROTOCOLS)
     sim_params = dataclasses.replace(SimulationParameters(**cfg["sim_params"]), num_threads=1)
+    if not (sim_params.write_live_counts and sim_params.stop_on_extinction and sim_params.cell_cap_live_only):
+        raise RuntimeError(f"{chunk_dir}/chunk.json: the clustering switches are off in sim_params "
+                           "(chunk prepared before clustering-live-counts-early-stop?)")
     pool_path = os.path.join(chunk_dir, "model_pool")
     runtime = lpb.detect_container_runtime()
     expected = cfg.get("expected_frames", rr.N_FRAMES)
@@ -317,18 +323,10 @@ def make_container_simulator(chunk_dir, container_sif, python_tools_path):
         outcome, reason = rr.classify_simulation(job_dir, exit_code, expected)
         if outcome != "ok":
             return outcome, reason, None
-        cmd = [runtime, "exec", "--cleanenv", "--bind", f"{job_dir}:/mounted", container_sif,
-               "python3", os.path.join(python_tools_path, "postprocess.py"),
-               "--job-dir", "/mounted", "--suffix", "SIM"]
-        with open(os.path.join(job_dir, "postprocess_stdout.log"), "w") as out, \
-                open(os.path.join(job_dir, "postprocess_stderr.log"), "w") as err:
-            res = subprocess.run(cmd, stdout=out, stderr=err)
-        if res.returncode != 0:
-            return "environment", f"postprocess_exit_{res.returncode}", None
         try:
-            counts = rr.alive_counts_from_post_json(os.path.join(job_dir, "post_json"), expected)
-        except (OSError, ValueError) as e:
-            return "environment", f"post_json: {e}", None
+            counts = rr.live_counts(job_dir, expected)
+        except ValueError as e:             # es. immagine senza write_live_counts: ambiente
+            return "environment", f"live_counts: {e}", None
         return "ok", None, counts
 
     return simulate
@@ -353,12 +351,14 @@ def main():
     ap = argparse.ArgumentParser(description="Clustering chunk worker (eseguito dentro un job SLURM)")
     ap.add_argument("--chunk-dir", required=True)
     ap.add_argument("--container-sif", required=True)
+    # Non piu' usato dal worker (postprocess.py tolto dal clustering): resta perche'
+    # clustering_pool_job.sh lo passa.
     ap.add_argument("--python-tools-path", required=True)
     ap.add_argument("--workers", type=int, default=None)
     args = ap.parse_args()
     import local_pool_backend as lpb
     workers = lpb.compute_workers(omp_threads=1, workers_arg=args.workers)
-    simulate = make_container_simulator(args.chunk_dir, args.container_sif, args.python_tools_path)
+    simulate = make_container_simulator(args.chunk_dir, args.container_sif)
     print(f"[clustering_chunk_worker] chunk={args.chunk_dir} workers={workers}", flush=True)
     summary = run_chunk(args.chunk_dir, simulate, workers)
     print(f"[clustering_chunk_worker] complete={summary['complete']} done={len(summary['done'])} "
