@@ -92,9 +92,11 @@ REPLICATE_SEED: 47
 # primo blocco, primo controllo a 4, conferma di un blocco, tetto a 15 (chi ci
 # arriva ha il flag cap_reached e resta nel clustering). Separato da REPLICATES
 # (filtraggio offline ed estrazione).
-# CLUSTERING_HOAD_E: precisione relativa su S2, da scegliere con il pilota
-# (clustering_campaign.py --pilot, poi pilot_report.py) fra 0.10, 0.15 e 0.20.
-CLUSTERING_HOAD_E: 0.10
+# CLUSTERING_HOAD_E: precisione relativa su S2 (circa la meta' sulla sua radice).
+# 0.20 scelto dall'utente il 2026-11-10 dal pilota (pilot_report.py, 30 candidati
+# per cell_cycle e EGFTNF): si ferma prima del tetto il 91-96 % dei candidati,
+# contro il 64-81 % con 0.15 e il 23-32 % con 0.10.
+CLUSTERING_HOAD_E: 0.20
 CLUSTERING_HOAD_Z: 1.96
 CLUSTERING_FIRST_CHECK: 4
 CLUSTERING_BLOCK: 2

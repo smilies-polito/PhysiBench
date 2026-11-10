@@ -303,7 +303,7 @@ Level 1 works on the interfaces of each reference model and runs as an open-ende
   - Replicates come in blocks of 2. The first check is at 4, because with 2 the jackknife does not exist.
   - At the first `n` with `d_n ≤ e`, one more block confirms. If `d_{n+2} ≤ e`, the candidate stops.
   - At most 15 replicates. A candidate that reaches 15 stops with the flag `cap_reached` and is clustered like the others.
-  - The precision `e` (`CLUSTERING_HOAD_E`) is chosen with the pilot run (below).
+  - The precision `e` (`CLUSTERING_HOAD_E`) is 0.20, chosen with the pilot run (below).
   - Each replicate has its own seed, derived from `REPLICATE_SEED`, the candidate and the replicate number, and kept in `[0, 2³¹ − 1]`: PhysiCell reads `random_seed` as a signed 32-bit integer and saturates larger values.
 - **Zero-signature filter.** After the first block, a candidate whose mean signature has 0 live cells in at least 70 % of its 1,728 entries (`CLUSTERING_ZERO_FRACTION`) is removed, with reason `zero_signature`. Such a model does not respond to the protocols. It costs no further replicate and is not clustered, but its counts are kept.
 - **Failures.** A candidate is discarded if any of its simulations fails after one retry with the same seed: simulator error, early termination, or the cell cap `MAX_ALIVE_CELLS = 3500` in `main.cpp`, reported separately as `cell_cap`. In clustering the cap counts live cells only.
@@ -346,7 +346,7 @@ touch ../../output/clustering/level1/STOP     # stop: no new submissions, runnin
 - `target_number_of_models`: 2,122 (level-2 `k = round(2122 / I)`, with `I = Σ min(12, |valid interfaces|) = 67` computed on all reference models, so `k = 32`)
 - `CLUSTERING_M_FACTOR`: 10 (level 2 only: candidates per interface = 10 · `k`; level 1 has no fixed number)
 - `CLUSTERING_FAMILIES`, `CLUSTERING_LEVEL2_INTERFACES`: which reference models and interfaces to run
-- `CLUSTERING_HOAD_E` (0.10 until the pilot), `CLUSTERING_HOAD_Z` 1.96, `CLUSTERING_FIRST_CHECK` 4, `CLUSTERING_BLOCK` 2, `CLUSTERING_LOOKAHEAD` 2, `CLUSTERING_MAX_REPLICATES` 15: the replicate rule; `CLUSTERING_ZERO_FRACTION` 0.70: the zero-signature filter; `REPLICATE_SEED` 47 (replicate seeds differ between candidates, 31-bit)
+- `CLUSTERING_HOAD_E` 0.20 (chosen with the pilot), `CLUSTERING_HOAD_Z` 1.96, `CLUSTERING_FIRST_CHECK` 4, `CLUSTERING_BLOCK` 2, `CLUSTERING_LOOKAHEAD` 2, `CLUSTERING_MAX_REPLICATES` 15: the replicate rule; `CLUSTERING_ZERO_FRACTION` 0.70: the zero-signature filter; `REPLICATE_SEED` 47 (replicate seeds differ between candidates, 31-bit)
 - `CLUSTERING_CAMPAIGN_MAX_CHUNKS` 6, `CLUSTERING_CHUNK_TIME_LIMIT` "02:00:00", `CLUSTERING_PILOT`: level-1 campaign and pilot
 - `MAX_CREATED_NODES`: 45 (max new nodes addable per mutant, via the `add_new_node` operator)
 - `MIN_MUTATIONS` / `MAX_MUTATIONS`: 10 / 2,000 (range of the log-uniform number of mutations per mutant)
