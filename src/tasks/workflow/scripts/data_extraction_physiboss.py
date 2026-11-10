@@ -90,12 +90,13 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
     li') cosi' la logica "cosa scrivere nell'XML" e' scritta una sola volta
     e condivisa anche da prepare_isolated_job (backend local-pool).
 
-    max_time/intracellular_dt/scaling/save_time vengono presi da sim_params
-    (SimParams), allineati agli stessi valori usati dalla pipeline di
-    sampling (offline_sampling.py/SimulationParameters) -- non c'e' piu' un
-    override hardcoded specifico della data extraction: prima le due
-    pipeline usavano tempi diversi (4030 min qui, 1700 in sampling), ora
-    condividono lo stesso sim_params.
+    max_time, i tre dt, intracellular_dt, scaling e save_time vengono presi da
+    sim_params (SimParams). I campi condivisi con le altre fasi sono copiati da
+    SimulationParameters.get_defaults() in data_extraction_hpc.extraction_sim_params()
+    (change diffusion-dt-1-threshold-20). In passato le due pipeline avevano
+    tempi diversi (4030 min qui, 1700 in sampling), poi SimParams e' rimasta a
+    dt 0.256 e intracellular_dt/scaling 10/10 dopo il passaggio delle altre
+    fasi a 120/1: ora c'e' una sola definizione.
 
     random_seed (R3.5.a rebuttal, reviewer 3): il template XML ha
     random_seed=0 hardcoded per ogni simulazione -- a parita' di

@@ -152,6 +152,20 @@ All hyperparameters and pipeline settings are centralized in src/tasks/config/co
 
 The specific hyperparameters of individual steps of the pipeline will be documented below.
 
+### Simulation settings (all stages)
+Every stage simulates with the same settings: base-pool generation, clustering, offline sampling and dataset extraction. The settings are defined once, in `SimulationParameters.get_defaults()` (`src/tasks/workflow/scripts/simulation_model_protocol.py`). Dataset extraction copies them from there (`data_extraction_hpc.extraction_sim_params`). The input threshold is set in the XML template (`src/bin/PhysiBench/config/PhysiCell_settings.xml`), which is copied into the container.
+
+| Setting | Value |
+|---|---|
+| Duration (`max_time`) | 2160 min, one frame saved every 60 min (37 frames) |
+| Diffusion step (`dt_diffusion`) | 1.0 min (it must divide the 60-min save interval) |
+| Mechanics step (`dt_mechanics`) | 0.152 min configured, 1 min effective |
+| Phenotype step (`dt_phenotype`) | 5.718 min configured, 6 min effective |
+| Network calls (`intracellular_dt`, `scaling`) | about every 120 min (log-normal jitter, σ = 0.5); 1 MaBoSS unit = 1 min, so each call advances the network by 120 units |
+| `input_sub` threshold | 20: substrate internalised since the last call, divided by the cell volume |
+
+PhysiCell advances in diffusion steps. It runs mechanics (or phenotype) when the time elapsed since the last run exceeds that step minus half a diffusion step, and integrates over the elapsed time. That is why the effective steps differ from the configured ones. The diffusion step and the threshold were changed together on 2026-11-10 (OpenSpec change `diffusion-dt-1-threshold-20`). The diffusion step went from 0.256 to 1.0 min, to cut the time per simulation, and the threshold from 10 to 20. The threshold was retuned so that the fraction of cells with the input on matches the 0.256-min reference.
+
 <br>
 
 

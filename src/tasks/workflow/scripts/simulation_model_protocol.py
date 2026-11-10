@@ -244,7 +244,22 @@ class SimulationParameters:
         return SimulationParameters(
             domain_size=206,
             max_time=2160,  # 36h
-            dt_diffusion=0.256,
+            # Passi temporali (change diffusion-dt-1-threshold-20, 2026-11-10).
+            # dt_diffusion 1.0, prima 0.256: e' il costo dominante. Misurato su
+            # actarus (tempo reale, una simulazione alla volta): macrophage
+            # ~13-14 s -> ~6 s; cell_cycle__I090 protocollo 22 (~3000 cellule)
+            # 84-93 s -> 23-30 s. Scarto della firma dalla base 0.027-0.062,
+            # contro un rumore fra seed di 0.079. Deve dividere il
+            # save_interval (60): con 0.512 si perdeva un frame.
+            # dt_mechanics e dt_phenotype restano quelli di prima: PhysiCell li
+            # esegue quando il tempo trascorso supera dt - 0.5*dt_diffusion e
+            # integra sul tempo trascorso (PhysiCell_cell_container.cpp:204),
+            # quindi con dt_diffusion 1.0 i passi effettivi sono 1 min
+            # (meccanica, a ogni passo) e 6 min (fenotipo). dt_mechanics 2 o 3
+            # manda in crash il simulatore (segfault/abort): escluso.
+            # Con il dt cambia anche la soglia di input_sub nel template XML
+            # (10 -> 20).
+            dt_diffusion=1.0,
             dt_mechanics=0.152,
             dt_phenotype=5.718,
             num_threads=3,
@@ -305,6 +320,10 @@ class SimulationParameters:
         # regime 1700/518/60 -- quello con cui, nel repo di giugno 2026, girava
         # ogni stage della pipeline che ha prodotto i 612 -- dall'effetto
         # della popolazione iniziale.
+        # Il dt_diffusion legacy resta 0.256, ma la soglia di input_sub sta
+        # solo nel template XML, che ora e' tarato per dt 1.0 (soglia 20):
+        # questi rami servono a confronti A/B, non riproducono piu' alla
+        # lettera l'accoppiamento di allora.
         if os.environ.get("PHYSIBENCH_LEGACY") == "1" or \
            os.environ.get("PHYSIBENCH_LEGACY_SIMPARAMS") == "1":
             return SimulationParameters(

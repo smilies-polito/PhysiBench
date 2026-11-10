@@ -112,22 +112,44 @@ SSH_OPTS = [
 ]
 
 # ==================== SIM PARAMS ====================
+# I parametri di simulazione condivisi con le altre fasi NON hanno default qui:
+# vengono copiati da SimulationParameters.get_defaults() da extraction_sim_params()
+# (change diffusion-dt-1-threshold-20, spec network-update-regime). Prima questa
+# dataclass ne teneva una copia sua, rimasta a dt_diffusion 0.256 e
+# intracellular_dt/scaling 10/10 mentre le altre fasi erano passate a 120/1
+# (decisione del 2026-09-15): l'estrazione girava in un regime diverso.
+SHARED_SIM_FIELDS = ("max_time", "domain_size", "dt_diffusion", "dt_mechanics", "dt_phenotype",
+                     "diffusion_coefficient", "speed", "intracellular_dt", "scaling")
+
+
 @dataclass
 class SimParams:
-    max_time: int = 2160  # 36h -- allineato a SimulationParameters.get_defaults() (offline_sampling.py)
-    domain_size: int = 206
-    dt_diffusion: float = 0.256
-    dt_mechanics: float = 0.152
-    dt_phenotype: float = 5.718
+    max_time: int
+    domain_size: int
+    dt_diffusion: float
+    dt_mechanics: float
+    dt_phenotype: float
+    diffusion_coefficient: float
+    speed: float
+    intracellular_dt: float
+    scaling: float  # minuti fisici per 1 unita' di tempo MaBoSS
     num_threads: int = 3
-    diffusion_coefficient: float = 1070
-    speed: float = 3.3
-    intracellular_dt: float = 10
-    scaling: float = 10  # minuti fisici per 1 unita' di tempo MaBoSS
     save_time: int = 60  # used by Physiboss to write XML -- NON leggere qui il default a SAVE_TIME
     # (il global viene risolto al momento dell'IMPORT del modulo, quando SAVE_TIME e' ancora
-    # None: passare sempre save_time=SAVE_TIME esplicitamente quando si istanzia SimParams()).
-    
+    # None: passare sempre save_time=SAVE_TIME esplicitamente).
+
+
+def extraction_sim_params(save_time):
+    """SimParams dell'estrazione: i campi condivisi da SimulationParameters.get_defaults().
+
+    L'import e' qui dentro, non in cima al modulo: questa funzione gira solo sul
+    client. Il worker sul nodo importa data_extraction_hpc per fare l'unpickle del
+    payload, e un'istanza unpickled porta gia' i suoi valori."""
+    from simulation_model_protocol import SimulationParameters
+    d = SimulationParameters.get_defaults()
+    return SimParams(**{f: getattr(d, f) for f in SHARED_SIM_FIELDS}, save_time=save_time)
+
+
 # ==================== GRID (ASSOLUTA) ====================
 # build_combinations_topN/verify_covering_array ora vivono in
 # doe_covering_array.py (condiviso con offline_sampling.py, che ne deriva i
@@ -491,7 +513,7 @@ def run_for_one_model(boolean_family: str, boolean_model: str, model_id: Optiona
     combinations = build_combinations_topN(GRID_SIZE, seed=GRID_SEED)
     global WORK_UNITS
     WORK_UNITS = build_work_units(combinations, N_REPLICATES)
-    sim_params = SimParams(save_time=SAVE_TIME)
+    sim_params = extraction_sim_params(SAVE_TIME)
 
     submitted = 0
     completed = 0
@@ -781,7 +803,7 @@ def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_
     combinations = build_combinations_topN(GRID_SIZE, seed=GRID_SEED)
     global WORK_UNITS
     WORK_UNITS = build_work_units(combinations, N_REPLICATES)
-    sim_params = SimParams(save_time=SAVE_TIME)
+    sim_params = extraction_sim_params(SAVE_TIME)
     # Forzato a 1: local_pool_backend.compute_workers() dimensiona i worker
     # assumendo 1 thread OpenMP per simulazione (vedi local_pool_backend.py).
     sim_params.num_threads = 1

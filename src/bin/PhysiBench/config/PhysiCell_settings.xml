@@ -18,7 +18,14 @@
         <max_time units="min">2160</max_time>
         <time_units>min</time_units>
         <space_units>micron</space_units>
-        <dt_diffusion units="min">0.256</dt_diffusion>
+        <!-- dt_diffusion 1.0 (prima 0.256), change diffusion-dt-1-threshold-20 del
+             2026-11-10: e' il costo dominante (-57% di tempo reale su ~200 cellule,
+             -65/-73% su ~3000). Deve dividere l'intervallo di salvataggio (60).
+             dt_mechanics e dt_phenotype restano questi: PhysiCell li esegue quando il
+             tempo trascorso supera dt - 0.5*dt_diffusion, quindi i passi effettivi
+             sono 1 min (meccanica) e 6 min (fenotipo). Il valore vero viene scritto
+             da sim_params (simulation_model_protocol.get_defaults). -->
+        <dt_diffusion units="min">1.0</dt_diffusion>
         <dt_mechanics units="min">0.152</dt_mechanics>
         <dt_phenotype units="min">5.718</dt_phenotype>
     </overall>
@@ -183,7 +190,7 @@
                              upstream simple_tnf ha uptake 0. -->
                         <!-- 1e20/min = pozzo perfetto: BioFVM (Euler implicito, stabile)
                              divide la concentrazione del voxel per 1+dt*U*V_cell/V_voxel a ogni
-                             passo di 0.256 min -> il voxel della cellula resta a ~1e-19 (zero
+                             passo (misurato a dt 0.256 min) -> il voxel della cellula resta a ~1e-19 (zero
                              numerico). Uptake e consumo binari. Misurato (EGFTNF_P1, left_med):
                              rispetto a 1000 non cambia l'accumulo delle cellule lontane, perche'
                              il substrato passa dai voxel SENZA centro di cellula (maglie del
@@ -239,12 +246,22 @@
                             <settings>
                                 <action>activation</action>
                                 <!-- soglia sul segnale = accumulo dall'ultima chiamata / volume cellula.
+                                     Taratura di settembre 2026, a dt_diffusion 0.256 (storica):
                                      10 = 24.940 unita' nella finestra (~120 min) = ~53 unita' per
                                      passo di diffusione. Misurato (drosophila_P2, left_med): bordo
                                      1.000-2.000 unita'/passo, interno 2-34 -> con 10 il bordo si
                                      accende, l'interno no. Con 1 (=5/passo) si accendeva quasi tutto
                                      per il tunneling del solver implicito. -->
-                                <threshold>10</threshold>
+                                <!-- 20 dal 2026-11-10 (change diffusion-dt-1-threshold-20): con
+                                     dt_diffusion 1.0 passa piu' substrato verso l'interno e la
+                                     soglia 10 accendeva piu' cellule. Ritarata facendo combaciare,
+                                     frame per frame e a parita' di seed, la frazione di cellule con
+                                     input_sub acceso con quella del riferimento (dt 0.256, soglia
+                                     10): cell_cycle__I090 protocollo 22, 22.0/21.9% contro 21.5%;
+                                     macrophage__I000 protocollo 0, intervallo buono 20-30. La
+                                     finestra e' il tempo fra due chiamate (intracellular_dt), non
+                                     un numero di passi: la soglia non si riscala col dt. -->
+                                <threshold>20</threshold>
                                 <smoothing>0</smoothing>
                             </settings>
                         </input>
