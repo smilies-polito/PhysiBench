@@ -76,9 +76,10 @@ REPLICATES: 3
 # mutanti, con I calcolato sulla struttura di TUTTE le famiglie di riferimento
 # (5 x 12 + 6 + 1 = 67 -> k = 32, M = 320), qualunque sia la lista qui sotto.
 clustering_output_dir: "../../output/clustering"
-# Famiglie del livello 1, in ordine. Test HPC: solo cell_cycle; poi la lista
-# completa con cell_cycle per prima (i suoi risultati vengono riusati).
-CLUSTERING_FAMILIES: ["cell_cycle", "EGFTNF"]
+# Famiglie del livello 1, in ordine (la campagna apre i chunk a turno su queste).
+# macrophage e tnf_cell_fate (|V| <= k) si simulano tutte e non si clusterizzano.
+CLUSTERING_FAMILIES: ["cell_cycle", "EGFTNF", "drosophila", "gastric_cancer", "prostate_cancer",
+                      "macrophage", "tnf_cell_fate"]
 # Interfacce del livello 2: "all" (tutte quelle tenute dalle famiglie sopra)
 # oppure una lista di identificativi, es. ["cell_cycle__I003"].
 CLUSTERING_LEVEL2_INTERFACES: "all"
