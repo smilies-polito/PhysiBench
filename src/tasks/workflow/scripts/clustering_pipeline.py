@@ -91,11 +91,19 @@ def sim_params_dict():
     return dataclasses.asdict(sp)
 
 
-def set_cfg(cfg):
-    replicates = int(cfg["CLUSTERING_REPLICATES"])
-    if replicates < 1:
-        raise ValueError(f"CLUSTERING_REPLICATES must be >= 1, got {replicates}")
-    return {"replicates": replicates,
+def rule_params(cfg):
+    """Parametri della regola di Hoad a blocchi con tetto (change level1-campaign-hoad-capped)."""
+    p = {"e": float(cfg["CLUSTERING_HOAD_E"]), "z": float(cfg["CLUSTERING_HOAD_Z"]),
+         "first_check": int(cfg["CLUSTERING_FIRST_CHECK"]), "block": int(cfg["CLUSTERING_BLOCK"]),
+         "lookahead": int(cfg["CLUSTERING_LOOKAHEAD"]), "cap": int(cfg["CLUSTERING_MAX_REPLICATES"])}
+    import replicate_rule as rr
+    rr.HoadRule(**p)                      # errore subito se i parametri non sono validi
+    return p
+
+
+def set_cfg(cfg, pilot=False):
+    return {"rule": rule_params(cfg), "pilot": bool(pilot),
+            "zero_fraction": float(cfg["CLUSTERING_ZERO_FRACTION"]),
             "replicate_seed": int(cfg["REPLICATE_SEED"]), "protocol_seed": int(cfg["PROTOCOL_SEED"]),
             "protocols_file": cfg.path("online_protocols_file"), "sim_params": sim_params_dict(),
             "sim_retries": 1, "env_retries": 2, "expected_frames": 37}
@@ -104,7 +112,7 @@ def set_cfg(cfg):
 def make_remote(cfg):
     return ch.SshRemote(cfg["remote_url"], cfg["clustering_remote_jobs_path"],
                         cfg["clustering_remote_results_path"], cfg["clustering_pool_script_name"],
-                        cfg["clustering_remote_base"])
+                        cfg["clustering_remote_base"], time_limit=cfg.c.get("CLUSTERING_CHUNK_TIME_LIMIT"))
 
 
 def _json(path, payload):
@@ -122,9 +130,10 @@ def l1_dir(cfg, family):
     return os.path.join(cfg.out, "level1", family)
 
 
-def interface_provider(cfg, family):
-    """provider(n): i primi n candidati interfaccia (prefix-stable), con i .bnd/.cfg generici scritti su disco."""
-    d = l1_dir(cfg, family)
+def interface_provider(cfg, family, base_dir=None):
+    """provider(n): i primi n candidati interfaccia (prefix-stable), con i .bnd/.cfg generici scritti su disco
+    (in base_dir/models, default la cartella di livello 1 della famiglia)."""
+    d = base_dir or l1_dir(cfg, family)
     models = os.path.join(d, "models")
     os.makedirs(models, exist_ok=True)
     cache = {}
@@ -154,32 +163,18 @@ def interface_candidates(cfg, family):
     print(f"[level1] {family}: |V| = {rec['n_valid']}, take_all = {rec['take_all']}, candidates = {len(rec['candidates'])}")
 
 
-def interface_simulation(cfg, family, remote=None):
-    d = l1_dir(cfg, family)
-    rec = _load(os.path.join(d, "candidates.json"))
-    m = len(rec["candidates"]) if rec["take_all"] else cfg.m1
-    status = ch.run_set(os.path.join(d, "sim"), f"L1_{family}", interface_provider(cfg, family), m, set_cfg(cfg),
-                        remote or make_remote(cfg), int(cfg["clustering_candidates_per_chunk"]),
-                        int(cfg["clustering_max_inflight_chunks"]), float(cfg["local_pool_poll_interval"]))
-    _json(os.path.join(d, "simulated.json"), status)
-
-
-def interface_selection(cfg, family):
-    d = l1_dir(cfg, family)
-    rec = _load(os.path.join(d, "candidates.json"))
-    sim = _load(os.path.join(d, "simulated.json"))
-    ids = sim["selected"]
-    sim_dir = os.path.join(d, "sim")
-    if rec["take_all"]:
-        kept = ids
-        report = {"take_all": True, "n_valid": rec["n_valid"]}
-        _json(os.path.join(sim_dir, "report.json"), report)
-    else:
-        selection, report = cs.select(sim_dir, ids, cfg.k1)
-        kept = selection["medoids"]
-    _json(os.path.join(d, "kept.json"), {"family": family, "kept": sorted(kept),
-                                         "models_dir": os.path.join(d, "models"), "sim_dir": sim_dir})
-    print(f"[level1] {family}: kept {len(kept)} interfaces")
+def level1_check(cfg, family):
+    """Il livello 1 lo fa la campagna (clustering_campaign.py, change level1-campaign-hoad-capped):
+    qui si controlla che abbia scritto kept.json e se ne fa una COPIA, kept_snapshot.json, che e'
+    l'output del checkpoint di Snakemake. Snakemake cancella l'output di un job prima di
+    rieseguirlo: se l'output fosse kept.json, cancellerebbe quello della campagna."""
+    kept = os.path.join(l1_dir(cfg, family), "kept.json")
+    if not os.path.isfile(kept):
+        raise SystemExit(f"{kept} missing: run the level-1 campaign first "
+                         f"(python workflow/scripts/clustering_campaign.py --config config/config.yaml)")
+    data = _load(kept)
+    _json(os.path.join(l1_dir(cfg, family), "kept_snapshot.json"), dict(data, snapshot_of=kept))
+    print(f"[level1] {family}: {len(data['kept'])} interfaces kept by the campaign (snapshot taken)")
 
 
 # --------------------------------------------------------------------------- livello 2
@@ -244,7 +239,7 @@ def mutant_selection(cfg, interface):
 def level1_report(cfg, families):
     members = []
     for fam in families:
-        kept = _load(os.path.join(l1_dir(cfg, fam), "kept.json"))
+        kept = _load(os.path.join(l1_dir(cfg, fam), "kept_snapshot.json"))
         members += [(kept["sim_dir"], i) for i in kept["kept"]]
     rep, D = cs.cross_branch_report(members)
     _json(os.path.join(cfg.out, "level1_cross_branch_report.json"), rep)
@@ -302,8 +297,7 @@ def main():
     cfg = Cfg(a.config)
     cmd = {
         "interface-candidates": lambda: interface_candidates(cfg, a.family),
-        "interface-simulation": lambda: interface_simulation(cfg, a.family),
-        "interface-selection": lambda: interface_selection(cfg, a.family),
+        "level1-check": lambda: level1_check(cfg, a.family),
         "mutant-candidates": lambda: mutant_candidates(cfg, a.interface),
         "mutant-simulation": lambda: mutant_simulation(cfg, a.interface),
         "mutant-selection": lambda: mutant_selection(cfg, a.interface),

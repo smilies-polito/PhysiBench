@@ -1,17 +1,26 @@
 """
 replicate_rule.py
 -----------------
-Ripetizioni dei candidati del clustering (change three-replicates-kcenter-clustering,
-spec replicate-count). SOLO libreria standard: gira sul nodo HPC con il python3 di
-sistema, dove numpy non e' garantito.
+Ripetizioni dei candidati del clustering di livello 1 (change
+level1-campaign-hoad-capped, spec replicate-count). SOLO libreria standard: gira
+sul nodo HPC con il python3 di sistema, dove numpy non e' garantito.
 
 Notazione (spec):
   N_{r,p,t}  cellule vive, ripetizione r, protocollo p = 1..48, frame t = 0..36
   z_{r,p,t}  = ln((N_{r,p,t} + 1) / (N_{p,0} + 1)),  t = 1..36  -> 1728 valori
-Ogni candidato ha R ripetizioni fisse (CLUSTERING_REPLICATES, 3 per scelta di costo,
-2026-11-09); la firma del candidato e' la media delle R firme (clustering_selection).
-La regola sequenziale di Hoad con l'errore jackknife e' stata tolta (resta nella
-storia git, change 2026-11-09-two-level-signature-clustering).
+  S2_n       = (1/1728) sum_{p,t} (1/(n-1)) sum_r (z_{r,p,t} - zbar_{p,t})^2
+  SE_n^2     = ((n-1)/n) sum_i (S2_(-i) - mean_i S2_(-i))^2      (jackknife)
+  d_n        = z * SE_n / S2_n,  d_n = 0 se S2_n = 0
+Regola di Hoad, Robinson e Davies (2007) con l'errore jackknife, a BLOCCHI di 2
+ripetizioni (decisione dell'utente del 2026-11-10): primo controllo a 4 (con 2
+il jackknife non esiste: ogni stima leave-one-out poggerebbe su una sola
+ripetizione); alla prima n con d_n <= e si segna N = n; conferma con un blocco
+(look-ahead 2): se d_{N+2} <= e ci si ferma, altrimenti si torna a cercare;
+tetto a 15 ripetizioni (ultimo blocco di 1): chi ci arriva si ferma con il flag
+cap_reached e resta nel clustering. Prima di 54698d3 la regola era n0 = 10,
+L = 5, nessun tetto (change 2026-11-09-two-level-signature-clustering).
+Filtro zeri: dopo il primo blocco, se la media delle 2 ripetizioni ha 0 cellule
+vive in almeno il 70% delle 1728 celle, il candidato esce (zero_signature).
 """
 
 import hashlib
@@ -38,7 +47,7 @@ def replicate_seed(replicate_seed_base, candidate_id, r):
 
 
 def candidate_seeds(replicate_seed_base, candidate_id, n_replicates):
-    """Seed delle ripetizioni 1..R del candidato; errore se due coincidono (probabilita' ~1e-9 per candidato)."""
+    """Seed delle ripetizioni 1..n_replicates (il tetto) del candidato; errore se due coincidono (probabilita' ~1e-9 per candidato)."""
     seeds = [replicate_seed(replicate_seed_base, candidate_id, r) for r in range(1, n_replicates + 1)]
     if len(set(seeds)) != len(seeds):
         raise ValueError(f"{candidate_id}: replicate seeds not distinct: {seeds}")
@@ -63,6 +72,126 @@ def signature(counts):
         den = row[0] + 1
         z.extend(math.log((row[t] + 1) / den) for t in range(1, N_FRAMES))
     return z
+
+
+def noise_and_se(rows):
+    """(S2_n, SE_n) per le righe z (n >= 3: il leave-one-out ha bisogno di n - 1 >= 2)."""
+    n = len(rows)
+    if n < 3:
+        raise ValueError("jackknife needs at least 3 replicates")
+    c = len(rows[0])
+    s1 = [0.0] * c
+    s2 = [0.0] * c
+    for row in rows:
+        for j, v in enumerate(row):
+            s1[j] += v
+            s2[j] += v * v
+    full = sum((s2[j] - s1[j] * s1[j] / n) / (n - 1) for j in range(c)) / c
+    loo = []
+    for row in rows:
+        acc = 0.0
+        for j, v in enumerate(row):
+            b1 = s1[j] - v
+            b2 = s2[j] - v * v
+            acc += (b2 - b1 * b1 / (n - 1)) / (n - 2)
+        loo.append(acc / c)
+    mean_loo = sum(loo) / n
+    se = math.sqrt((n - 1) / n * sum((x - mean_loo) ** 2 for x in loo))
+    return full, se
+
+
+class HoadRule:
+    """Regola a blocchi con tetto. Persistibile con to_dict/from_dict.
+
+    Va chiamata con update(rows) solo quando le ripetizioni 1..next_n() sono tutte
+    complete. phase: "search" (si cerca la prima n con d_n <= e), "lookahead" (N
+    segnato, si attende il blocco di conferma), "done".
+    """
+
+    def __init__(self, e=0.10, z=1.96, first_check=4, block=2, lookahead=2, cap=15):
+        if first_check < 3:
+            raise ValueError("first_check must be >= 3 (jackknife of S2)")
+        if block < 1 or lookahead < 1 or cap < first_check:
+            raise ValueError(f"invalid rule parameters block={block} lookahead={lookahead} cap={cap}")
+        self.e, self.z = e, z
+        self.first_check, self.block, self.lookahead, self.cap = first_check, block, lookahead, cap
+        self.n = 0
+        self.phase = "search"
+        self.N = None
+        self.cap_reached = False
+        self.d = {}            # n -> d_n (solo a fine blocco, n >= first_check)
+        self.s2 = {}           # n -> S2_n
+
+    def params(self):
+        return {"e": self.e, "z": self.z, "first_check": self.first_check, "block": self.block,
+                "lookahead": self.lookahead, "cap": self.cap}
+
+    def next_n(self):
+        """Numero di ripetizioni a cui arriva il prossimo blocco (0 se la regola e' ferma)."""
+        return 0 if self.phase == "done" else min(self.n + self.block, self.cap)
+
+    def update(self, rows):
+        """Chiamata a fine blocco (len(rows) == next_n()). Ritorna True se serve un altro blocco."""
+        if self.phase == "done":
+            raise RuntimeError("rule already stopped")
+        n = len(rows)
+        if n != self.next_n():
+            raise ValueError(f"expected {self.next_n()} replicates at the end of the block, got {n}")
+        self.n = n
+        if n >= self.first_check:
+            s2, se = noise_and_se(rows)
+            self.s2[n] = s2
+            self.d[n] = dn = 0.0 if s2 == 0 else self.z * se / s2
+            if self.phase == "search":
+                if dn <= self.e:
+                    self.N, self.phase = n, "lookahead"
+            elif dn > self.e:                                  # conferma fallita
+                self.N, self.phase = None, "search"
+            elif n - self.N >= self.lookahead:                 # conferma riuscita
+                self.phase = "done"
+                return False
+        if n >= self.cap:                                      # tetto senza conferma
+            self.phase, self.N, self.cap_reached = "done", None, True
+            return False
+        return True
+
+    def to_dict(self):
+        return dict(self.params(), n=self.n, phase=self.phase, N=self.N, cap_reached=self.cap_reached,
+                    d={str(k): v for k, v in self.d.items()}, s2={str(k): v for k, v in self.s2.items()})
+
+    @classmethod
+    def from_dict(cls, data):
+        rule = cls(data["e"], data["z"], data["first_check"], data["block"], data["lookahead"], data["cap"])
+        rule.n, rule.phase, rule.N, rule.cap_reached = data["n"], data["phase"], data["N"], data["cap_reached"]
+        rule.d = {int(k): v for k, v in data["d"].items()}
+        rule.s2 = {int(k): v for k, v in data["s2"].items()}
+        return rule
+
+
+def run_rule(rows, **params):
+    """Rigioca la regola su ripetizioni gia' note (pilota). Ritorna la regola ferma, o None se le
+    righe non bastano ad arrivare a una decisione."""
+    rule = HoadRule(**params)
+    while rule.phase != "done":
+        n = rule.next_n()
+        if n > len(rows):
+            return None
+        rule.update(rows[:n])
+    return rule
+
+
+ZERO_FRACTION = 0.70
+
+
+def zero_fraction(replicate_counts):
+    """Frazione delle 1728 celle (p, t = 1..36) con 0 cellule vive in TUTTE le ripetizioni date
+    (cioe' media 0). replicate_counts: lista di matrici counts[p][t] (48 x 37)."""
+    zeros = 0
+    for p in range(N_PROTOCOLS):
+        for t in range(1, N_FRAMES):
+            if all(c[p][t] == 0 for c in replicate_counts):
+                zeros += 1
+    return zeros / (N_PROTOCOLS * (N_FRAMES - 1))
 
 
 # ---------------------------------------------------------------------------

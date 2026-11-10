@@ -36,11 +36,19 @@ import time
 class SshRemote:
     """HPC via ssh/scp/sbatch, con le stesse convenzioni del filtraggio offline."""
 
-    def __init__(self, remote_url, remote_temp_path, remote_results_path, pool_script_name, base_dir):
+    def __init__(self, remote_url, remote_temp_path, remote_results_path, pool_script_name, base_dir,
+                 time_limit=None):
         import offline_sampling as osm
         self.osm = osm
         self.url, self.temp, self.results, self.script = remote_url, remote_temp_path, remote_results_path, pool_script_name
         self.base = base_dir          # sbatch parte da qui: base dello sbatch e log in base/logs
+        # Limite di tempo SLURM per chunk (es. "02:00:00"), prevale sulle 24 h dello script:
+        # job corti entrano nei buchi dello scheduler (change level1-campaign-hoad-capped).
+        self.time_limit = time_limit
+
+    def sbatch_command(self, name):
+        opt = f"--time={self.time_limit} " if self.time_limit else ""
+        return f"cd {self.base} && sbatch {opt}{self.script} {name}"
 
     def _ssh(self, cmd, timeout=60):
         return subprocess.check_output(
@@ -57,7 +65,7 @@ class SshRemote:
 
     def submit(self, name):
         out = self._ssh(f"rm -f {self.results}/{name}/finished.ok {self.results}/{name}/finished.err; "
-                        f"cd {self.base} && sbatch {self.script} {name}")
+                        f"{self.sbatch_command(name)}")
         job = self.osm._parse_slurm_job_id(out)
         if job is None:
             raise RuntimeError(f"sbatch did not return a job id for {name}: {out.strip()}")
@@ -145,12 +153,45 @@ def _prepare_chunk(local_dir, name, candidates, set_cfg):
             shutil.copy(c["base"] + ext, os.path.join(fam_dir, c["model"] + ext))
         specs.append({"id": c["id"], "family": c["family"], "model": c["model"], "draw_index": c["draw_index"]})
     shutil.copy(set_cfg["protocols_file"], os.path.join(local_dir, "protocols.json"))
-    cfg = {"chunk": name, "replicates": set_cfg["replicates"], "replicate_seed": set_cfg["replicate_seed"],
+    cfg = {"chunk": name, "rule": set_cfg["rule"], "pilot": bool(set_cfg.get("pilot", False)),
+           "zero_fraction": set_cfg["zero_fraction"], "replicate_seed": set_cfg["replicate_seed"],
            "sim_retries": set_cfg.get("sim_retries", 1), "env_retries": set_cfg.get("env_retries", 2),
            "protocol_seed": set_cfg["protocol_seed"], "sim_params": set_cfg["sim_params"],
            "expected_frames": set_cfg.get("expected_frames", 37), "candidates": specs}
     with open(os.path.join(local_dir, "chunk.json"), "w") as f:
         json.dump(cfg, f, indent=1)
+
+
+def _append_new_counts(src, dst):
+    """Accoda a dst le righe di src con (r, p) non ancora presenti in dst (append-only)."""
+    def keys(path):
+        out = set()
+        if os.path.isfile(path):
+            with open(path) as f:
+                for line in f:
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    out.add((rec["r"], rec["p"]))
+        return out
+    have = keys(dst)
+    new = []
+    with open(src) as f:
+        for line in f:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            k = (rec["r"], rec["p"])
+            if k not in have:
+                have.add(k)
+                new.append(json.dumps(rec) + "\n")
+    if new:
+        with open(dst, "a") as f:
+            f.writelines(new)
+            f.flush()
+            os.fsync(f.fileno())
 
 
 def _merge_tar(tar_path, set_dir):
@@ -160,7 +201,15 @@ def _merge_tar(tar_path, set_dir):
     shutil.rmtree(tmp, ignore_errors=True)
     with tarfile.open(tar_path) as t:
         t.extractall(tmp)
-    for sub in ("counts", "state", "failed_logs"):
+    # I conteggi si AGGIUNGONO e basta (change level1-campaign-hoad-capped: i dati simulati
+    # non si cancellano mai): si scrivono in coda solo le righe (r, p) che il file dell'insieme
+    # non ha ancora; nessuna riga gia' presente viene tolta o riscritta.
+    src = os.path.join(tmp, "counts")
+    if os.path.isdir(src):
+        os.makedirs(os.path.join(set_dir, "counts"), exist_ok=True)
+        for f in os.listdir(src):
+            _append_new_counts(os.path.join(src, f), os.path.join(set_dir, "counts", f))
+    for sub in ("state", "failed_logs"):
         src = os.path.join(tmp, sub)
         if os.path.isdir(src):
             os.makedirs(os.path.join(set_dir, sub), exist_ok=True)
@@ -259,7 +308,7 @@ def run_set(set_dir, set_name, provider, m, set_cfg, remote, candidates_per_chun
                 progressed = sims > ch.get("sims_seen", 0)
                 ch["sims_seen"] = sims
                 ch["no_progress"] = 0 if progressed else ch["no_progress"] + 1
-                ch["complete"] = all(s in ("done", "discarded") for s in statuses.values())
+                ch["complete"] = all(s in ("done", "discarded", "removed") for s in statuses.values())
                 if summary is not None:
                     t = timing.setdefault(name, {"submissions": []})
                     t["submissions"].append({k: summary.get(k) for k in (

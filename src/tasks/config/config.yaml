@@ -65,18 +65,20 @@ REPLICATES: 3
 
 #--------------------------------------------------#
 # Clustering a due livelli                         #
-# (change three-replicates-kcenter-clustering)     #
+# (change level1-campaign-hoad-capped)             #
 #--------------------------------------------------#
-# Livello 1: per ogni famiglia M = CLUSTERING_M_FACTOR * NUM_GENERICS_BY_FAMILY
-# interfacce candidate (input che raggiunge tutti e 3 gli output), k-center a
-# NUM_GENERICS_BY_FAMILY; le famiglie con |V| <= k le prendono tutte.
+# Livello 1: campagna senza M fisso (clustering_campaign.py): interfacce
+# candidate (input che raggiunge tutti e 3 gli output) simulate in ordine di
+# estrazione finche' l'utente non la ferma (file STOP); dopo ogni chunk k-center
+# a NUM_GENERICS_BY_FAMILY sui candidati completi. Le famiglie con |V| <= k le
+# prendono tutte. CLUSTERING_M_FACTOR vale ancora per il livello 2.
 # Livello 2: per ogni interfaccia tenuta k = round(target_number_of_models / I)
 # mutanti, con I calcolato sulla struttura di TUTTE le famiglie di riferimento
 # (5 x 12 + 6 + 1 = 67 -> k = 32, M = 320), qualunque sia la lista qui sotto.
 clustering_output_dir: "../../output/clustering"
 # Famiglie del livello 1, in ordine. Test HPC: solo cell_cycle; poi la lista
 # completa con cell_cycle per prima (i suoi risultati vengono riusati).
-CLUSTERING_FAMILIES: ["cell_cycle"]
+CLUSTERING_FAMILIES: ["cell_cycle", "EGFTNF"]
 # Interfacce del livello 2: "all" (tutte quelle tenute dalle famiglie sopra)
 # oppure una lista di identificativi, es. ["cell_cycle__I003"].
 CLUSTERING_LEVEL2_INTERFACES: "all"
@@ -85,18 +87,40 @@ CLUSTERING_M_FACTOR: 10
 # troncato a 31 bit (PhysiCell legge random_seed come int e satura oltre
 # 2^31 - 1: bug della run del 2026-11-07), diverso per ogni candidato.
 REPLICATE_SEED: 47
-# Ripetizioni per candidato, fisse, a entrambi i livelli (change
-# three-replicates-kcenter-clustering): SCELTA DI COSTO del 2026-11-09, non una
-# stima statistica. La firma del candidato e' la media delle ripetizioni.
-# Separato da REPLICATES (filtraggio offline ed estrazione).
-CLUSTERING_REPLICATES: 3
+# Ripetizioni: regola di Hoad, Robinson e Davies (2007) con errore jackknife su
+# S2, a blocchi di 2 (decisioni dell'utente del 2026-11-10): filtro zeri dopo il
+# primo blocco, primo controllo a 4, conferma di un blocco, tetto a 15 (chi ci
+# arriva ha il flag cap_reached e resta nel clustering). Separato da REPLICATES
+# (filtraggio offline ed estrazione).
+# CLUSTERING_HOAD_E: precisione relativa su S2, da scegliere con il pilota
+# (clustering_campaign.py --pilot, poi pilot_report.py) fra 0.10, 0.15 e 0.20.
+CLUSTERING_HOAD_E: 0.10
+CLUSTERING_HOAD_Z: 1.96
+CLUSTERING_FIRST_CHECK: 4
+CLUSTERING_BLOCK: 2
+CLUSTERING_LOOKAHEAD: 2
+CLUSTERING_MAX_REPLICATES: 15
+# Filtro zeri: se la media delle prime 2 ripetizioni ha 0 cellule vive in almeno
+# questa frazione delle 1728 celle, il candidato esce (non risponde ai protocolli).
+CLUSTERING_ZERO_FRACTION: 0.70
 # Esecuzione HPC (backend local-pool, sbatch clustering_pool_job.sh). Un chunk =
-# clustering_candidates_per_chunk candidati x CLUSTERING_REPLICATES x 48
-# protocolli, eseguiti sul nodo (10 x 3 x 48 = 1440 simulazioni su 30 worker).
-# clustering_max_inflight_chunks = chunk in coda insieme PER INSIEME (famiglia o
-# interfaccia): con piu' insiemi in parallelo si sommano.
-clustering_candidates_per_chunk: 10
+# clustering_candidates_per_chunk candidati, con la regola applicata sul nodo.
+# 30 candidati ~ 1 ora su 30 worker (stima del 2026-11-10: ~7 s a simulazione
+# su disco locale, 6-15 ripetizioni x 48 protocolli per candidato): da rivedere
+# dopo il pilota. CLUSTERING_CHUNK_TIME_LIMIT = limite SLURM per chunk (sbatch
+# --time): un chunk che lo supera riprende da dove era.
+clustering_candidates_per_chunk: 30
+CLUSTERING_CHUNK_TIME_LIMIT: "02:00:00"
+# Campagna di livello 1: al massimo questi chunk non finiti alla volta, su TUTTE
+# le famiglie (6 x 32 core = 192 core; cpu_sapphire 4224 core, studio del
+# 2026-11-10). clustering_max_inflight_chunks vale per il livello 2 (per insieme).
+CLUSTERING_CAMPAIGN_MAX_CHUNKS: 6
 clustering_max_inflight_chunks: 12
+# Pilota (solo uso interno): candidati per famiglia con 15 ripetizioni fisse,
+# in output/clustering/level1_pilot/. Dimensione da concordare prima di lanciarlo.
+CLUSTERING_PILOT:
+  families: ["cell_cycle", "EGFTNF"]
+  candidates_per_family: 30
 # Sull'HPC tutto sta in clustering_remote_base: sbatch viene lanciato da li'
 # (cd base && sbatch clustering_pool_job.sh <chunk>), lo sbatch ricava base da
 # SLURM_SUBMIT_DIR e scrive i log in base/logs (da creare a mano).
@@ -129,7 +153,7 @@ sampling_number_of_subjects: 2122
 use_remote: false
 remote_user: "(user)"  # e.g., "user"
 remote_host: "(domain)"  # e.g., "hpc-server.domain"
-remote_url: "(user)@(domain)"
+remote_url: "rsmeriglio@hpc-legionlogin.polito.it"
 remote_results_path:  "/home/(user)/(some_path)/results_dir"  # e.g., "/home/user/results"
 remote_failed_path: "/home/(user)/(some_path)/failed_jobs"  # e.g., "/home/user/failed"
 remote_temp_path: "/home/(user)/(some_path)/jobs"  # e.g., "/home/user/temp"

@@ -10,9 +10,11 @@ conteggi delle vive li scrive PhysiCell (output/live_counts.txt), e ogni
 simulazione avvia il container una sola volta (change
 clustering-live-counts-early-stop).
 
-Ogni candidato del chunk riceve R ripetizioni fisse (chunk.json "replicates",
-CLUSTERING_REPLICATES = 3), cioe' R x 48 simulazioni, con la regola sui
-fallimenti (un retry con lo stesso seed, poi scarto). Le simulazioni di tutti i
+Ogni candidato del chunk riceve le ripetizioni a blocchi di 2 secondo la regola di
+Hoad con tetto (chunk.json "rule"; change level1-campaign-hoad-capped): filtro
+zeri dopo il primo blocco, primo controllo a 4, conferma di un blocco, tetto 15.
+Con "pilot": true riceve esattamente 15 ripetizioni, senza regola e senza filtro.
+Regola sui fallimenti: un retry con lo stesso seed, poi scarto. Le simulazioni di tutti i
 candidati condividono una coda unica, servita in ordine (draw_index, ripetizione,
 protocollo), e i worker del nodo.
 
@@ -75,6 +77,14 @@ def load_counts(path):
 # --------------------------------------------------------------------------- stato di un candidato
 
 class Candidate:
+    """Stato di un candidato: regola di Hoad a blocchi con tetto (change level1-campaign-hoad-capped).
+
+    status: active, done (fermato dalla regola o dal tetto: rule.cap_reached), removed (filtro
+    zeri dopo il primo blocco), discarded (simulazione fallita dopo il retry).
+    Un candidato gia' fermo conserva la regola con cui ha girato, anche se il chunk ne porta
+    un'altra (riavvio con e diverso): i suoi dati non si toccano.
+    """
+
     def __init__(self, spec, chunk):
         self.id = spec["id"]
         self.spec = spec
@@ -82,39 +92,76 @@ class Candidate:
         self.counts_path = os.path.join(chunk.dir, "counts", self.id + ".jsonl")
         self.state_path = os.path.join(chunk.dir, "state", self.id + ".json")
         self.counts = load_counts(self.counts_path)
-        self.R = chunk.R
-        self.seeds = rr.candidate_seeds(chunk.replicate_seed, self.id, self.R)   # errore se due coincidono
+        self.pilot = chunk.pilot
+        self.zero_threshold = chunk.zero_threshold
+        self.rule = rr.HoadRule(**chunk.rule_params)
+        self.cap = self.rule.cap
+        self.seeds = rr.candidate_seeds(chunk.replicate_seed, self.id, self.cap)   # errore se due coincidono
+        self.rows = []
         self.status = "active"
         self.discard = None
+        self.removed = None
         self.attempts = {}            # (r, p) -> tentativi falliti per il modello
         self.env_attempts = {}        # (r, p) -> tentativi falliti per l'ambiente
         self.blocked = None           # problema d'ambiente persistente in QUESTA esecuzione
         if os.path.isfile(self.state_path):
             with open(self.state_path) as f:
                 saved = json.load(f)
-            if saved["status"] == "discarded":
-                self.status, self.discard = "discarded", saved["discard"]
-        if self.status != "discarded":
-            self.update_status()
+            if saved["status"] in ("done", "removed", "discarded"):
+                self.status, self.discard, self.removed = saved["status"], saved.get("discard"), saved.get("removed")
+                if saved.get("rule"):
+                    self.rule = rr.HoadRule.from_dict(saved["rule"])
+                self.pilot = saved.get("pilot", self.pilot)
+        if self.status == "active":
+            self._replay()
 
     def replicate_complete(self, r):
         return all((r, p) in self.counts for p in range(N_PROTOCOLS))
 
     def complete_replicates(self):
-        return sum(1 for r in range(1, self.R + 1) if self.replicate_complete(r))
+        n = 0
+        while n < self.cap and self.replicate_complete(n + 1):
+            n += 1
+        return n
 
-    def update_status(self):
-        """active -> done quando tutte le R x 48 simulazioni sono registrate."""
-        if self.status == "active" and self.complete_replicates() == self.R:
-            self.status = "done"
+    def _target(self):
+        """Ripetizioni a cui deve arrivare il blocco in corso."""
+        return self.cap if self.pilot else self.rule.next_n()
+
+    def _replay(self):
+        """Consuma i blocchi completi (anche alla ripresa: deterministico, dipende solo dai conteggi)."""
+        while self.status == "active":
+            n = self._target()
+            if not all(self.replicate_complete(r) for r in range(1, n + 1)):
+                return
+            for r in range(len(self.rows) + 1, n + 1):
+                self.rows.append(rr.signature([self.counts[(r, p)]["counts"] for p in range(N_PROTOCOLS)]))
+            if self.pilot:                       # pilota: 15 ripetizioni, niente regola e niente filtro
+                self.status = "done"
+                return
+            if self.rule.n == 0:                 # fine del primo blocco: filtro zeri
+                frac = rr.zero_fraction([[self.counts[(r, p)]["counts"] for p in range(N_PROTOCOLS)]
+                                         for r in range(1, n + 1)])
+                if frac >= self.zero_threshold:
+                    self.status = "removed"
+                    self.removed = {"reason": "zero_signature", "zero_fraction": frac,
+                                    "threshold": self.zero_threshold, "replicates": n}
+                    return
+            if not self.rule.update(self.rows[:n]):
+                self.status = "done"
 
     def wanted_replicates(self):
-        """Ripetizioni che devono essere in coda (tutte e R finche' il candidato e' attivo)."""
-        return list(range(1, self.R + 1)) if self.status == "active" else []
+        """Ripetizioni che devono essere in coda ora (il blocco in corso)."""
+        if self.status != "active":
+            return []
+        return list(range(1, self._target() + 1))
 
     def to_state(self):
         return {"id": self.id, "spec": self.spec, "status": self.status, "discard": self.discard,
-                "replicates": self.complete_replicates(), "R": self.R, "seeds": self.seeds}
+                "removed": self.removed, "pilot": self.pilot, "rule": self.rule.to_dict(),
+                "replicates": self.complete_replicates() if (self.pilot or self.status == "removed") else self.rule.n,
+                "N": self.rule.N if self.status == "done" else None,
+                "cap_reached": bool(self.rule.cap_reached), "seeds": self.seeds}
 
 
 # --------------------------------------------------------------------------- il chunk
@@ -129,9 +176,9 @@ class Chunk:
         self.jobs_root = os.path.abspath(jobs_root) if jobs_root else os.path.join(self.dir, "jobs")
         with open(os.path.join(self.dir, "chunk.json")) as f:
             self.cfg = json.load(f)
-        self.R = int(self.cfg["replicates"])
-        if self.R < 1:
-            raise ValueError(f"replicates must be >= 1, got {self.R}")
+        self.rule_params = self.cfg["rule"]
+        self.pilot = bool(self.cfg.get("pilot", False))
+        self.zero_threshold = float(self.cfg.get("zero_fraction", rr.ZERO_FRACTION))
         self.replicate_seed = self.cfg["replicate_seed"]
         self.sim_retries = self.cfg.get("sim_retries", 1)
         self.env_retries = self.cfg.get("env_retries", 2)
@@ -223,10 +270,13 @@ def run_chunk(chunk_dir, simulate, workers, stop_after=None, log=print, jobs_roo
                 os.fsync(f.fileno())
             cand.counts[(r, p)] = rec
             if cand.replicate_complete(r):
-                cand.update_status()
+                cand._replay()
                 chunk.save_state(cand)
                 if cand.status == "done":
-                    log(f"[chunk] {cand.id}: done, replicates={cand.R}")
+                    log(f"[chunk] {cand.id}: done, replicates={cand.to_state()['replicates']}, "
+                        f"N={cand.rule.N}, cap_reached={cand.rule.cap_reached}")
+                elif cand.status == "removed":
+                    log(f"[chunk] {cand.id}: removed (zero_signature {cand.removed['zero_fraction']:.2f})")
             if not cand.blocked:
                 schedule(cand)
         elif outcome == "failed":
@@ -309,6 +359,8 @@ def run_chunk(chunk_dir, simulate, workers, stop_after=None, log=print, jobs_roo
         "complete": all(s != "active" for s in status.values()),
         "done": sorted(i for i, s in status.items() if s == "done"),
         "discarded": {c.id: c.discard for c in chunk.candidates if c.status == "discarded"},
+        "removed": {c.id: c.removed for c in chunk.candidates if c.status == "removed"},
+        "cap_reached": sorted(c.id for c in chunk.candidates if c.status == "done" and c.rule.cap_reached),
         "active": sorted(i for i, s in status.items() if s == "active"),
         "environment_blocked": {c.id: c.blocked for c in chunk.candidates if c.blocked},
         "simulations_this_run": completed[0],
