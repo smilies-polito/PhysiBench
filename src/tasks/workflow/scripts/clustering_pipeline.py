@@ -206,6 +206,36 @@ def mutant_provider(cfg, interface):
     return provider
 
 
+def mutant_draw(cfg, interface, set_dir, n, max_attempts=None):
+    """Estrazione incrementale dei mutanti per la campagna del livello 2 (change level2-campaign).
+
+    Lo stato sta in <set_dir>/draw.json (record di draw_mutants) e i modelli in <set_dir>/models.
+    Se i mutanti accettati sono gia' almeno n non si estrae nulla. Altrimenti si riprende dallo
+    stato salvato: il risultato e' lo stesso di un'estrazione da zero (draw_mutants, state=).
+    max_attempts: tetto ai tentativi di questa chiamata; se raggiunto, il record ha exhausted = True.
+    Restituisce il record (salvato su disco prima di tornare)."""
+    import contextlib
+    import io
+    path = os.path.join(set_dir, "draw.json")
+    state = _load(path) if os.path.isfile(path) else None
+    if state is not None and len(state["candidates"]) >= n:
+        return state
+    family, base = find_interface_base(cfg, interface)
+    with contextlib.redirect_stdout(io.StringIO()):          # mutate() stampa una riga per tentativo
+        rec = cc.draw_mutants(base, interface, os.path.join(set_dir, "models"), n, int(cfg["MUTATION_SEED"]),
+                              cfg["MUTATION_P"], int(cfg["MIN_MUTATIONS"]), int(cfg["MAX_MUTATIONS"]),
+                              int(cfg["MAX_CREATED_NODES"]), log=lambda *a: None, state=state,
+                              max_attempts=max_attempts)
+    _json(path, rec)
+    return rec
+
+
+def mutant_items(rec, set_dir, family):
+    """Candidati nel formato dei chunk ({id, family, model, draw_index, base})."""
+    return [{"id": c["id"], "family": family, "model": c["id"], "draw_index": c["draw_index"],
+             "base": os.path.join(set_dir, "models", c["id"])} for c in rec["candidates"]]
+
+
 def mutant_candidates(cfg, interface):
     I, k2, m2 = level2_quota(cfg)
     prov = mutant_provider(cfg, interface)

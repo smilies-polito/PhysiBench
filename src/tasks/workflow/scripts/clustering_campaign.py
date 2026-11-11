@@ -27,7 +27,10 @@ zeri o scartate per fallimento). Le loro firme servono al report fra i rami e al
 """
 
 import argparse
+import contextlib
 import datetime
+import fcntl
+import glob
 import json
 import os
 import sys
@@ -56,6 +59,41 @@ def _read_json(path, default=None):
         return default
     with open(path) as f:
         return json.load(f)
+
+
+@contextlib.contextmanager
+def slots_lock(out_dir):
+    """Lock esclusivo (flock) sull'apertura dei chunk, condiviso dalle campagne dei due livelli
+    (change level2-campaign): contare i chunk aperti e registrarne uno nuovo e' una sezione critica."""
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, ".slots.lock"), "a+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def open_chunks_on_disk(out_dir):
+    """Chunk non completi su disco in tutte le campagne e i piloti (level1, level1_pilot, level2,
+    level2_pilot): out_dir/*/*/sim/chunks/chunks.json. chunks.json si scrive con tmp + rename."""
+    n = 0
+    for path in glob.glob(os.path.join(out_dir, "*", "*", "sim", "chunks", "chunks.json")):
+        n += sum(1 for c in (_read_json(path, {}) or {}).values() if not c.get("complete"))
+    return n
+
+
+def read_name_list(path):
+    """Nomi (famiglie o interfacce) da un file di testo, uno per riga, '#' commento; ordine conservato."""
+    if not os.path.isfile(path):
+        return []
+    out = []
+    with open(path) as f:
+        for line in f:
+            name = line.split("#", 1)[0].strip()
+            if name and name not in out:
+                out.append(name)
+    return out
 
 
 def _count_lines(path):

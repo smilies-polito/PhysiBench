@@ -219,7 +219,7 @@ def load_model_files(base):
 
 
 def draw_mutants(interface_base, interface, out_dir, m, mutation_seed, mutation_probs,
-                 min_mutations, max_mutations, max_created_nodes, log=print):
+                 min_mutations, max_mutations, max_created_nodes, log=print, state=None, max_attempts=None):
     """Candidati mutanti di un'interfaccia (spec structural-candidate-filter).
 
     interface_base: percorso senza estensione del .bnd/.cfg generico dell'interfaccia.
@@ -227,7 +227,16 @@ def draw_mutants(interface_base, interface, out_dir, m, mutation_seed, mutation_
     seed = derived_seed(mutation_seed, interface, j), per random (n) e per
     np.random (operatori, come in mutate()). I primi m tentativi accettati, in
     ordine di j, sono i candidati: prefix-stable. I modelli accettati vengono
-    scritti in out_dir come <mutant id>.bnd/.cfg.
+    scritti in out_dir come <mutant id>.bnd/.cfg (un file gia' presente non si riscrive:
+    il contenuto e' lo stesso, il tentativo e' deterministico).
+
+    state (change level2-campaign): il record di una chiamata precedente sulla stessa
+    interfaccia e con gli stessi parametri. L'estrazione riprende dal tentativo
+    state["attempts"] con seen = {hash del genitore} + hash accettati: i tentativi sono
+    indipendenti e il controllo dei duplicati vede solo gli accettati, quindi il risultato
+    e' identico a un'estrazione da zero della stessa lunghezza.
+    max_attempts: tetto ai tentativi di QUESTA chiamata. Se lo si raggiunge prima di m
+    accettati, il record ha exhausted = True e tiene gli accettati fin li'.
     """
     import numpy as np
     import tempfile
@@ -240,8 +249,23 @@ def draw_mutants(interface_base, interface, out_dir, m, mutation_seed, mutation_
     os.makedirs(out_dir, exist_ok=True)
     rejected = {"off_path": 0, "lost_output": 0, "duplicate": 0, "mutation_error": 0}
     candidates, attempt = [], 0
+    if state is not None:
+        for key, value in (("interface", interface), ("mutation_seed", mutation_seed),
+                           ("mutation_probs", list(mutation_probs)), ("min_mutations", min_mutations),
+                           ("max_mutations", max_mutations), ("max_created_nodes", max_created_nodes)):
+            if state.get(key) != value:
+                raise ValueError(f"[{interface}] draw state has {key} = {state.get(key)!r}, expected {value!r}")
+        candidates = [dict(c) for c in state["candidates"]]
+        attempt = int(state["attempts"])
+        rejected = dict(state["rejected"])
+        seen |= {c["hash"] for c in candidates}
+    first_attempt = attempt
+    exhausted = False
     with tempfile.TemporaryDirectory() as tmp:
         while len(candidates) < m:
+            if max_attempts is not None and attempt - first_attempt >= max_attempts:
+                exhausted = True
+                break
             seed = derived_seed(mutation_seed, interface, attempt)
             rng = random.Random(seed)
             n = log_uniform_int(rng, min_mutations, max_mutations)
@@ -269,7 +293,8 @@ def draw_mutants(interface_base, interface, out_dir, m, mutation_seed, mutation_
                 seen.add(h)
                 idx = len(candidates)
                 mid = mutant_id(interface, idx)
-                bmm.save_to_file(child, os.path.join(out_dir, mid))
+                if not os.path.isfile(os.path.join(out_dir, mid + ".bnd")):
+                    bmm.save_to_file(child, os.path.join(out_dir, mid))
                 candidates.append({
                     "draw_index": idx, "id": mid, "attempt": attempt, "seed": seed,
                     "n_mutations": n, "mutation_counts": counts, "created_nodes": n_added,
@@ -278,4 +303,4 @@ def draw_mutants(interface_base, interface, out_dir, m, mutation_seed, mutation_
     return {"interface": interface, "mutation_seed": mutation_seed, "m": m,
             "mutation_probs": list(mutation_probs), "min_mutations": min_mutations,
             "max_mutations": max_mutations, "max_created_nodes": max_created_nodes,
-            "attempts": attempt, "rejected": rejected, "candidates": candidates}
+            "attempts": attempt, "rejected": rejected, "candidates": candidates, "exhausted": exhausted}

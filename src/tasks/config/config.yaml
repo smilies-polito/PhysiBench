@@ -124,6 +124,21 @@ clustering_max_inflight_chunks: 12
 CLUSTERING_PILOT:
   families: ["cell_cycle", "EGFTNF"]
   candidates_per_family: 30
+# Campagna del livello 2 (clustering_level2_campaign.py, change level2-campaign,
+# decisioni dell'utente del 2026-11-11). Limite TOTALE di chunk in volo, livello 1
+# + livello 2 + piloti, controllato da entrambe le campagne sotto un lock; il
+# livello 1 tiene anche il suo CLUSTERING_CAMPAIGN_MAX_CHUNKS.
+CLUSTERING_TOTAL_MAX_CHUNKS: 15
+# Mutanti per chunk (un chunk = una sola interfaccia), da rivedere dopo il pilota.
+clustering_level2_candidates_per_chunk: 30
+# Guardia sull'estrazione dei mutanti: al massimo FACTOR x mutanti richiesti di
+# tentativi per chunk; oltre, l'interfaccia e' "estrazione esaurita" e la
+# campagna continua con le altre (regola generale da decidere dopo il pilota).
+CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR: 100
+# Pilota del livello 2: chunk sull'interfaccia data con --interface, regola vera,
+# in output/clustering/level2_pilot/.
+CLUSTERING_LEVEL2_PILOT:
+  chunks: 1
 # Sull'HPC tutto sta in clustering_remote_base: sbatch viene lanciato da li'
 # (cd base && sbatch clustering_pool_job.sh <chunk>), lo sbatch ricava base da
 # SLURM_SUBMIT_DIR e scrive i log in base/logs (da creare a mano).
