@@ -709,16 +709,22 @@ def _slurm_job_alive(job_id: Optional[str]) -> Optional[bool]:
 
     None non e' False: un ssh andato in timeout non e' un job morto, e
     risottomettere un chunk ancora vivo raddoppierebbe il lavoro.
+
+    Si chiede la lista dei propri job (squeue -u "$USER") e non il singolo id:
+    `squeue -j <id>` esce con codice 1 sia per un job finito sia per un errore
+    momentaneo di Slurm, e i due casi non si distinguono (misurato su Legion il
+    2026-11-10). False solo se squeue esce con 0 e l'id non e' nella lista;
+    qualunque errore (codice != 0, timeout, eccezione) da' None.
     """
     if job_id is None:
         return None
     try:
         out = subprocess.check_output(
             [*SSH_ENV_PREFIX, "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
-             f"squeue -h -j {job_id} -o %T || true"],
+             'squeue -h -u "$USER" -o %i'],
             stderr=subprocess.DEVNULL, timeout=20,
         )
-        return bool(out.decode().strip())
+        return str(job_id).strip() in {line.strip() for line in out.decode().splitlines()}
     except Exception:
         return None
 
