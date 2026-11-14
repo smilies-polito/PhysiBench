@@ -1,5 +1,27 @@
+# Build riproducibile (2026-11-14), come hpc_setup_helper/remote_container.def:
+#  1. immagine base fissata per DIGEST: ubuntu:22.04 = jammy-20261020, il tag in
+#     vigore dal 29/10 al 12/11/2026, quindi alla build del 06/11/2026;
+#  2. archivio Ubuntu congelato con snapshot.ubuntu.com all'istante
+#     20261106T150000Z (la build del 06/11 e' delle 16:09 UTC);
+#  3. ambiente conda esatto (lock/conda-explicit.txt, URL e build di ogni
+#     pacchetto) e pacchetti pip con versioni esatte (lock/pip.txt).
+# I lock sono letti dal container.sif del 06/11/2026. A fine build pacchetti di
+# sistema, conda, pip e libMaBoSS vengono confrontati con i lock: se differiscono
+# la build fallisce.
 Bootstrap: docker
-From: ubuntu:22.04
+From: ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11
+
+%setup
+    # Lo snapshot si raggiunge solo in https, ma l'immagine base non ha i
+    # certificati. Sull'host (che li ha) si scaricano dallo snapshot i 3
+    # pacchetti TLS alle versioni del lock, controllati con sha256; %post li
+    # installa prima di usare apt.
+    mkdir -p "${SINGULARITY_ROOTFS}/opt/bootstrap-debs"
+    while read -r h p; do
+        f="${SINGULARITY_ROOTFS}/opt/bootstrap-debs/$(basename "$p")"
+        curl -sfL "https://snapshot.ubuntu.com/ubuntu/20261106T150000Z/$p" -o "$f" || exit 1
+        echo "$h  $f" | sha256sum -c - || exit 1
+    done < lock/bootstrap-debs.txt
 
 
 %runscript
@@ -19,6 +41,7 @@ From: ubuntu:22.04
 %files
     post.bash /opt/post.bash
     ../src/tasks/workflow/env/env.yml /root/env.yml
+    lock /opt/physibench_lock
     ../src/bin/physiboss/PhysiCell /bin/PhysiCell
 
 %environment
@@ -29,6 +52,13 @@ From: ubuntu:22.04
 
 %post
     export TZ=America/Los_Angeles
+    # Certificati (vedi %setup), poi archivio Ubuntu congelato (vedi l'intestazione).
+    # (in %post /tmp e' quella dell'host, quindi i .deb stanno in /opt)
+    dpkg -i /opt/bootstrap-debs/*.deb && rm -rf /opt/bootstrap-debs
+    # sources.list riscritto per intero: SOLO lo snapshot, nessun archivio vivo.
+    # (L'opzione [snapshot=...] di apt 2.4 interroga anche l'archivio vivo.)
+    SNAP=https://snapshot.ubuntu.com/ubuntu/20261106T150000Z
+    printf 'deb %s %s main restricted universe multiverse\n' $SNAP jammy $SNAP jammy-updates $SNAP jammy-backports $SNAP jammy-security > /etc/apt/sources.list
     apt update
     apt install -y python3 pip wget
     export DEBIAN_FRONTEND=noninteractive
@@ -56,6 +86,12 @@ From: ubuntu:22.04
     # Senza "make PhysiBench" il build produce invece ./heterogeneity, e la
     # differenza si scoprirebbe solo a simulazioni gia' lanciate.
     cd /bin/PhysiCell && test -x ./project || { echo "FATAL: PhysiBench not configured -- './project' missing (built the wrong sample project?)"; exit 1; }
+    # Verifica dei pacchetti di sistema e di libMaBoSS (conda e pip si verificano
+    # in post.bash, dopo la creazione dell'ambiente).
+    dpkg-query -W -f='${Package} ${Version}\n' | LC_ALL=C sort > /tmp/dpkg.now
+    diff /opt/physibench_lock/dpkg.txt /tmp/dpkg.now || { echo "FATAL: system packages differ from lock/dpkg.txt"; exit 1; }
+    cd /bin/PhysiCell && sha256sum -c /opt/physibench_lock/libmaboss.sha256 || { echo "FATAL: libMaBoSS differs from lock/libmaboss.sha256"; exit 1; }
+    rm -f /tmp/dpkg.now
     # Create symbolic link from unexisting directory - that will be mounted - to PhysiCell config
     cd /bin/PhysiCell && rm -rf config && ln -s /virtualconfig config
     # Same for output
