@@ -1,17 +1,16 @@
 """
 clustering_pipeline.py
 ----------------------
-Punto d'ingresso delle rule del clustering a due livelli (change
-two-level-signature-clustering). Un sottocomando per rule:
+Punto d'ingresso delle rule del clustering (selezione a batch con max-min, change
+budget-batch-maxmin-selection). Le due fasi le fanno script fuori da Snakemake:
+  fase 1: clustering_phase1.py (rigiocata sui dati della campagna di livello 1) -> parents.json
+  fase 2: clustering_level2_campaign.py (campagna sui mutanti dei genitori, si ferma da sola)
+Sottocomandi delle rule:
 
   interface-candidates --family F      candidati interfaccia (livello 1)
-  interface-simulation --family F      ripetizioni a runtime sull'HPC
-  interface-selection  --family F      k-center + medoidi (o tutte, se |V_b| <= k)
-  mutant-candidates    --interface I   candidati mutanti (livello 2)
-  mutant-simulation    --interface I
-  mutant-selection     --interface I
-  clustered-pool                       pool finale nel layout esistente + report fra rami
-  level1-report                        report fra rami dopo il livello 1
+  level1-report                        report fra rami sui genitori della fase 1
+  level2-check --interface I           copia della selezione di un'interfaccia ferma (kept_snapshot.json)
+  clustered-pool --interfaces ...      pool finale nel layout esistente + report fra rami
 
 Tutti leggono lo stesso config.yaml (--config) e scrivono sotto
 clustering_output_dir: level1/<famiglia>/, level2/<interfaccia>/.
@@ -66,16 +65,6 @@ class Cfg:
     @property
     def m1(self):
         return int(self.c["CLUSTERING_M_FACTOR"]) * self.k1
-
-
-def level2_quota(cfg):
-    """(I, k2, M2): I contato strutturalmente su TUTTE le famiglie di riferimento, non su quelle in lista."""
-    k1 = cfg.k1
-    total = 0
-    for fam in cc.reference_families(cfg.ref):
-        total += min(k1, cc.InterfaceSpace(cc.load_reference(cfg.ref, fam)).count_valid())
-    k2 = int(round(cfg["target_number_of_models"] / total))
-    return total, k2, int(cfg["CLUSTERING_M_FACTOR"]) * k2
 
 
 def sim_params_dict():
@@ -163,20 +152,6 @@ def interface_candidates(cfg, family):
     print(f"[level1] {family}: |V| = {rec['n_valid']}, take_all = {rec['take_all']}, candidates = {len(rec['candidates'])}")
 
 
-def level1_check(cfg, family):
-    """Il livello 1 lo fa la campagna (clustering_campaign.py, change level1-campaign-hoad-capped):
-    qui si controlla che abbia scritto kept.json e se ne fa una COPIA, kept_snapshot.json, che e'
-    l'output del checkpoint di Snakemake. Snakemake cancella l'output di un job prima di
-    rieseguirlo: se l'output fosse kept.json, cancellerebbe quello della campagna."""
-    kept = os.path.join(l1_dir(cfg, family), "kept.json")
-    if not os.path.isfile(kept):
-        raise SystemExit(f"{kept} missing: run the level-1 campaign first "
-                         f"(python workflow/scripts/clustering_campaign.py --config config/config.yaml)")
-    data = _load(kept)
-    _json(os.path.join(l1_dir(cfg, family), "kept_snapshot.json"), dict(data, snapshot_of=kept))
-    print(f"[level1] {family}: {len(data['kept'])} interfaces kept by the campaign (snapshot taken)")
-
-
 # --------------------------------------------------------------------------- livello 2
 
 def l2_dir(cfg, interface):
@@ -186,24 +161,6 @@ def l2_dir(cfg, interface):
 def find_interface_base(cfg, interface):
     family = interface.split("__I")[0]
     return family, os.path.join(l1_dir(cfg, family), "models", interface)
-
-
-def mutant_provider(cfg, interface):
-    d = l2_dir(cfg, interface)
-    family, base = find_interface_base(cfg, interface)
-    cache = {}
-
-    def provider(n):
-        if n not in cache:
-            rec = cc.draw_mutants(base, interface, os.path.join(d, "models"), n, int(cfg["MUTATION_SEED"]),
-                                  cfg["MUTATION_P"], int(cfg["MIN_MUTATIONS"]), int(cfg["MAX_MUTATIONS"]),
-                                  int(cfg["MAX_CREATED_NODES"]), log=lambda *a: None)
-            out = [{"id": c["id"], "family": family, "model": c["id"], "draw_index": c["draw_index"],
-                    "base": os.path.join(d, "models", c["id"])} for c in rec["candidates"]]
-            cache[n] = (rec, out)
-        return cache[n][1]
-    provider.record = lambda n: cache[n][0]
-    return provider
 
 
 def mutant_draw(cfg, interface, set_dir, n, max_attempts=None):
@@ -225,7 +182,7 @@ def mutant_draw(cfg, interface, set_dir, n, max_attempts=None):
         rec = cc.draw_mutants(base, interface, os.path.join(set_dir, "models"), n, int(cfg["MUTATION_SEED"]),
                               cfg["MUTATION_P"], int(cfg["MIN_MUTATIONS"]), int(cfg["MAX_MUTATIONS"]),
                               int(cfg["MAX_CREATED_NODES"]), log=lambda *a: None, state=state,
-                              max_attempts=max_attempts)
+                              max_attempts=max_attempts, canon_max_vars=int(cfg.c.get("CANON_MAX_VARS", 16)))
     _json(path, rec)
     return rec
 
@@ -236,41 +193,27 @@ def mutant_items(rec, set_dir, family):
              "base": os.path.join(set_dir, "models", c["id"])} for c in rec["candidates"]]
 
 
-def mutant_candidates(cfg, interface):
-    I, k2, m2 = level2_quota(cfg)
-    prov = mutant_provider(cfg, interface)
-    prov(m2)
-    rec = prov.record(m2)
-    rec.update({"I": I, "k": k2})
-    _json(os.path.join(l2_dir(cfg, interface), "candidates.json"), rec)
-    print(f"[level2] {interface}: I = {I}, k = {k2}, M = {m2}, attempts = {rec['attempts']}, rejected = {rec['rejected']}")
-
-
-def mutant_simulation(cfg, interface, remote=None):
-    I, k2, m2 = level2_quota(cfg)
+def level2_check(cfg, interface):
+    """La fase 2 la fa la campagna (clustering_level2_campaign.py): qui si controlla che
+    l'interfaccia sia ferma (stopped.json) e si copia la sua selezione in kept_snapshot.json,
+    l'output della rule di Snakemake (Snakemake cancella l'output di un job prima di
+    rieseguirlo, e non deve poter cancellare kept.json della campagna)."""
     d = l2_dir(cfg, interface)
-    status = ch.run_set(os.path.join(d, "sim"), f"L2_{interface}", mutant_provider(cfg, interface), m2, set_cfg(cfg),
-                        remote or make_remote(cfg), int(cfg["clustering_candidates_per_chunk"]),
-                        int(cfg["clustering_max_inflight_chunks"]), float(cfg["local_pool_poll_interval"]))
-    _json(os.path.join(d, "simulated.json"), status)
-
-
-def mutant_selection(cfg, interface):
-    I, k2, m2 = level2_quota(cfg)
-    d = l2_dir(cfg, interface)
-    sim = _load(os.path.join(d, "simulated.json"))
-    selection, report = cs.select(os.path.join(d, "sim"), sim["selected"], k2)
-    _json(os.path.join(d, "kept.json"), {"interface": interface, "kept": selection["medoids"], "k": k2, "I": I})
-    print(f"[level2] {interface}: kept {len(selection['medoids'])} mutants, silhouette {report['silhouette_mean']:.3f}")
+    stopped, kept = os.path.join(d, "stopped.json"), os.path.join(d, "kept.json")
+    if not (os.path.isfile(stopped) and os.path.isfile(kept)):
+        raise SystemExit(f"{interface}: not stopped yet by the phase-2 campaign "
+                         f"(python workflow/scripts/clustering_level2_campaign.py --config config/config.yaml)")
+    data = _load(kept)
+    _json(os.path.join(d, "kept_snapshot.json"), dict(data, snapshot_of=kept, stopped=_load(stopped)))
+    print(f"[level2] {interface}: {len(data['kept'])} mutants kept by the campaign (snapshot taken)")
 
 
 # --------------------------------------------------------------------------- pool e report
 
-def level1_report(cfg, families):
-    members = []
-    for fam in families:
-        kept = _load(os.path.join(l1_dir(cfg, fam), "kept_snapshot.json"))
-        members += [(kept["sim_dir"], i) for i in kept["kept"]]
+def level1_report(cfg, families=None):
+    """Report fra rami sui genitori della fase 1 (parents.json)."""
+    parents = _load(os.path.join(cfg.out, "parents.json"))["parents"]
+    members = [(os.path.join(l1_dir(cfg, p["family"]), "sim"), p["interface"]) for p in parents]
     rep, D = cs.cross_branch_report(members)
     _json(os.path.join(cfg.out, "level1_cross_branch_report.json"), rep)
 
@@ -286,8 +229,8 @@ def clustered_pool(cfg, interfaces):
     for itf in sorted(interfaces):
         family, _ = find_interface_base(cfg, itf)
         d = l2_dir(cfg, itf)
-        kept = sorted(_load(os.path.join(d, "kept.json"))["kept"])
-        cands = {c["id"]: c for c in _load(os.path.join(d, "candidates.json"))["candidates"]}
+        kept = sorted(_load(os.path.join(d, "kept_snapshot.json"))["kept"])
+        cands = {c["id"]: c for c in _load(os.path.join(d, "draw.json"))["candidates"]}
         for mid in kept:
             by_family.setdefault(family, []).append((itf, mid, d, cands.get(mid)))
             members.append((os.path.join(d, "sim"), mid))
@@ -327,11 +270,8 @@ def main():
     cfg = Cfg(a.config)
     cmd = {
         "interface-candidates": lambda: interface_candidates(cfg, a.family),
-        "level1-check": lambda: level1_check(cfg, a.family),
-        "mutant-candidates": lambda: mutant_candidates(cfg, a.interface),
-        "mutant-simulation": lambda: mutant_simulation(cfg, a.interface),
-        "mutant-selection": lambda: mutant_selection(cfg, a.interface),
-        "level1-report": lambda: level1_report(cfg, a.families),
+        "level2-check": lambda: level2_check(cfg, a.interface),
+        "level1-report": lambda: level1_report(cfg),
         "clustered-pool": lambda: clustered_pool(cfg, a.interfaces),
     }
     if a.command not in cmd:

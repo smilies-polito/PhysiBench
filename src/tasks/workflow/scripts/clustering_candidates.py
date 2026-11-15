@@ -218,8 +218,12 @@ def load_model_files(base):
     return model
 
 
+FILTER_VERSION = 2          # 2 = confronto LOGICO delle regole (change budget-batch-maxmin-selection)
+
+
 def draw_mutants(interface_base, interface, out_dir, m, mutation_seed, mutation_probs,
-                 min_mutations, max_mutations, max_created_nodes, log=print, state=None, max_attempts=None):
+                 min_mutations, max_mutations, max_created_nodes, log=print, state=None, max_attempts=None,
+                 canon_max_vars=None):
     """Candidati mutanti di un'interfaccia (spec structural-candidate-filter).
 
     interface_base: percorso senza estensione del .bnd/.cfg generico dell'interfaccia.
@@ -237,19 +241,31 @@ def draw_mutants(interface_base, interface, out_dir, m, mutation_seed, mutation_
     e' identico a un'estrazione da zero della stessa lunghezza.
     max_attempts: tetto ai tentativi di QUESTA chiamata. Se lo si raggiunge prima di m
     accettati, il record ha exhausted = True e tiene gli accettati fin li'.
+
+    Filtro versione 2 (change budget-batch-maxmin-selection, spec structural-candidate-
+    filter): V_mod, duplicati e grafo usano la forma CANONICA delle regole (variabili
+    essenziali + tabella di verita' con la semantica di MaBoSS, bmm.node_canon), quindi
+    due regole logicamente uguali scritte in modo diverso contano come uguali. Una regola
+    con piu' di canon_max_vars variabili (default bmm.CANON_MAX_VARS) si confronta come
+    testo: il numero di questi nodi e' in canon_fallback. Uno stato salvato con un'altra
+    versione del filtro non si estende.
     """
     import numpy as np
     import tempfile
 
     bmm.MUTATION_P = list(mutation_probs)
     parent = load_model_files(interface_base)
-    parent_rules = node_rules(parent)
-    parent_path = input_path(parent)
-    seen = {model_hash(parent)}
+    parent_canon = bmm.canon_rules(parent, canon_max_vars)
+    parent_rules = parent_canon[0]
+    parent_path = input_path(parent, bmm.logical_edges(parent, canon_max_vars, parent_rules))
+    seen = {bmm.canon_hash(parent, canon_max_vars, parent_canon)[0]}
     os.makedirs(out_dir, exist_ok=True)
     rejected = {"off_path": 0, "lost_output": 0, "duplicate": 0, "mutation_error": 0}
     candidates, attempt = [], 0
     if state is not None:
+        if state.get("filter_version", 1) != FILTER_VERSION:
+            raise ValueError(f"[{interface}] draw state has filter_version {state.get('filter_version', 1)}, "
+                             f"expected {FILTER_VERSION}: it cannot be extended")
         for key, value in (("interface", interface), ("mutation_seed", mutation_seed),
                            ("mutation_probs", list(mutation_probs)), ("min_mutations", min_mutations),
                            ("max_mutations", max_mutations), ("max_created_nodes", max_created_nodes)):
@@ -278,11 +294,12 @@ def draw_mutants(interface_base, interface, out_dir, m, mutation_seed, mutation_
                 log(f"[{interface}] attempt {attempt}: mutation error {type(e).__name__}: {e}")
                 attempt += 1
                 continue
-            child_rules = node_rules(child)
+            child_canon = bmm.canon_rules(child, canon_max_vars)
+            child_rules = child_canon[0]
             v_mod = sorted(name for name, r in child_rules.items() if parent_rules.get(name) != r)
-            edges = regulatory_edges(child)
+            edges = bmm.logical_edges(child, canon_max_vars, child_rules)
             reached = reached_outputs(child, edges)
-            h = model_hash(child)
+            h, n_fallback = bmm.canon_hash(child, canon_max_vars, child_canon)
             if not set(v_mod) & (parent_path | input_path(child, edges)):
                 rejected["off_path"] += 1
             elif len(reached) != 3:
@@ -298,9 +315,11 @@ def draw_mutants(interface_base, interface, out_dir, m, mutation_seed, mutation_
                 candidates.append({
                     "draw_index": idx, "id": mid, "attempt": attempt, "seed": seed,
                     "n_mutations": n, "mutation_counts": counts, "created_nodes": n_added,
-                    "v_mod": v_mod, "outputs_reached": sorted(reached), "hash": h})
+                    "v_mod": v_mod, "outputs_reached": sorted(reached), "hash": h,
+                    "canon_fallback": n_fallback})
             attempt += 1
     return {"interface": interface, "mutation_seed": mutation_seed, "m": m,
             "mutation_probs": list(mutation_probs), "min_mutations": min_mutations,
             "max_mutations": max_mutations, "max_created_nodes": max_created_nodes,
-            "attempts": attempt, "rejected": rejected, "candidates": candidates, "exhausted": exhausted}
+            "attempts": attempt, "rejected": rejected, "candidates": candidates, "exhausted": exhausted,
+            "filter_version": FILTER_VERSION, "canon_max_vars": canon_max_vars or bmm.CANON_MAX_VARS}

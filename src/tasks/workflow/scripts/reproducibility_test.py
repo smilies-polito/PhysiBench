@@ -7,15 +7,17 @@ Verifica di riproducibilita' del clustering (change level1-campaign-hoad-capped)
 Esegue DUE volte, in cartelle temporanee separate, la catena
   livello 1: campagna (clustering_campaign.run_campaign) fermata dopo lo stesso
              numero di chunk per famiglia -> regola di Hoad a blocchi con tetto,
-             filtro zeri, energy distance, k-center con medoidi
-  livello 2: candidati mutanti -> stessa regola -> k-center (pipeline Snakemake)
+             filtro zeri, energy distance
+  fase 1:    selezione a batch con max-min rigiocata sui dati (clustering_phase1) -> parents.json
+  fase 2:    campagna sui mutanti dei genitori (clustering_level2_campaign), che si ferma da sola
+             per f o al tetto, poi level2-check
   pool finale + report fra rami
 con un simulatore FINTO (nessun binario C++: i conteggi dipendono dal contenuto
 del modello, dal protocollo e dal seed della ripetizione; circa un modello su
 quattro muore subito ovunque, per esercitare il filtro zeri) e un "HPC" locale
 (clustering_hpc.LocalRemote), su una configurazione ridotta. Controlla che:
   - le due esecuzioni siano identiche: candidati, modelli, conteggi, stati, E, D,
-    centri, medoidi, pool (non i report della campagna, che hanno orari e
+    selezioni di fase 1 e 2, pool (non i file della campagna con orari o che
     dipendono dall'ordine in cui finiscono i chunk);
   - la struttura sia quella attesa: chunk con i parametri della regola, ogni
     candidato completo fra 4 e 15 ripetizioni, cap_reached solo a 15, candidati
@@ -41,6 +43,8 @@ sys.path.insert(0, SCRIPT_DIR)
 
 import clustering_campaign as ccamp
 import clustering_hpc as ch
+import clustering_level2_campaign as cl2
+import clustering_phase1 as cph
 import clustering_pipeline as cp
 import replicate_rule as rr
 
@@ -86,25 +90,22 @@ def run_pipeline(root, real_config, overrides, families, levels=2, level1_chunks
     cfg.c["local_pool_poll_interval"] = 0.05
     ccamp.run_campaign(cfg, families, remote, poll_interval=0.05, log=lambda *a: None,
                        stop_after_chunks=level1_chunks)
-    for fam in families:
-        cp.level1_check(cfg, fam)
     if levels < 2:
         return cfg
-    cp.level1_report(cfg, families)
-    interfaces = []
-    for fam in families:
-        with open(os.path.join(cp.l1_dir(cfg, fam), "kept_snapshot.json")) as f:
-            interfaces += json.load(f)["kept"]
+    # fase 1 rigiocata sui dati della campagna, poi la campagna della fase 2 fino allo stop automatico
+    parents = cph.run_phase1(cfg, log=lambda *a: None)
+    cp.level1_report(cfg)
+    cl2.run_level2_campaign(cfg, remote, poll_interval=0.05, log=lambda *a: None)
+    interfaces = [p["interface"] for p in parents]
     for itf in interfaces:
-        cp.mutant_candidates(cfg, itf)
-        cp.mutant_simulation(cfg, itf, remote=remote)
-        cp.mutant_selection(cfg, itf)
+        cp.level2_check(cfg, itf)
     cp.clustered_pool(cfg, interfaces)
     return cfg
 
 
 # file della campagna con orari o che dipendono dall'ordine in cui finiscono i chunk
-CAMPAIGN_LOGS = ("campaign.json", "STATUS.md", "report.jsonl")
+CAMPAIGN_LOGS = ("campaign.json", "STATUS.md", "report.jsonl", "report.json", "parents.json", "stopped.json",
+                 "checks.jsonl", "kept_snapshot.json")
 
 
 def _normalised(path, root):
@@ -126,8 +127,7 @@ def compare_trees(a_root, b_root, sub):
             n += 1
             if fname == "timing.json":      # tempi di esecuzione: diversi per natura
                 continue
-            if fname in CAMPAIGN_LOGS or (fname == "report.json" and "level1" in rel.split(os.sep)
-                                          and os.path.basename(dirpath) != "sim"):
+            if fname in CAMPAIGN_LOGS and os.path.basename(dirpath) != "sim":
                 continue
             if not os.path.isfile(pb):
                 diffs.append(rel)
@@ -195,10 +195,12 @@ def main():
     ap.add_argument("--families", nargs="+", default=["cell_cycle", "tnf_cell_fate"])
     ap.add_argument("--keep", action="store_true", help="non cancellare le cartelle temporanee")
     args = ap.parse_args()
-    # configurazione ridotta: livello 1 = 2 chunk da 8 candidati per famiglia (k = 12), quota del
-    # livello 2 = 2 (M = 4)
-    small = {"CLUSTERING_M_FACTOR": 2, "target_number_of_models": 134, "clustering_candidates_per_chunk": 8,
-             "clustering_max_inflight_chunks": 3, "CLUSTERING_CAMPAIGN_MAX_CHUNKS": 3}
+    # configurazione ridotta: livello 1 = 2 chunk da 8 candidati per famiglia; fase 1 N 3, B 4, M 16;
+    # fase 2 N 2, B 4, M 12 a chunk da 4 mutanti
+    small = {"CLUSTERING_M_FACTOR": 2, "clustering_candidates_per_chunk": 8, "CLUSTERING_CAMPAIGN_MAX_CHUNKS": 3,
+             "CLUSTERING_TOTAL_MAX_CHUNKS": 3, "clustering_level2_candidates_per_chunk": 4,
+             "CLUSTERING_PHASE1": {"N": 3, "B": 4, "M": 16}, "CLUSTERING_PHASE2": {"N": 2, "B": 4, "M": 12}}
+    small["CLUSTERING_FAMILIES"] = list(args.families)
     tmp = tempfile.mkdtemp(prefix="physibench_repro_")
     ok = True
     try:

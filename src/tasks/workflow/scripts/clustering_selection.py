@@ -169,6 +169,83 @@ def covering_radius(D, centres):
     return float(D[:, centres].min(axis=1).max())
 
 
+def batch_maxmin(D, N, B, M, threshold=0.05, n_known=None):
+    """Selezione a batch con max-min (change budget-batch-maxmin-selection, spec
+    signature-clustering "Selection is batch max-min over effective candidates").
+
+    D: distanze fra i candidati EFFETTIVI (completi) in ordine di estrazione; si usano
+    solo le prime n_known righe (default: tutte), cioe' il prefisso gia' noto.
+    Pool iniziale = primi B; scelte = k_center(pool, N) (stesso primo centro e stessi
+    pareggi di sempre); r = distanza dell'ultima scelta dalle precedenti; batch = i B
+    effettivi successivi (meno se il tetto M e' piu' vicino); f = quota del batch piu'
+    lontana di r da tutte le scelte. Stop se f < threshold (stretto); altrimenti il batch
+    entra nel pool; stop anche quando pool + batch arriva a M. Allo stop il batch appena
+    controllato entra nel pool e le scelte finali sono k_center(pool finale, N).
+
+    Funzione pura e deterministica: la si ricalcola da zero a ogni chiamata.
+    Restituisce {"checks": [...], "state": "running" | "waiting_data" | "stopped_f" |
+    "stopped_cap", "n_used": candidati effettivi usati, "final": {...} o None}.
+    Gli indici delle scelte sono righe di D."""
+    n = int(D.shape[0] if n_known is None else min(n_known, D.shape[0]))
+    N, B, M = int(N), int(B), int(M)
+
+    def picks_of(m):
+        Dp = D[:m, :m]
+        sel = k_center(Dp, N)
+        r = float(Dp[sel[-1], sel[:-1]].min()) if len(sel) > 1 else None
+        return sel, r, covering_radius(Dp, sel)
+
+    checks, pool, state = [], B, None
+    while True:
+        if pool > n:
+            state = "waiting_data"
+            break
+        size = min(B, M - pool)
+        if size <= 0:                       # pool gia' al tetto (B >= M)
+            state = "stopped_cap"
+            break
+        if pool + size > n:
+            state = "waiting_data"
+            break
+        sel, r, cover = picks_of(pool)
+        batch = np.arange(pool, pool + size)
+        dmin = D[np.ix_(batch, sel)].min(axis=1)
+        n_far = int((dmin > r).sum()) if r is not None else int(size)
+        f = n_far / size
+        stop_f = f < threshold
+        stop_cap = (not stop_f) and pool + size >= M
+        checks.append({"n_pool": pool, "n_batch": size, "picks": [int(s) for s in sel],
+                       "r": r, "cover": cover, "n_far": n_far, "f": f,
+                       "stop": "f" if stop_f else ("cap" if stop_cap else None)})
+        pool += size
+        if stop_f or stop_cap:
+            state = "stopped_f" if stop_f else "stopped_cap"
+            break
+    final = None
+    if state in ("stopped_f", "stopped_cap") and pool <= n:
+        sel, r, cover = picks_of(pool)
+        final = {"n_pool": pool, "picks": [int(s) for s in sel], "r": r, "cover": cover}
+    return {"params": {"N": N, "B": B, "M": M, "threshold": threshold, "n_known": n},
+            "checks": checks, "state": state, "n_used": pool if final else n, "final": final}
+
+
+def random_min_distance(D, N, draws=100, seed=0):
+    """Riferimento casuale (spec "Every check is reported"): per `draws` estrazioni di N righe
+    di D senza ripetizione (numpy PCG64 con `seed`), la distanza minima fra le N. Restituisce
+    mediana, minimo e massimo, con seed e numero di estrazioni."""
+    n = D.shape[0]
+    N = min(int(N), n)
+    rng = np.random.Generator(np.random.PCG64(int(seed)))
+    vals = []
+    iu = np.triu_indices(N, 1)
+    for _ in range(int(draws)):
+        s = rng.choice(n, size=N, replace=False)
+        vals.append(float(D[np.ix_(s, s)][iu].min()) if N > 1 else float("nan"))
+    v = np.array(vals)
+    return {"median": float(np.median(v)), "min": float(v.min()), "max": float(v.max()),
+            "draws": int(draws), "seed": int(seed), "N": N}
+
+
 def assign(D, centres):
     """Etichetta = posizione del centro piu' vicino; pareggio al centro con indice di riga piu' basso."""
     order = sorted(centres)

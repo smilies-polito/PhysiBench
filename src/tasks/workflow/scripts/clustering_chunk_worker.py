@@ -23,7 +23,8 @@ Struttura del chunk (preparata dal client, clustering_hpc.py):
   protocols.json      il file dei protocolli rilasciato
   model_pool/<family>/<model>.bnd|.cfg
 Scritti qui:
-  counts/<id>.jsonl   una riga per simulazione completata: r, p, seed, 37 conteggi
+  counts/<id>.jsonl   una riga per simulazione completata: r, p, seed, 37 conteggi e (dal
+                      change budget-batch-maxmin-selection) sectors, 37 righe di 9 vive per settore
   state/<id>.json     ripetizioni complete, esito (active/done/discarded), scarto
   summary.json        esito del chunk e tempi
   jobs/               cartelle temporanee delle simulazioni (cancellate)
@@ -263,7 +264,12 @@ def run_chunk(chunk_dir, simulate, workers, stop_after=None, log=print, jobs_roo
         if cand.blocked and outcome != "ok":
             return
         if outcome == "ok":
-            rec = {"r": r, "p": p, "seed": seed, "counts": counts}
+            # simulate() da' la lista delle 37 vive, oppure (simulatore vero, change
+            # budget-batch-maxmin-selection) {"counts": [...], "sectors": [[9] x 37]}.
+            if isinstance(counts, dict):
+                rec = {"r": r, "p": p, "seed": seed, "counts": counts["counts"], "sectors": counts["sectors"]}
+            else:
+                rec = {"r": r, "p": p, "seed": seed, "counts": counts}
             with open(cand.counts_path, "a") as f:
                 f.write(json.dumps(rec) + "\n")
                 f.flush()
@@ -404,13 +410,31 @@ def make_container_simulator(chunk_dir, container_sif):
         outcome, reason = rr.classify_simulation(job_dir, exit_code, expected)
         if outcome != "ok":
             return outcome, reason, None
-        try:
-            counts = rr.live_counts(job_dir, expected)
-        except ValueError as e:             # es. immagine senza write_live_counts: ambiente
-            return "environment", f"live_counts: {e}", None
-        return "ok", None, counts
+        return counts_and_sectors(job_dir, expected)
 
     return simulate
+
+
+def counts_and_sectors(job_dir, expected):
+    """(esito, motivo, {"counts", "sectors"}) di una simulazione classificata ok.
+
+    counts: vive per frame (live_counts.txt, completate con 0 dopo l'estinzione).
+    sectors: vive per settore 3x3 a ogni frame (sector_counts.py), lette dall'output che
+    PhysiCell scrive gia', prima che la job dir venga cancellata, completate con righe di
+    zeri come i conteggi (change budget-batch-maxmin-selection). La somma dei settori deve
+    essere il conteggio delle vive a ogni frame: altrimenti, o se l'output non si legge,
+    e' un problema d'ambiente, non del candidato."""
+    import sector_counts as sc
+    try:
+        counts = rr.live_counts(job_dir, expected)
+    except ValueError as e:             # es. immagine senza write_live_counts: ambiente
+        return "environment", f"live_counts: {e}", None
+    try:
+        rows = sc.sector_rows(os.path.join(job_dir, "output"), expected)
+        sc.check_against_counts(rows, counts)
+    except ValueError as e:
+        return "environment", f"sectors: {e}", None
+    return "ok", None, {"counts": counts, "sectors": rows}
 
 
 def _exit_code(job_dir):

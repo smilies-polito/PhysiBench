@@ -3,14 +3,15 @@
 #--------------------------------------------------#
 
 source_boolean_models_dir: "../../data/reference_models"
-# Pool finale del clustering a due livelli (2144 modelli): lo leggono le rule
+# Pool finale del clustering (fase 2: 57 genitori x 35 = 1995 modelli): lo leggono le rule
 # sampling, filtering e resource_characterization. Sostituisce il vecchio
 # mutated_boolean_models_dir (data/boolean_models/mutated, pool di settembre).
 clustered_pool_dir: "../../data/boolean_models/clustered_pool"
-# Numero di modelli del paper originale: base della quota del livello 2 del
-# clustering, round(target_number_of_models / numero di interfacce tenute).
+# Numero di modelli del paper originale. Non piu' usato dal clustering, che punta a
+# circa 2000 modelli con CLUSTERING_PHASE2 (change budget-batch-maxmin-selection).
 target_number_of_models: 2122
-# Interfacce tenute per modello di base (k del livello 1 del clustering).
+# Soglia delle famiglie prese tutte (|V| <= 12: macrophage, tnf_cell_fate) e k
+# dell'estrazione delle interfacce candidate del livello 1.
 NUM_GENERICS_BY_FAMILY: 12
 
 MUTATION_P: [
@@ -64,18 +65,36 @@ REPLICATES: 3
 
 
 #--------------------------------------------------#
-# Clustering a due livelli                         #
-# (change level1-campaign-hoad-capped)             #
+# Clustering: selezione a batch con max-min       #
+# (change budget-batch-maxmin-selection)           #
 #--------------------------------------------------#
-# Livello 1: campagna senza M fisso (clustering_campaign.py): interfacce
-# candidate (input che raggiunge tutti e 3 gli output) simulate in ordine di
-# estrazione finche' l'utente non la ferma (file STOP); dopo ogni chunk k-center
-# a NUM_GENERICS_BY_FAMILY sui candidati completi. Le famiglie con |V| <= k le
-# prendono tutte. CLUSTERING_M_FACTOR vale ancora per il livello 2.
-# Livello 2: per ogni interfaccia tenuta k = round(target_number_of_models / I)
-# mutanti, con I calcolato sulla struttura di TUTTE le famiglie di riferimento
-# (5 x 12 + 6 + 1 = 67 -> k = 32, M = 320), qualunque sia la lista qui sotto.
+# Livello 1: la campagna clustering_campaign.py ha simulato le interfacce candidate
+# (input che raggiunge tutti e 3 gli output) in ordine di estrazione; e' ferma dal
+# 2026-11-12. Fase 1: clustering_phase1.py rigioca su quei dati la regola a batch
+# (CLUSTERING_PHASE1) e scrive parents.json; le famiglie con |V| <= 12 si prendono
+# tutte. Fase 2: clustering_level2_campaign.py simula i mutanti di ogni genitore e
+# si ferma da sola per interfaccia (CLUSTERING_PHASE2). CLUSTERING_M_FACTOR serve
+# solo all'estrazione dei candidati interfaccia (rule interface-candidates).
 clustering_output_dir: "../../output/clustering"
+# Selezione a batch con max-min (change budget-batch-maxmin-selection, decisioni
+# dell'utente e del capo del 13-15/11/2026). Contano solo i candidati EFFETTIVI
+# (completi). Pool = primi B, si scelgono gli N piu' distanti fra loro (max-min);
+# r = distanza dell'ultimo scelto dai precedenti; batch = i B effettivi seguenti;
+# f = quota del batch piu' lontana di r da tutti gli scelti; stop se f < STOP_F
+# (stretto), altrimenti il batch entra nel pool; stop comunque a M effettivi.
+# Fase 1 (per famiglia): rigiocata sui dati del livello 1 (clustering_phase1.py).
+# Fase 2 (per interfaccia genitore): 57 x 35 = 1995 modelli, controlli a 700 e 1050.
+CLUSTERING_PHASE1: {N: 10, B: 100, M: 1000}
+CLUSTERING_PHASE2: {N: 35, B: 350, M: 1050}
+CLUSTERING_STOP_F: 0.05
+# Riferimento casuale nel report: distanza minima fra N modelli presi a caso dal
+# pool finale, su DRAWS estrazioni con questo seed (mediana, minimo, massimo).
+CLUSTERING_RANDOM_BASELINE_SEED: 48
+CLUSTERING_RANDOM_BASELINE_DRAWS: 100
+# Filtro dei mutanti: confronto LOGICO delle regole (variabili essenziali + tabella di
+# verita' con la semantica di MaBoSS). Oltre questo numero di variabili in una regola la
+# tabella costa troppo e quel nodo si confronta come testo (contato come canon_fallback).
+CANON_MAX_VARS: 16
 # Famiglie del livello 1, in ordine (la campagna apre i chunk a turno su queste).
 # macrophage e tnf_cell_fate (|V| <= k) si simulano tutte e non si clusterizzano.
 CLUSTERING_FAMILIES: ["cell_cycle", "EGFTNF", "drosophila", "gastric_cancer", "prostate_cancer",
@@ -116,7 +135,8 @@ clustering_candidates_per_chunk: 30
 CLUSTERING_CHUNK_TIME_LIMIT: "02:00:00"
 # Campagna di livello 1: al massimo questi chunk non finiti alla volta, su TUTTE
 # le famiglie (6 x 32 core = 192 core; cpu_sapphire 4224 core, studio del
-# 2026-11-10). clustering_max_inflight_chunks vale per il livello 2 (per insieme).
+# 2026-11-10). Il livello 1 e' fermo: il limite che conta per la fase 2 e'
+# CLUSTERING_TOTAL_MAX_CHUNKS. clustering_max_inflight_chunks non e' piu' usato.
 CLUSTERING_CAMPAIGN_MAX_CHUNKS: 6
 clustering_max_inflight_chunks: 12
 # Pilota (solo uso interno): candidati per famiglia con 15 ripetizioni fisse,

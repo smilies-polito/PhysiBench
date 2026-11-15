@@ -786,6 +786,183 @@ def input_path(model, edges=None, input_name=INPUT_ROLE, outputs=OUTPUT_ROLES):
     return forward & backward
 
 
+# ---------------------------------------------------------------------------
+# Confronto LOGICO delle regole (change budget-batch-maxmin-selection, spec
+# structural-candidate-filter): usato per i MUTANTI (duplicati, V_mod, grafo
+# logico). Le interfacce restano sul confronto testuale (regulatory_edges).
+#
+# Semantica di MaBoSS (BooleanNetwork.h: Add/Sub/Mul/Div in double; And/Or/Xor
+# fanno (bool) di ogni lato e danno 0 o 1; Not da' !(bool)): un valore e' vero se
+# e' diverso da zero, NaN e infiniti compresi (in C++ (bool)NaN e' true, come
+# bool(float('nan')) in Python). La divisione per zero da' +-inf, 0/0 da' NaN.
+# L'export e' tutto tra parentesi, quindi MaBoSS legge lo stesso albero che
+# valutiamo qui. I parametri ($...) sono costanti al loro valore nel modello.
+# ---------------------------------------------------------------------------
+
+import hashlib as _hashlib
+import itertools as _itertools
+import json as _json
+import math as _math
+
+CANON_MAX_VARS = 16          # oltre, la regola di quel nodo si confronta come testo (contato)
+
+
+class _CanonError(Exception):
+    """La regola non si puo' valutare (simbolo ignoto, parametro senza valore...)."""
+
+
+def _div(a, b):
+    if b != 0:
+        return a / b
+    if a == 0 or _math.isnan(a):
+        return float("nan")
+    return _math.copysign(float("inf"), a) * _math.copysign(1.0, b)
+
+
+def eval_logic(expr, values):
+    """Valore (float) dell'espressione con i nodi a `values` {nome: 0/1}, semantica di MaBoSS."""
+    if isinstance(expr, Node):
+        if expr.replaced is not None:
+            return eval_logic(expr.replaced, values)
+        if expr.name not in values:
+            raise _CanonError(f"node {expr.name} without a value")
+        return float(values[expr.name])
+    if isinstance(expr, Parameter):
+        try:
+            return float(expr.value)
+        except (TypeError, ValueError):
+            raise _CanonError(f"parameter {expr.name} = {expr.value!r} is not a number")
+    if isinstance(expr, Symbol):
+        try:
+            return float(expr.name)
+        except ValueError:
+            raise _CanonError(f"unknown symbol {expr.name}")
+    if isinstance(expr, TernaryOperator):
+        return eval_logic(expr.node_2 if bool(eval_logic(expr.node_1, values)) else expr.node_3, values)
+    if isinstance(expr, Operator):
+        a = eval_logic(expr.node_1, values)
+        if expr.node_2 is None:
+            if expr.operator == "!":
+                return float(not bool(a))
+            raise _CanonError(f"unary operator {expr.operator}")
+        b = eval_logic(expr.node_2, values)
+        op = expr.operator
+        if op == "&":
+            return float(bool(a) and bool(b))
+        if op == "|":
+            return float(bool(a) or bool(b))
+        if op == "^":
+            return float(bool(a) != bool(b))
+        if op == "+":
+            return a + b
+        if op == "-":
+            return a - b
+        if op == "*":
+            return a * b
+        if op == "/":
+            return _div(a, b)
+        raise _CanonError(f"operator {op}")
+    raise _CanonError(f"cannot evaluate {type(expr).__name__}")
+
+
+def _logic_nodes(expr):
+    """Nomi dei nodi che compaiono nella logica (ordinati)."""
+    found = set()
+
+    def walk(e):
+        if e is None:
+            return
+        if isinstance(e, Node):
+            if e.replaced is not None:
+                walk(e.replaced)
+            else:
+                found.add(e.name)
+        elif isinstance(e, (Operator, TernaryOperator)):
+            for c in e.get_children():
+                walk(c)
+    walk(expr)
+    return sorted(found)
+
+
+def node_canon(model, name, max_vars=None):
+    """(forma canonica, fallback) del nodo `name`.
+
+    Forma canonica = (variabili essenziali ordinate, tabella di verita' su di esse come
+    stringa di 0/1 in ordine binario, testo delle rate). Due regole con la stessa funzione
+    logica hanno la stessa forma, comunque siano scritte. Se le variabili sono piu' di
+    max_vars o la regola non si valuta, si torna al testo (fallback = True)."""
+    max_vars = CANON_MAX_VARS if max_vars is None else max_vars
+    node = model.nodes[name]
+    rates = tuple(e.export() if e is not None else None for e in (node.up, node.down))
+    if node.logic is None:
+        return (("NONE",), rates), False
+    vars_ = _logic_nodes(node.logic)
+    if len(vars_) > max_vars:
+        return (("TEXT", node.logic.export()), rates), True
+    try:
+        table = {}
+        for bits in _itertools.product((0, 1), repeat=len(vars_)):
+            table[bits] = bool(eval_logic(node.logic, dict(zip(vars_, bits))))
+    except _CanonError:
+        return (("TEXT", node.logic.export()), rates), True
+    essential = []
+    for i, v in enumerate(vars_):
+        if any(table[b] != table[b[:i] + (1 - b[i],) + b[i + 1:]] for b in table if b[i] == 0):
+            essential.append(i)
+    ess_names = tuple(vars_[i] for i in essential)
+    out = []
+    for bits in _itertools.product((0, 1), repeat=len(essential)):
+        full = [0] * len(vars_)
+        for i, bit in zip(essential, bits):
+            full[i] = bit
+        out.append("1" if table[tuple(full)] else "0")
+    return (("FUNC", ess_names, "".join(out)), rates), False
+
+
+def logical_edges(model, max_vars=None, rules=None):
+    """Grafo LOGICO: X -> Y se X e' variabile essenziale della logica di Y o compare nelle
+    rate di Y (come regulatory_edges, senza auto-anelli). Con il fallback si usano tutti i
+    nodi del testo della logica, come nel grafo testuale. rules: le forme canoniche gia'
+    calcolate (canon_rules), per non rifarle."""
+    names = set(model.nodes)
+    out = {n: set() for n in names}
+    for y, node in model.nodes.items():
+        canon = rules[y] if rules is not None else node_canon(model, y, max_vars)[0]
+        logic_part = canon[0]
+        if logic_part[0] == "FUNC":
+            srcs = set(logic_part[1])
+        elif node.logic is not None:
+            srcs = set(_NAME_TOKEN.findall(node.logic.export())) & names
+        else:
+            srcs = set()
+        rate_text = " ".join(e.export() for e in (node.up, node.down) if e is not None)
+        srcs |= set(_NAME_TOKEN.findall(rate_text)) & names
+        for x in srcs:
+            if x != y:
+                out[x].add(y)
+    return out
+
+
+def canon_rules(model, max_vars=None):
+    """{nodo: forma canonica} e numero di nodi tornati al testo."""
+    rules, n_fallback = {}, 0
+    for name in model.nodes:
+        canon, fallback = node_canon(model, name, max_vars)
+        rules[name] = canon
+        n_fallback += fallback
+    return rules, n_fallback
+
+
+def canon_hash(model, max_vars=None, rules=None):
+    """(hash, nodi in fallback): uguale per due modelli logicamente uguali (stessi nodi,
+    stessa forma canonica di ogni nodo, stessi stati iniziali, stessi parametri).
+    rules: (forme canoniche, fallback) gia' calcolati da canon_rules."""
+    rules, n_fallback = rules if rules is not None else canon_rules(model, max_vars)
+    items = sorted((name, _json.dumps(rules[name]), str(model.nodes[name].value)) for name in rules)
+    params = sorted((k, str(v.value)) for k, v in model.variables.items())
+    return _hashlib.sha256(_json.dumps([items, params]).encode()).hexdigest(), n_fallback
+
+
 def save_to_file(model, filename):
     with open(f"{filename}.bnd", 'w') as file:
         file.write(model.export())

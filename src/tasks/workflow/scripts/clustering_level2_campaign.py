@@ -1,32 +1,35 @@
 """
 clustering_level2_campaign.py
 -----------------------------
-Campagna del clustering di livello 2, i mutanti delle interfacce tenute (change level2-campaign,
-spec hpc-execution/level2-campaign). Gira sul client (daredevil), in uno screen, accanto alla
-campagna di livello 1:
+Campagna della fase 2 (livello 2): i mutanti delle interfacce genitore (change level2-campaign,
+adattata dal change budget-batch-maxmin-selection, spec hpc-execution/level2-campaign). Gira sul
+client (daredevil), in uno screen:
 
   cd src/tasks && python workflow/scripts/clustering_level2_campaign.py --config config/config.yaml
   python workflow/scripts/clustering_level2_campaign.py --config config/config.yaml --pilot --interface EGFTNF__I010
 
-- Passaggio dal livello 1: l'utente scrive il nome di una famiglia in output/clustering/to_level2.
-  La campagna di livello 1 smette di aprire chunk per quella famiglia, aspetta i suoi chunk in volo
-  e fissa i medoidi in level1/<famiglia>/kept_frozen.json. Solo allora le interfacce di quella
-  famiglia (i medoidi fissati, o tutte quelle tenute per una famiglia presa per intero) entrano qui.
-- Per ogni interfaccia i mutanti si simulano in ordine di estrazione, a chunk di
+- Genitori: le interfacce di output/clustering/parents.json, scritto da clustering_phase1.py
+  (selezione a batch della fase 1 rigiocata sui dati del livello 1). Nessun altro.
+- Per ogni genitore i mutanti si simulano in ordine di estrazione, a chunk di
   clustering_level2_candidates_per_chunk, con la regola, i protocolli, gli interruttori e i seed
-  del livello 1. Un chunk in volo per interfaccia. Nessun M: dopo ogni chunk recuperato si rifa'
-  il k-center dell'interfaccia a k2 = round(2122 / I) su tutti i suoi mutanti completi.
+  del livello 1. Un chunk in volo per interfaccia.
+- Selezione a batch (CLUSTERING_PHASE2 = {N, B, M}, CLUSTERING_STOP_F): contano solo i mutanti
+  EFFETTIVI (completi). Quando i primi j*B effettivi di un'interfaccia sono noti e tutti i mutanti
+  prima di loro sono finiti (j >= 2), si fa il controllo: max-min a N sul pool, r, f sul batch.
+  L'interfaccia si ferma DA SOLA se f < STOP_F o al tetto M: kept.json (i modelli scelti) e
+  stopped.json (motivo). Una fermata non riceve altri chunk; il chunk in volo si recupera e i suoi
+  mutanti restano su disco ma non entrano nella selezione. La campagna esce quando tutte sono
+  ferme (o esaurite) e non c'e' nulla in volo.
 - Limite TOTALE di chunk in volo (CLUSTERING_TOTAL_MAX_CHUNKS), livello 1 + livello 2 + piloti,
   contato dal disco sotto un lock condiviso con la campagna di livello 1.
-- Posti a turno fra le famiglie passate, poi fra le interfacce di ciascuna.
-- Stop: level2/STOP ferma tutto; level2/stop_list (famiglie o interfacce, una per riga) ferma
-  quelle. I chunk in volo finiscono sempre. Un nuovo avvio riprende da cio' che c'e' su disco.
+- Posti a turno fra le famiglie, poi fra le interfacce di ciascuna (ordine delle scelte di fase 1).
+- Freni a mano (non sostituiscono la regola): level2/STOP ferma tutto; level2/stop_list (famiglie
+  o interfacce, una per riga) ferma quelle, segnate come fermate a mano. I chunk in volo finiscono
+  sempre. Un nuovo avvio riprende da cio' che c'e' su disco.
 - Guardia sull'estrazione: al massimo CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR x mutanti richiesti di
-  tentativi per chunk; oltre, l'interfaccia e' "estrazione esaurita" (exhausted.json) e non riceve
-  altri chunk; la campagna continua.
-- --pilot --interface I: CLUSTERING_LEVEL2_PILOT.chunks chunk di quell'interfaccia (non serve il
-  passaggio), regola vera, in output/clustering/level2_pilot/; poi esce. Stessi mutanti e seed
-  che la campagna estrarrebbe.
+  tentativi per chunk; oltre, l'interfaccia e' "estrazione esaurita" (exhausted.json).
+- --pilot --interface I: CLUSTERING_LEVEL2_PILOT.chunks chunk di quell'interfaccia, regola vera, in
+  output/clustering/level2_pilot/; poi esce. Stessi mutanti e seed che la campagna estrarrebbe.
 - I conteggi non si cancellano mai: clustering_hpc._merge_tar li accoda soltanto.
 """
 
@@ -36,13 +39,15 @@ import os
 import re
 import time
 
+import numpy as np
+
 import clustering_hpc as ch
 import clustering_pipeline as cp
 import clustering_selection as cs
 from clustering_campaign import (FINISHED, _count_lines, _now, _read_json, _write_json, open_chunks_on_disk,
                                  read_name_list, slots_lock)
 
-HANDOVER_FILE = "to_level2"
+PARENTS_FILE = "parents.json"
 
 
 def _draw_index(interface):
@@ -65,6 +70,9 @@ class InterfaceSet:
         self.records_path = os.path.join(self.dir, "report.jsonl")
         self.exhausted_path = os.path.join(self.dir, "exhausted.json")
         self.exhausted = os.path.isfile(self.exhausted_path)
+        self.stopped_path = os.path.join(self.dir, "stopped.json")
+        self.stopped = _read_json(self.stopped_path)          # None finche' la regola non la ferma
+        self.checks_path = os.path.join(self.dir, "checks.jsonl")
 
     def save(self):
         _write_json(self.chunks_path, self.chunks)
@@ -107,40 +115,68 @@ class InterfaceSet:
                 out[cid] = _read_json(os.path.join(self.sim, "state", cid + ".json"))
         return out
 
-    def record(self, chunk_name, k2, I):
-        """Selezione a k2 su tutti i mutanti completi e una riga di report (append-only)."""
+    def record(self, chunk_name, phase, stop_f, base_seed, base_draws):
+        """Una riga di report (append-only) e, se ci sono controlli nuovi, la selezione a batch.
+
+        Prefisso finito: i mutanti con indice di estrazione minore del primo non ancora finito.
+        Gli effettivi (completi) di quel prefisso, in ordine di estrazione, vanno a
+        clustering_selection.batch_maxmin: cosi' il controllo con j*B effettivi usa sempre gli
+        stessi mutanti, qualunque sia l'ordine in cui i chunk sono finiti."""
         states = self.statuses()
         by = {"done": [], "removed": [], "discarded": [], "active": [], None: []}
         for cid, st in states.items():
             by[st["status"] if st else None].append(cid)
-        done = sorted(by["done"], key=lambda c: int(c.rsplit("__M", 1)[1]))
-        reps = [states[c]["replicates"] for c in done]
+        idx = lambda c: int(c.rsplit("__M", 1)[1])
+        order = sorted(states, key=idx)
+        prefix = []
+        for cid in order:
+            st = states[cid]
+            if not st or st["status"] not in FINISHED:
+                break
+            prefix.append(cid)
+        effective = [c for c in prefix if states[c]["status"] == "done"]
+        reps = [states[c]["replicates"] for c in by["done"]]
         draw = self.draw()
         rec = {"time": _now(), "chunk": chunk_name, "interface": self.interface, "family": self.family,
-               "pilot": self.pilot, "drawn": len(states), "complete": len(done), "removed": len(by["removed"]),
+               "pilot": self.pilot, "drawn": len(states), "complete": len(by["done"]), "removed": len(by["removed"]),
                "discarded": len(by["discarded"]), "active": len(by["active"]) + len(by[None]),
-               "cap_reached": sum(1 for c in done if states[c].get("cap_reached")),
+               "cap_reached": sum(1 for c in by["done"] if states[c].get("cap_reached")),
                "replicate_distribution": {str(r): reps.count(r) for r in sorted(set(reps))},
-               "rule": cp.rule_params(self.cfg), "k_target": k2, "I": I,
-               "draw_attempts": draw.get("attempts"), "draw_rejected": draw.get("rejected")}
-        prev = None
-        if os.path.isfile(self.records_path):
-            with open(self.records_path) as f:
-                lines = [ln for ln in f if ln.strip()]
-            prev = json.loads(lines[-1]) if lines else None
-        if len(done) >= 2:
-            selection, report = cs.select(self.sim, done, k2)
-            meds = selection["medoids"]
-            sizes = {selection["medoid_of_cluster"][c]: len(m) for c, m in selection["clusters"].items()}
-            sil = {selection["medoid_of_cluster"][c]: v for c, v in report["silhouette_per_cluster"].items()}
-            old = set(prev.get("medoids", [])) if prev else set()
-            rec.update({"k": selection["k"], "silhouette_mean": report["silhouette_mean"],
-                        "clusters": [{"medoid": m, "size": sizes[m], "silhouette": sil[m]} for m in meds],
-                        "covering_radius": report["covering_radius"], "medoids": meds,
-                        "medoids_added": sorted(set(meds) - old), "medoids_gone": sorted(old - set(meds))})
-            _write_json(os.path.join(self.dir, "kept.json"),
-                        {"interface": self.interface, "family": self.family, "kept": sorted(meds), "k": k2, "I": I,
-                         "sim_dir": self.sim, "models_dir": os.path.join(self.dir, "models")})
+               "rule": cp.rule_params(self.cfg), "params": phase, "stop_f": stop_f,
+               "effective_in_prefix": len(effective), "draw_attempts": draw.get("attempts"),
+               "draw_rejected": draw.get("rejected")}
+        if self.stopped is None and len(effective) >= 2 * phase["B"]:
+            sigs = cs.load_signatures(self.sim, effective)
+            _, D, _ = cs.energy_matrix_cached(self.sim, effective, [sigs[i] for i in effective])
+            res = cs.batch_maxmin(D, phase["N"], phase["B"], phase["M"], stop_f)
+            done_checks = 0
+            if os.path.isfile(self.checks_path):
+                with open(self.checks_path) as f:
+                    done_checks = sum(1 for ln in f if ln.strip())
+            with open(self.checks_path, "a") as f:
+                for c in res["checks"][done_checks:]:
+                    f.write(json.dumps(dict(c, picks=[effective[i] for i in c["picks"]], time=_now())) + "\n")
+            rec.update({"checks_done": len(res["checks"]), "state": res["state"]})
+            if res["checks"]:
+                last = res["checks"][-1]
+                rec.update({"last_check": {k: last[k] for k in ("n_pool", "n_batch", "r", "cover", "n_far", "f")}})
+            if res["final"] is not None:
+                fin = res["final"]
+                n_pool = fin["n_pool"]
+                np.save(os.path.join(self.dir, "D.npy"), D[:n_pool, :n_pool])
+                kept = {"interface": self.interface, "family": self.family,
+                        "kept": [effective[i] for i in fin["picks"]], "r": fin["r"], "cover": fin["cover"],
+                        "n_effective": n_pool, "params": phase, "stop_f": stop_f,
+                        "random_baseline": cs.random_min_distance(D[:n_pool, :n_pool], phase["N"], base_draws, base_seed),
+                        "inspect_first": [effective[i] for i in fin["picks"]],
+                        "sim_dir": self.sim, "models_dir": os.path.join(self.dir, "models")}
+                _write_json(os.path.join(self.dir, "kept.json"), kept)
+                self.stopped = {"time": _now(), "reason": "f" if res["state"] == "stopped_f" else "cap",
+                                "n_effective": n_pool, "checks": len(res["checks"]), "r": fin["r"]}
+                _write_json(self.stopped_path, self.stopped)
+                rec["stopped"] = self.stopped
+        elif self.stopped is not None:
+            rec["stopped"] = self.stopped
         with open(self.records_path, "a") as f:
             f.write(json.dumps(rec) + "\n")
         _write_json(os.path.join(self.dir, "report.json"), rec)
@@ -158,15 +194,19 @@ class InterfaceSet:
                    for c in self.chunks.values() for cid in c["ids"])
 
 
-def frozen_interfaces(cfg, family):
-    """Interfacce fissate dal livello 1 per la famiglia (kept_frozen.json), in ordine di estrazione; None se non ancora."""
-    data = _read_json(os.path.join(cp.l1_dir(cfg, family), "kept_frozen.json"))
+def read_parents(out):
+    """[(famiglia, [interfacce nell'ordine delle scelte di fase 1])] da parents.json."""
+    data = _read_json(os.path.join(out, PARENTS_FILE))
     if data is None:
-        return None
-    return sorted(data["kept"], key=_draw_index)
+        raise RuntimeError(f"{os.path.join(out, PARENTS_FILE)} not found: run clustering_phase1.py first")
+    fams = {}
+    for p in sorted(data["parents"], key=lambda p: p["position"]):
+        fams.setdefault(p["family"], []).append(p["interface"])
+    order = list(dict.fromkeys(p["family"] for p in data["parents"]))
+    return [(f, fams[f]) for f in order]
 
 
-def write_status(root, out, fams, sets, meta, cores_per_chunk, total_max, pilot, waiting):
+def write_status(root, out, fams, sets, meta, cores_per_chunk, total_max, pilot, phase):
     """STATUS.md in italiano: testa, poi per famiglia un riassunto e una riga per interfaccia."""
     now = time.time()
     mine = sum(s.open_count() for s in sets.values())
@@ -174,46 +214,59 @@ def write_status(root, out, fams, sets, meta, cores_per_chunk, total_max, pilot,
     sims = sum(s.sims_done() for s in sets.values())
     hours = max(1e-9, (now - meta["started_epoch"]) / 3600)
     stops = read_name_list(os.path.join(root, "stop_list"))
-    L = [f"# Campagna di livello 2{' (PILOTA)' if pilot else ''}", "",
+    manual = lambda s: s.interface in stops or s.family in stops
+    n_f = sum(1 for s in sets.values() if s.stopped and s.stopped["reason"] == "f")
+    n_cap = sum(1 for s in sets.values() if s.stopped and s.stopped["reason"] == "cap")
+    n_man = sum(1 for s in sets.values() if not s.stopped and manual(s))
+    n_ex = sum(1 for s in sets.values() if s.exhausted and not s.stopped)
+    L = [f"# Campagna della fase 2 (livello 2){' (PILOTA)' if pilot else ''}", "",
          f"Aggiornato: {_now()}  ",
          f"Partita: {meta['started']}  ",
-         f"Chunk del livello 2 in volo: {mine} ({mine * cores_per_chunk} core)  ",
+         f"Regola: N = {phase['N']} scelti, controllo ogni B = {phase['B']} effettivi (dal secondo), tetto M = "
+         f"{phase['M']}, stop se f < {meta['starts'][-1]['stop_f']}  ",
+         f"Chunk della fase 2 in volo: {mine} ({mine * cores_per_chunk} core)  ",
          f"Chunk in volo in totale (livello 1 + livello 2 + piloti): {total} su {total_max}  ",
          f"Simulazioni fatte: {sims}; in media circa {sims / hours:.0f} all'ora dall'inizio  ",
+         f"Interfacce: {len(sets)}; ferme per f {n_f}, al tetto {n_cap}, a mano {n_man}, estrazione esaurita {n_ex}, "
+         f"in corso {len(sets) - n_f - n_cap - n_man - n_ex}  ",
          f"Stop globale: {'si' if os.path.exists(os.path.join(root, 'STOP')) else 'no'}  ",
-         f"Stop selettivo: {', '.join(stops) if stops else 'nessuno'}  "]
-    for h in meta.get("handovers", []):
-        L.append(f"Passata al livello 2: {h['family']} alle {h['time']} ({h['interfaces']} interfacce)  ")
-    for fam in waiting:
-        L.append(f"In attesa del blocco del livello 1: {fam}  ")
-    L.append("")
+         f"Stop selettivo: {', '.join(stops) if stops else 'nessuno'}  ", ""]
     for fam in fams:
         fs = [s for s in sets.values() if s.family == fam]
         last = {s.interface: (s.history() or [None])[-1] for s in fs}
         tot = {k: sum((r or {}).get(k, 0) for r in last.values())
                for k in ("drawn", "complete", "removed", "discarded", "cap_reached")}
-        n_ex = sum(1 for s in fs if s.exhausted)
-        n_st = sum(1 for s in fs if s.interface in stops or fam in stops)
         L += [f"## {fam}",
-              f"- {len(fs)} interfacce: mutanti estratti {tot['drawn']}, completi {tot['complete']}, tolti dal filtro "
+              f"- {len(fs)} interfacce: mutanti estratti {tot['drawn']}, effettivi {tot['complete']}, tolti dal filtro "
               f"zeri {tot['removed']}, scartati per fallimento {tot['discarded']}, arrivati a 15 repliche "
-              f"{tot['cap_reached']}; interfacce esaurite {n_ex}, fermate {n_st}", "",
-              "| interfaccia | estratti | completi | tolti | scartati | 15 rip. | raggio (ultimi giri) | silhouette "
-              "| medoidi cambiati | stato |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
-        for s in sorted(fs, key=lambda x: _draw_index(x.interface)):
-            h = s.history()
-            r = h[-1] if h else None
-            state = ("esaurita" if s.exhausted else "fermata" if (s.interface in stops or fam in stops)
-                     else "in volo" if s.open_count() else "in attesa")
+              f"{tot['cap_reached']}", "",
+              "| interfaccia | estratti | effettivi | tolti | scartati | 15 rip. | verso il controllo | controlli (f) "
+              "| r | cover | stato |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
+        for s in fs:
+            r = last[s.interface]
+            if s.stopped:
+                state = "ferma per f" if s.stopped["reason"] == "f" else "ferma al tetto"
+            elif manual(s):
+                state = "ferma a mano"
+            elif s.exhausted:
+                state = "esaurita"
+            else:
+                state = "in volo" if s.open_count() else "in attesa"
+            checks = []
+            if os.path.isfile(s.checks_path):
+                with open(s.checks_path) as f:
+                    checks = [json.loads(ln) for ln in f if ln.strip()]
+            fs_txt = ", ".join(f"{c['n_far']}/{c['n_batch']}" for c in checks) or "–"
+            rr_ = f"{checks[-1]['r']:.3f}" if checks and checks[-1]["r"] is not None else "–"
+            cv = f"{checks[-1]['cover']:.3f}" if checks else "–"
             if r is None:
-                L.append(f"| {s.interface} | 0 | 0 | 0 | 0 | 0 | – | – | – | {state} |")
+                L.append(f"| {s.interface} | 0 | 0 | 0 | 0 | 0 | 0 / {2 * phase['B']} | – | – | – | {state} |")
                 continue
-            radius = ", ".join(f"{x['covering_radius']:.3f}" for x in h if "covering_radius" in x) or "–"
-            sil = f"{r['silhouette_mean']:.3f}" if "silhouette_mean" in r else "–"
-            ch_ = f"+{len(r['medoids_added'])}/-{len(r['medoids_gone'])}" if "medoids_added" in r else "–"
+            eff = r.get("effective_in_prefix", 0)
+            nxt = "–" if s.stopped else f"{eff} / {min(phase['M'], (max(2, eff // phase['B'] + 1)) * phase['B'])}"
             L.append(f"| {s.interface} | {r['drawn']} | {r['complete']} | {r['removed']} | {r['discarded']} | "
-                     f"{r['cap_reached']} | {radius} | {sil} | {ch_} | {state} |")
+                     f"{r['cap_reached']} | {nxt} | {fs_txt} | {rr_} | {cv} | {state} |")
         L.append("")
     tmp = os.path.join(root, "STATUS.md.tmp")
     with open(tmp, "w") as fh:
@@ -223,14 +276,17 @@ def write_status(root, out, fams, sets, meta, cores_per_chunk, total_max, pilot,
 
 def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, poll_interval=30,
                         max_no_progress=2, log=print, sleep=time.sleep, max_polls=None):
-    """Campagna di livello 2; con pilot_interface fa solo il pilota su quell'interfaccia ed esce.
-    max_polls (per i test): esce dopo tanti giri, come un'interruzione del processo."""
+    """Campagna della fase 2; con pilot_interface fa solo il pilota su quell'interfaccia ed esce.
+    Senza pilota esce quando ogni interfaccia e' ferma (regola, tetto, a mano o esaurita) e non c'e'
+    nulla in volo, o dopo STOP. max_polls (per i test): esce dopo tanti giri, come un'interruzione."""
     pilot = pilot_interface is not None
     out = cfg.out
     root = os.path.join(out, "level2_pilot" if pilot else "level2")
     os.makedirs(root, exist_ok=True)
     set_cfg = cp.set_cfg(cfg)
-    I, k2, _ = cp.level2_quota(cfg)
+    phase = {k: int(v) for k, v in cfg["CLUSTERING_PHASE2"].items()}
+    stop_f = float(cfg["CLUSTERING_STOP_F"])
+    base_seed, base_draws = int(cfg["CLUSTERING_RANDOM_BASELINE_SEED"]), int(cfg["CLUSTERING_RANDOM_BASELINE_DRAWS"])
     size = int(cfg["clustering_level2_candidates_per_chunk"])
     total_max = int(cfg["CLUSTERING_TOTAL_MAX_CHUNKS"])
     factor = int(cfg["CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR"])
@@ -238,8 +294,9 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
     if pilot:
         pilot_chunks = int(pilot_chunks or cfg["CLUSTERING_LEVEL2_PILOT"]["chunks"])
     meta_path = os.path.join(root, "campaign.json")
-    meta = _read_json(meta_path) or {"started": _now(), "started_epoch": time.time(), "handovers": []}
-    meta.setdefault("starts", []).append({"time": _now(), "pilot_interface": pilot_interface, "k2": k2, "I": I,
+    meta = _read_json(meta_path) or {"started": _now(), "started_epoch": time.time()}
+    meta.setdefault("starts", []).append({"time": _now(), "pilot_interface": pilot_interface, "phase": phase,
+                                          "stop_f": stop_f,
                                           "chunk_size": size, "total_max": total_max,
                                           "draw_attempts_factor": factor, "rule": set_cfg["rule"],
                                           "zero_fraction": set_cfg["zero_fraction"]})
@@ -255,28 +312,13 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
 
     if pilot:
         add_family(pilot_interface.split("__I")[0], [pilot_interface])
-    known = {h["family"] for h in meta.get("handovers", [])}
-
-    def refresh_handover():
-        """Famiglie passate al livello 2 e gia' fissate dal livello 1 entrano; le altre aspettano."""
-        waiting = []
-        for fam in read_name_list(os.path.join(out, HANDOVER_FILE)):
-            if fam in fam_itfs:
-                continue
-            itfs = frozen_interfaces(cfg, fam)
-            if itfs is None:
-                waiting.append(fam)
-                continue
+    else:
+        for fam, itfs in read_parents(out):
             add_family(fam, itfs)
-            if fam not in known:
-                known.add(fam)
-                meta["handovers"].append({"family": fam, "time": _now(), "interfaces": len(itfs)})
-                _write_json(meta_path, meta)
-                log(f"[level2] {fam}: passata al livello 2 con {len(itfs)} interfacce")
-        return waiting
+        log(f"[level2] {len(sets)} parents from {PARENTS_FILE}")
 
     def eligible(s, stops):
-        if s.exhausted or s.open_count() or s.interface in stops or s.family in stops:
+        if s.stopped or s.exhausted or s.open_count() or s.interface in stops or s.family in stops:
             return False
         return not (pilot and len(s.chunks) >= pilot_chunks)
 
@@ -294,17 +336,11 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
                         best = (key, s)
         return best[1] if best else None
 
-    waiting = [] if pilot else refresh_handover()
-    write_status(root, out, fams, sets, meta, cores, total_max, pilot, waiting)
+    write_status(root, out, fams, sets, meta, cores, total_max, pilot, phase)
     polls = 0
     while True:
         stop = (not pilot) and os.path.exists(os.path.join(root, "STOP"))
         stops = set(read_name_list(os.path.join(root, "stop_list")))
-        if not pilot:
-            before = len(fams)
-            waiting = refresh_handover()
-            if len(fams) != before:
-                write_status(root, out, fams, sets, meta, cores, total_max, pilot, waiting)
         if not stop:
             with slots_lock(out):
                 total = open_chunks_on_disk(out)
@@ -314,7 +350,7 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
                         break
                     name = s.open_chunk(size, set_cfg, factor, log=log)
                     if name is None:
-                        write_status(root, out, fams, sets, meta, cores, total_max, pilot, waiting)
+                        write_status(root, out, fams, sets, meta, cores, total_max, pilot, phase)
                         continue
                     total += 1
                     log(f"[level2] opened {name} ({len(s.chunks[name]['ids'])} mutants)")
@@ -332,12 +368,21 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
         in_flight = any(c["job"] is not None for s in sets.values() for c in s.chunks.values())
         if not in_flight:
             if stop:
-                write_status(root, out, fams, sets, meta, cores, total_max, pilot, waiting)
-                log("[level2] stopped")
+                write_status(root, out, fams, sets, meta, cores, total_max, pilot, phase)
+                log("[level2] stopped (STOP)")
                 return sets
-            if pilot and all(len(s.chunks) >= pilot_chunks or s.exhausted for s in sets.values()):
-                write_status(root, out, fams, sets, meta, cores, total_max, pilot, waiting)
+            if pilot and all(len(s.chunks) >= pilot_chunks or s.exhausted or s.stopped for s in sets.values()):
+                write_status(root, out, fams, sets, meta, cores, total_max, pilot, phase)
                 log("[level2] pilot finished")
+                return sets
+            stops_now = set(read_name_list(os.path.join(root, "stop_list")))
+            if not pilot and all(s.stopped or s.exhausted or s.interface in stops_now or s.family in stops_now
+                                 for s in sets.values()):
+                write_status(root, out, fams, sets, meta, cores, total_max, pilot, phase)
+                meta["finished"] = {"time": _now(), "stopped_f": sum(1 for s in sets.values() if s.stopped and s.stopped["reason"] == "f"),
+                                    "stopped_cap": sum(1 for s in sets.values() if s.stopped and s.stopped["reason"] == "cap")}
+                _write_json(meta_path, meta)
+                log("[level2] every interface has stopped: campaign finished")
                 return sets
         polls += 1
         if max_polls is not None and polls > max_polls:
@@ -367,13 +412,17 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
                 if not c["complete"] and c["no_progress"] >= max_no_progress:
                     raise RuntimeError(f"[level2] chunk {name}: {c['no_progress']} submissions without progress "
                                        f"-- check the HPC (container, tools, paths) before resuming")
-                rec = s.record(name, k2, I)
+                was_stopped = s.stopped is not None
+                rec = s.record(name, phase, stop_f, base_seed, base_draws)
                 fetched_any = True
-                if "covering_radius" in rec:
-                    log(f"[level2] {s.interface}: {rec['complete']} complete, k {rec['k']}, silhouette "
-                        f"{rec['silhouette_mean']:.3f}, covering radius {rec['covering_radius']:.3f}")
+                if "last_check" in rec:
+                    lc = rec["last_check"]
+                    log(f"[level2] {s.interface}: {rec['checks_done']} checks, last f {lc['n_far']}/{lc['n_batch']}, "
+                        f"r {lc['r']:.3f}")
+                if s.stopped and not was_stopped:
+                    log(f"[level2] {s.interface}: STOPPED ({s.stopped['reason']}) at {s.stopped['n_effective']} effective")
         if fetched_any:
-            write_status(root, out, fams, sets, meta, cores, total_max, pilot, waiting)
+            write_status(root, out, fams, sets, meta, cores, total_max, pilot, phase)
             _write_json(meta_path, meta)
 
 

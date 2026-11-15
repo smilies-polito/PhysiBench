@@ -30,7 +30,7 @@
 #   - "base" e "container_sif" qui sotto
 #   - assicurarsi che python_tools_path contenga: local_pool_backend.py,
 #     clustering_chunk_worker.py, replicate_rule.py, physiboss.py,
-#     initial_positions.py, simulation_model_protocol.py, postprocess.py (nessuno di questi richiede numpy/scipy,
+#     initial_positions.py, simulation_model_protocol.py, sector_counts.py, postprocess.py (nessuno di questi richiede numpy/scipy,
 #     girano con il python3 gia' presente nel container -- vedi
 #     local_pool_chunk_worker.py, docstring in testa al file)
 
