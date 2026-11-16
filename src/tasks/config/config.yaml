@@ -149,8 +149,9 @@ CLUSTERING_PILOT:
 # + livello 2 + piloti, controllato da entrambe le campagne sotto un lock; il
 # livello 1 tiene anche il suo CLUSTERING_CAMPAIGN_MAX_CHUNKS.
 CLUSTERING_TOTAL_MAX_CHUNKS: 15
-# Mutanti per chunk (un chunk = una sola interfaccia), da rivedere dopo il pilota.
-clustering_level2_candidates_per_chunk: 30
+# Mutanti per chunk (un chunk = una sola interfaccia). 60 dal 2026-11-15: nel pilota 30 mutanti
+# EGFTNF = 10 minuti (il 70 % muore dopo 2 repliche); prostate e' circa 3 volte piu' lenta.
+clustering_level2_candidates_per_chunk: 60
 # Guardia sull'estrazione dei mutanti: al massimo FACTOR x mutanti richiesti di
 # tentativi per chunk; oltre, l'interfaccia e' "estrazione esaurita" e la
 # campagna continua con le altre (regola generale da decidere dopo il pilota).
