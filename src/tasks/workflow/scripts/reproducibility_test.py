@@ -35,6 +35,7 @@ import random
 import shutil
 import sys
 import tempfile
+import time
 
 import yaml
 
@@ -101,6 +102,118 @@ def run_pipeline(root, real_config, overrides, families, levels=2, level1_chunks
         cp.level2_check(cfg, itf)
     cp.clustered_pool(cfg, interfaces)
     return cfg
+
+
+def _level2_chunks(cfg):
+    """{nome del chunk: record} di tutte le interfacce della fase 2 (chunks.json su disco)."""
+    out = {}
+    for itf in os.listdir(os.path.join(cfg.out, "level2")):
+        p = os.path.join(cfg.out, "level2", itf, "sim", "chunks", "chunks.json")
+        if os.path.isfile(p):
+            with open(p) as f:
+                out.update(json.load(f))
+    return out
+
+
+def run_two_accounts(root, real_config, overrides, families, caps=(1, 2)):
+    """Fase 2 su DUE account HPC finti (change two-hpc-accounts-level2), stessi seed della run a un
+    account. Tre avvii della campagna, come tre riavvii veri:
+      a) solo l'account di default (tetto caps[0]), interrotto presto; poi si toglie il campo
+         account da chunks.json (record scritti prima del change, alcuni in volo);
+      b) due account, tetti `caps`; il primo invio di ogni chunk sul secondo account si ferma a meta'
+         (parziale); interrotto;
+      c) due account con il secondo a max_chunks 0, fino alla fine.
+    Ritorna (cfg, problemi)."""
+    cfg = run_pipeline(root, real_config, overrides, families, levels=1)
+    interfaces = [p["interface"] for p in cph.run_phase1(cfg, log=lambda *a: None)]
+    cp.level1_report(cfg)
+    default = cp.default_account_name(cfg)
+    a = ch.LocalRemote(os.path.join(root, "hpc_a"), fake_simulator, workers=6)
+    b = ch.LocalRemote(os.path.join(root, "hpc_b"), fake_simulator, workers=6)
+    problems, submitted, peaks = [], [], {default: 0, "extra": 0}
+    log = lambda *m: submitted.append(" ".join(str(x) for x in m))
+    phase = {"now": "a"}
+
+    def checking_sleep(t):
+        """A ogni giro: chunk in volo per account contro il tetto (in c l'extra ha 0 ma finisce i suoi)."""
+        for acc, cap in ((default, caps[0]), ("extra", caps[1])):
+            n = ccamp.open_chunks_on_disk(cfg.out, acc, default)
+            peaks[acc] = max(peaks[acc], n)
+            if n > cap:
+                problems.append(f"phase {phase['now']}: {n} chunks in flight on {acc}, cap {cap}")
+        time.sleep(t)
+
+    # a) un account, interrotto; poi record "vecchi" senza campo account
+    cl2.run_level2_campaign(cfg, {default: {"remote": a, "cap": caps[0]}}, poll_interval=0.05, log=log,
+                            sleep=checking_sleep, max_polls=1)
+    legacy = {}
+    for itf in os.listdir(os.path.join(cfg.out, "level2")):
+        p = os.path.join(cfg.out, "level2", itf, "sim", "chunks", "chunks.json")
+        if not os.path.isfile(p):
+            continue
+        with open(p) as f:
+            ch_ = json.load(f)
+        for n_, c in ch_.items():
+            c.pop("account", None)
+            legacy[n_] = c["job"] is not None
+        with open(p, "w") as f:
+            json.dump(ch_, f)
+    if not any(legacy.values()):
+        problems.append("phase a: no chunk left in flight, the legacy restart is not exercised")
+    # b) due account; il primo invio di ogni chunk sull'extra si ferma presto (parziale)
+    phase["now"] = "b"
+    b.stop_after_first = {ch._chunk_name("L2_" + itf, i): 3 for itf in interfaces for i in range(20)}
+    two = {default: {"remote": a, "cap": caps[0]}, "extra": {"remote": b, "cap": caps[1]}}
+    cl2.run_level2_campaign(cfg, two, poll_interval=0.05, log=log, sleep=checking_sleep, max_polls=6)
+    extra_after_b = {n_ for n_, c in _level2_chunks(cfg).items() if c.get("account") == "extra"}
+    status = os.path.join(cfg.out, "level2", "STATUS.md")
+
+    def status_line():
+        with open(status) as f:
+            return next((ln.strip() for ln in f if ln.startswith("Chunk in volo per account:")), None)
+    line_b = status_line()
+    if not line_b or f"{default} " not in line_b or f" su {caps[0]}" not in line_b or f"extra " not in line_b:
+        problems.append(f"phase b: STATUS.md per-account line wrong: {line_b!r}")
+    # c) extra a max_chunks 0: niente chunk nuovi li', quelli in volo si seguono fino alla fine
+    phase["now"] = "c"
+    two["extra"]["cap"] = 0
+    cl2.run_level2_campaign(cfg, two, poll_interval=0.05, log=log, sleep=checking_sleep)
+    final = _level2_chunks(cfg)
+    line_c = status_line()
+    want = f"Chunk in volo per account: {default} {ccamp.open_chunks_on_disk(cfg.out, default, default)} su {caps[0]}, " \
+           f"extra {ccamp.open_chunks_on_disk(cfg.out, 'extra', default)} su 0"
+    if line_c != want:
+        problems.append(f"phase c: STATUS.md per-account line {line_c!r}, expected {want!r}")
+    extra_final = {n_ for n_, c in final.items() if c.get("account") == "extra"}
+    # verifiche
+    acc_of = {}
+    for line in submitted:
+        if line.startswith("[level2] submitted "):
+            n_ = line.split()[2]
+            acc = line.rsplit("account ", 1)[1].rstrip(")")
+            if acc_of.setdefault(n_, acc) != acc:
+                problems.append(f"{n_}: submitted on {acc_of[n_]} and on {acc}")
+    for n_, was_in_flight in legacy.items():
+        if acc_of.get(n_, default) != default or final[n_].get("account") not in (None, default):
+            problems.append(f"{n_}: legacy chunk not on the default account")
+    if not extra_after_b:
+        problems.append("phase b: no chunk on the extra account")
+    if peaks[default] < caps[0] or peaks["extra"] < caps[1]:
+        problems.append(f"caps never reached ({peaks}), the limits are not exercised")
+    if extra_final != extra_after_b:
+        problems.append(f"phase c: new chunks on the extra account at max_chunks 0: {sorted(extra_final - extra_after_b)}")
+    resub = [n_ for n_ in extra_final if final[n_]["submissions"] >= 2]
+    if not resub:
+        problems.append("no partial chunk resubmitted on the extra account")
+    if not all(c["complete"] for c in final.values()):
+        problems.append("some chunk is not complete at the end")
+    print(f"two accounts: {len(final)} level-2 chunks, {len(final) - len(extra_final)} on {default}, "
+          f"{len(extra_final)} on extra ({len(resub)} resubmitted there), {sum(legacy.values())} legacy in flight, "
+          f"peaks {peaks}; status: {line_c}")
+    for itf in interfaces:
+        cp.level2_check(cfg, itf)
+    cp.clustered_pool(cfg, interfaces)
+    return cfg, problems
 
 
 # file della campagna con orari o che dipendono dall'ordine in cui finiscono i chunk
@@ -217,6 +330,19 @@ def main():
         for sub in ("output", "data"):
             n, diffs = compare_trees(roots[0], roots[1], sub)
             print(f"{sub}: {n} files compared, {len(diffs)} different")
+            for d in diffs[:20]:
+                print("   DIFF", d)
+            ok &= not diffs
+        # due account HPC (change two-hpc-accounts-level2): stessi risultati della run a un account
+        r4 = os.path.join(tmp, "run4")
+        print(f"=== two accounts in {r4}")
+        _, problems2 = run_two_accounts(r4, args.config, small, args.families)
+        for pr in problems2[:20]:
+            print("   PROBLEM", pr)
+        ok &= not problems2
+        for sub in ("output", "data"):
+            n, diffs = compare_trees(roots[0], r4, sub)
+            print(f"two accounts vs one, {sub}: {n} files compared, {len(diffs)} different")
             for d in diffs[:20]:
                 print("   DIFF", d)
             ok &= not diffs

@@ -22,6 +22,11 @@ client (daredevil), in uno screen:
   ferme (o esaurite) e non c'e' nulla in volo.
 - Limite TOTALE di chunk in volo (CLUSTERING_TOTAL_MAX_CHUNKS), livello 1 + livello 2 + piloti,
   contato dal disco sotto un lock condiviso con la campagna di livello 1.
+- Piu' account HPC (change two-hpc-accounts-level2): oltre al default (remote_url, tetto
+  CLUSTERING_TOTAL_MAX_CHUNKS), gli account di CLUSTERING_L2_EXTRA_ACCOUNTS, ciascuno col suo tetto.
+  Un chunk nuovo va all'account con piu' posti liberi (a parita', l'ordine del config), il campo
+  "account" di chunks.json lo lega a quell'account per sempre (risottomissioni, squeue, scarico);
+  senza campo e' il default. All'avvio si confrontano gli sha256 dei file che decidono i risultati.
 - Posti a turno fra le famiglie, poi fra le interfacce di ciascuna (ordine delle scelte di fase 1).
 - Freni a mano (non sostituiscono la regola): level2/STOP ferma tutto; level2/stop_list (famiglie
   o interfacce, una per riga) ferma quelle, segnate come fermate a mano. I chunk in volo finiscono
@@ -86,8 +91,10 @@ class InterfaceSet:
     def draw(self):
         return _read_json(os.path.join(self.dir, "draw.json"), {}) or {}
 
-    def open_chunk(self, size, set_cfg, attempts_factor, log=print):
-        """Nuovo chunk con i prossimi mutanti non assegnati; None (e interfaccia esaurita) se la guardia scatta."""
+    def open_chunk(self, size, set_cfg, attempts_factor, log=print, account=None):
+        """Nuovo chunk con i prossimi mutanti non assegnati; None (e interfaccia esaurita) se la guardia scatta.
+        account: l'account HPC su cui il chunk partira' e restera' (change two-hpc-accounts-level2);
+        None = nessun campo, cioe' l'account di default."""
         start = self.assigned()
         rec = cp.mutant_draw(self.cfg, self.interface, self.dir, start + size, max_attempts=attempts_factor * size)
         if len(rec["candidates"]) < start + size:
@@ -105,6 +112,8 @@ class InterfaceSet:
         ch._prepare_chunk(local, name, part, set_cfg)
         self.chunks[name] = {"ids": [c["id"] for c in part], "shipped": False, "job": None, "complete": False,
                              "submissions": 0, "no_progress": 0, "sims_seen": 0, "opened_at": _now()}
+        if account is not None:
+            self.chunks[name]["account"] = account
         self.save()
         return name
 
@@ -206,11 +215,14 @@ def read_parents(out):
     return [(f, fams[f]) for f in order]
 
 
-def write_status(root, out, fams, sets, meta, cores_per_chunk, total_max, pilot, phase):
-    """STATUS.md in italiano: testa, poi per famiglia un riassunto e una riga per interfaccia."""
+def write_status(root, out, fams, sets, meta, cores_per_chunk, caps, pilot, phase, default):
+    """STATUS.md in italiano: testa, poi per famiglia un riassunto e una riga per interfaccia.
+    caps: account -> tetto, in ordine (default per primo; change two-hpc-accounts-level2)."""
     now = time.time()
     mine = sum(s.open_count() for s in sets.values())
     total = open_chunks_on_disk(out)
+    total_max = sum(caps.values())
+    per_account = ", ".join(f"{a} {open_chunks_on_disk(out, a, default)} su {cap}" for a, cap in caps.items())
     sims = sum(s.sims_done() for s in sets.values())
     hours = max(1e-9, (now - meta["started_epoch"]) / 3600)
     stops = read_name_list(os.path.join(root, "stop_list"))
@@ -226,6 +238,7 @@ def write_status(root, out, fams, sets, meta, cores_per_chunk, total_max, pilot,
          f"{phase['M']}, stop se f < {meta['starts'][-1]['stop_f']}  ",
          f"Chunk della fase 2 in volo: {mine} ({mine * cores_per_chunk} core)  ",
          f"Chunk in volo in totale (livello 1 + livello 2 + piloti): {total} su {total_max}  ",
+         f"Chunk in volo per account: {per_account}  ",
          f"Simulazioni fatte: {sims}; in media circa {sims / hours:.0f} all'ora dall'inizio  ",
          f"Interfacce: {len(sets)}; ferme per f {n_f}, al tetto {n_cap}, a mano {n_man}, estrazione esaurita {n_ex}, "
          f"in corso {len(sets) - n_f - n_cap - n_man - n_ex}  ",
@@ -278,7 +291,10 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
                         max_no_progress=2, log=print, sleep=time.sleep, max_polls=None):
     """Campagna della fase 2; con pilot_interface fa solo il pilota su quell'interfaccia ed esce.
     Senza pilota esce quando ogni interfaccia e' ferma (regola, tetto, a mano o esaurita) e non c'e'
-    nulla in volo, o dopo STOP. max_polls (per i test): esce dopo tanti giri, come un'interruzione."""
+    nulla in volo, o dopo STOP. max_polls (per i test): esce dopo tanti giri, come un'interruzione.
+    remote: un solo remote (account di default, tetto CLUSTERING_TOTAL_MAX_CHUNKS) oppure, change
+    two-hpc-accounts-level2, gli account di clustering_pipeline.make_remotes: nome -> {"remote", "cap"},
+    default per primo. Il pilota usa solo l'account di default."""
     pilot = pilot_interface is not None
     out = cfg.out
     root = os.path.join(out, "level2_pilot" if pilot else "level2")
@@ -293,14 +309,28 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
     cores = int(cfg.c.get("CLUSTERING_CHUNK_CORES", 32))
     if pilot:
         pilot_chunks = int(pilot_chunks or cfg["CLUSTERING_LEVEL2_PILOT"]["chunks"])
+    default = cp.default_account_name(cfg)
+    accounts = dict(remote) if isinstance(remote, dict) else {default: {"remote": remote, "cap": total_max}}
+    if next(iter(accounts)) != default:
+        raise ValueError(f"[level2] the first account must be the default one ({default}), got {list(accounts)}")
+    if pilot:
+        accounts = {default: accounts[default]}
+    caps = {a: int(v["cap"]) for a, v in accounts.items()}
     meta_path = os.path.join(root, "campaign.json")
     meta = _read_json(meta_path) or {"started": _now(), "started_epoch": time.time()}
     meta.setdefault("starts", []).append({"time": _now(), "pilot_interface": pilot_interface, "phase": phase,
                                           "stop_f": stop_f,
-                                          "chunk_size": size, "total_max": total_max,
+                                          "chunk_size": size, "total_max": total_max, "accounts": caps,
                                           "draw_attempts_factor": factor, "rule": set_cfg["rule"],
                                           "zero_fraction": set_cfg["zero_fraction"]})
     _write_json(meta_path, meta)
+
+    def account_of(c):
+        """Account di un chunk: il campo account, o il default per i chunk scritti prima del change."""
+        return c.get("account", default)
+
+    def remote_of(c):
+        return accounts[account_of(c)]["remote"]
 
     sets, fams, fam_itfs = {}, [], {}
 
@@ -316,6 +346,14 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
         for fam, itfs in read_parents(out):
             add_family(fam, itfs)
         log(f"[level2] {len(sets)} parents from {PARENTS_FILE}")
+    # un chunk su un account non (piu') configurato andrebbe perso in silenzio: meglio fermarsi subito
+    unknown = [(name, account_of(c)) for s in sets.values() for name, c in s.chunks.items()
+               if account_of(c) not in accounts]
+    if unknown:
+        raise RuntimeError(f"[level2] chunks on accounts that are not configured: {unknown[:5]}"
+                           f"{' ...' if len(unknown) > 5 else ''} -- add the account back "
+                           f"(CLUSTERING_L2_EXTRA_ACCOUNTS, max_chunks 0 to drain it) before resuming")
+    log(f"[level2] accounts: " + ", ".join(f"{a} (cap {cap})" for a, cap in caps.items()))
 
     def eligible(s, stops):
         if s.stopped or s.exhausted or s.open_count() or s.interface in stops or s.family in stops:
@@ -336,49 +374,55 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
                         best = (key, s)
         return best[1] if best else None
 
-    write_status(root, out, fams, sets, meta, cores, total_max, pilot, phase)
+    write_status(root, out, fams, sets, meta, cores, caps, pilot, phase, default)
     polls = 0
     while True:
         stop = (not pilot) and os.path.exists(os.path.join(root, "STOP"))
         stops = set(read_name_list(os.path.join(root, "stop_list")))
         if not stop:
             with slots_lock(out):
-                total = open_chunks_on_disk(out)
-                while total < total_max:
+                # posti liberi per account, contati dal disco (livello 1 e piloti stanno sul default)
+                free = {a: cap - open_chunks_on_disk(out, a, default) for a, cap in caps.items()}
+                while True:
+                    acc = max(free, key=free.get)       # piu' posti liberi; a parita' l'ordine del config
+                    if free[acc] <= 0:
+                        break
                     s = next_eligible(stops)
                     if s is None:
                         break
-                    name = s.open_chunk(size, set_cfg, factor, log=log)
+                    name = s.open_chunk(size, set_cfg, factor, log=log, account=acc)
                     if name is None:
-                        write_status(root, out, fams, sets, meta, cores, total_max, pilot, phase)
+                        write_status(root, out, fams, sets, meta, cores, caps, pilot, phase, default)
                         continue
-                    total += 1
-                    log(f"[level2] opened {name} ({len(s.chunks[name]['ids'])} mutants)")
+                    free[acc] -= 1
+                    log(f"[level2] opened {name} ({len(s.chunks[name]['ids'])} mutants, account {acc})")
         for s in sets.values():
             for name, c in s.chunks.items():
                 if c["job"] is None and not c["complete"]:
+                    rem = remote_of(c)                 # sempre l'account del chunk, anche per i parziali
                     if not c["shipped"]:
-                        remote.ship(os.path.join(s.sim, "chunks", name, "payload"), name)
+                        rem.ship(os.path.join(s.sim, "chunks", name, "payload"), name)
                         c["shipped"] = True
-                    c["job"] = remote.submit(name)
+                    c["job"] = rem.submit(name)
                     c["submissions"] += 1
                     c["submitted_at"] = time.time()
                     s.save()
-                    log(f"[level2] submitted {name} (submission {c['submissions']}, job {c['job']})")
+                    log(f"[level2] submitted {name} (submission {c['submissions']}, job {c['job']}, "
+                        f"account {account_of(c)})")
         in_flight = any(c["job"] is not None for s in sets.values() for c in s.chunks.values())
         if not in_flight:
             if stop:
-                write_status(root, out, fams, sets, meta, cores, total_max, pilot, phase)
+                write_status(root, out, fams, sets, meta, cores, caps, pilot, phase, default)
                 log("[level2] stopped (STOP)")
                 return sets
             if pilot and all(len(s.chunks) >= pilot_chunks or s.exhausted or s.stopped for s in sets.values()):
-                write_status(root, out, fams, sets, meta, cores, total_max, pilot, phase)
+                write_status(root, out, fams, sets, meta, cores, caps, pilot, phase, default)
                 log("[level2] pilot finished")
                 return sets
             stops_now = set(read_name_list(os.path.join(root, "stop_list")))
             if not pilot and all(s.stopped or s.exhausted or s.interface in stops_now or s.family in stops_now
                                  for s in sets.values()):
-                write_status(root, out, fams, sets, meta, cores, total_max, pilot, phase)
+                write_status(root, out, fams, sets, meta, cores, caps, pilot, phase, default)
                 meta["finished"] = {"time": _now(), "stopped_f": sum(1 for s in sets.values() if s.stopped and s.stopped["reason"] == "f"),
                                     "stopped_cap": sum(1 for s in sets.values() if s.stopped and s.stopped["reason"] == "cap")}
                 _write_json(meta_path, meta)
@@ -391,10 +435,10 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
         fetched_any = False
         for s in sets.values():
             for name, c in s.chunks.items():
-                if c["job"] is None or remote.alive(c["job"]) is not False:
+                if c["job"] is None or remote_of(c).alive(c["job"]) is not False:
                     continue
                 tar = os.path.join(s.sim, "chunks", name, "clustering.tar")
-                fetched = remote.fetch(name, tar)
+                fetched = remote_of(c).fetch(name, tar)
                 summary = ch._merge_tar(tar, s.sim) if fetched else None
                 c["job"] = None
                 sims, statuses = ch._chunk_progress(s.sim, c["ids"])
@@ -422,8 +466,53 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
                 if s.stopped and not was_stopped:
                     log(f"[level2] {s.interface}: STOPPED ({s.stopped['reason']}) at {s.stopped['n_effective']} effective")
         if fetched_any:
-            write_status(root, out, fams, sets, meta, cores, total_max, pilot, phase)
+            write_status(root, out, fams, sets, meta, cores, caps, pilot, phase, default)
             _write_json(meta_path, meta)
+
+
+def _account_manifest(remote, timeout=600):
+    """Problemi e sha256 dei file che decidono i risultati, nella cartella base di un account HPC:
+    script del pool, tools/ (senza __pycache__), config_template/, container.sif. Ritorna
+    (mancanti, {percorso relativo: sha256})."""
+    script = remote.script
+    cmd = (f"cd {remote.base} || exit 3; "
+           f"for d in jobs results logs; do test -d $d || echo MISSING $d; done; "
+           f"test -f {script} || echo MISSING {script}; "
+           f"test -f container.sif || echo MISSING container.sif; "
+           f"{{ find {script} tools config_template -path '*/__pycache__' -prune -o -type f -print0 2>/dev/null "
+           f"| LC_ALL=C sort -z | xargs -0 -r sha256sum; test -f container.sif && sha256sum container.sif; }}")
+    out = remote._ssh(cmd, timeout=timeout)
+    missing, hashes = [], {}
+    for line in out.splitlines():
+        if line.startswith("MISSING "):
+            missing.append(line.split(" ", 1)[1])
+        elif len(line) > 66 and line[64:66] == "  ":
+            hashes[line[66:]] = line[:64]
+    return missing, hashes
+
+
+def preflight_accounts(accounts, default, log=print, manifest=_account_manifest):
+    """Prima di partire (change two-hpc-accounts-level2, design D5): ogni account aggiuntivo deve
+    avere jobs/, results/, logs/, lo script e il container, e gli stessi sha256 dell'account di
+    default per script, tools/, config_template/ e container.sif. Altrimenti RuntimeError con il
+    primo file che non torna. La sandbox non si controlla: si ricostruisce solo dal .sif."""
+    if len(accounts) < 2:
+        return
+    ref_missing, ref = manifest(accounts[default]["remote"])
+    if ref_missing or not ref:
+        raise RuntimeError(f"[level2] preflight: default account {default}: missing {ref_missing or 'every file'}")
+    for name, a in accounts.items():
+        if name == default:
+            continue
+        missing, got = manifest(a["remote"])
+        if missing:
+            raise RuntimeError(f"[level2] preflight: account {name}: missing {', '.join(missing)}")
+        for path in sorted(set(ref) | set(got)):
+            if ref.get(path) != got.get(path):
+                what = ("missing" if path not in got else "extra" if path not in ref else "different sha256")
+                raise RuntimeError(f"[level2] preflight: account {name}: {path} {what} "
+                                   f"(compared with {default})")
+        log(f"[level2] preflight: account {name} ok ({len(got)} files identical to {default})")
 
 
 def main():
@@ -440,7 +529,10 @@ def main():
         family, base = cp.find_interface_base(cfg, args.interface)
         if not os.path.isfile(base + ".bnd"):
             ap.error(f"{base}.bnd not found: is {args.interface} a level-1 interface?")
-    run_level2_campaign(cfg, cp.make_remote(cfg), pilot_interface=args.interface if args.pilot else None,
+    accounts = cp.make_remotes(cfg)
+    if not args.pilot:
+        preflight_accounts(accounts, cp.default_account_name(cfg))
+    run_level2_campaign(cfg, accounts, pilot_interface=args.interface if args.pilot else None,
                         pilot_chunks=args.chunks, poll_interval=float(cfg["local_pool_poll_interval"]))
 
 

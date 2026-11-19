@@ -74,18 +74,21 @@ def slots_lock(out_dir):
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def open_chunks_on_disk(out_dir):
+def open_chunks_on_disk(out_dir, account=None, default_account=None):
     """Chunk non completi su disco in tutte le campagne e i piloti (level1, level1_pilot, level2,
     level2_pilot): out_dir/*/*/sim/chunks/chunks.json. chunks.json si scrive con tmp + rename.
     Una campagna ferma (file STOP nella sua cartella, es. level1/STOP) non risottomette i suoi
     chunk incompleti: quelli senza job in volo non contano (change budget-batch-maxmin-selection:
-    i chunk del livello 1 lasciati a meta' il 2026-11-12 occupavano 6 posti su 15)."""
+    i chunk del livello 1 lasciati a meta' il 2026-11-12 occupavano 6 posti su 15).
+    Con account (change two-hpc-accounts-level2) conta solo i chunk di quell'account: un chunk senza
+    campo "account" (livello 1, piloti, livello 2 prima del change) e' dell'account di default."""
     n = 0
     for path in glob.glob(os.path.join(out_dir, "*", "*", "sim", "chunks", "chunks.json")):
         campaign_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(path))))
         stopped = os.path.exists(os.path.join(campaign_root, "STOP"))
         n += sum(1 for c in (_read_json(path, {}) or {}).values()
-                 if not c.get("complete") and not (stopped and c.get("job") is None))
+                 if not c.get("complete") and not (stopped and c.get("job") is None)
+                 and (account is None or c.get("account", default_account) == account))
     return n
 
 

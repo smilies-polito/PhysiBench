@@ -104,6 +104,54 @@ def make_remote(cfg):
                         cfg["clustering_remote_base"], time_limit=cfg.c.get("CLUSTERING_CHUNK_TIME_LIMIT"))
 
 
+def default_account_name(cfg):
+    """Nome dell'account di default: la parte utente di remote_url (es. rsmeriglio)."""
+    return str(cfg["remote_url"]).split("@")[0]
+
+
+def extra_accounts(cfg):
+    """Account aggiuntivi della fase 2 (change two-hpc-accounts-level2, design D1), validati:
+    lista di {name, remote_url, remote_base, max_chunks}. Vuota se la chiave manca o e' vuota.
+    max_chunks e' obbligatorio, intero >= 0 (0 = nessun chunk nuovo, quelli in volo si seguono)."""
+    entries = cfg.c.get("CLUSTERING_L2_EXTRA_ACCOUNTS") or []
+    if not isinstance(entries, list):
+        raise ValueError("CLUSTERING_L2_EXTRA_ACCOUNTS must be a list of accounts")
+    default = default_account_name(cfg)
+    seen, out = {default}, []
+    for i, e in enumerate(entries):
+        where = f"CLUSTERING_L2_EXTRA_ACCOUNTS[{i}]"
+        if not isinstance(e, dict):
+            raise ValueError(f"{where}: expected a mapping, got {e!r}")
+        for k in ("name", "remote_url", "remote_base", "max_chunks"):
+            if e.get(k) in (None, ""):
+                raise ValueError(f"{where}: missing {k}")
+        name, cap = str(e["name"]), e["max_chunks"]
+        where = f"{where} ({name})"
+        if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
+            raise ValueError(f"{where}: max_chunks must be an integer >= 0, got {cap!r}")
+        if name in seen:
+            raise ValueError(f"{where}: name already used (the default account is {default!r})")
+        seen.add(name)
+        out.append({"name": name, "remote_url": str(e["remote_url"]),
+                    "remote_base": str(e["remote_base"]).rstrip("/"), "max_chunks": cap})
+    return out
+
+
+def make_remotes(cfg):
+    """Account della fase 2 in ordine (default per primo): nome -> {"remote", "cap"}.
+    Default: le chiavi di sempre e CLUSTERING_TOTAL_MAX_CHUNKS; aggiuntivi: remote_base/jobs e
+    remote_base/results, stesso script e stesso limite di tempo."""
+    accounts = {default_account_name(cfg): {"remote": make_remote(cfg),
+                                            "cap": int(cfg["CLUSTERING_TOTAL_MAX_CHUNKS"])}}
+    for e in extra_accounts(cfg):
+        base = e["remote_base"]
+        accounts[e["name"]] = {"remote": ch.SshRemote(e["remote_url"], f"{base}/jobs", f"{base}/results",
+                                                      cfg["clustering_pool_script_name"], base,
+                                                      time_limit=cfg.c.get("CLUSTERING_CHUNK_TIME_LIMIT")),
+                               "cap": e["max_chunks"]}
+    return accounts
+
+
 def _json(path, payload):
     cc.write_json(path, payload)
 

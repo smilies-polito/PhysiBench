@@ -167,6 +167,21 @@ clustering_remote_base: "/home/rsmeriglio/repo/PhysiBench_new_submission"
 clustering_pool_script_name: "clustering_pool_job.sh"
 clustering_remote_jobs_path: "/home/rsmeriglio/repo/PhysiBench_new_submission/jobs"
 clustering_remote_results_path: "/home/rsmeriglio/repo/PhysiBench_new_submission/results"
+# Account HPC aggiuntivi, SOLO per la campagna della fase 2 (change two-hpc-accounts-level2).
+# L'account di default resta quello sopra (remote_url, clustering_remote_*), con
+# CLUSTERING_TOTAL_MAX_CHUNKS come tetto; livello 1 e piloti usano solo quello.
+# Ogni account aggiuntivo ha la sua cartella base (jobs/, results/, logs/, stesso
+# container, tools, config_template e script, controllati con sha256 all'avvio) e il suo
+# tetto max_chunks (obbligatorio, intero >= 0; 0 = nessun chunk nuovo, quelli in volo
+# si seguono fino alla fine). Un chunk resta sempre sull'account dove e' partito.
+# smilies: autorizzato dall'utente il 2026-11-19 solo per questa campagna; tetto 15
+# deciso dall'utente lo stesso giorno. Lista vuota o assente = solo l'account di default.
+# Attivo dal 2026-11-19 (passo 5.1 della change); la campagna lo legge solo all'avvio.
+CLUSTERING_L2_EXTRA_ACCOUNTS:
+  - name: smilies
+    remote_url: "smilies@hpc-legionlogin.polito.it"
+    remote_base: "/home/smilies/smeriglio/PhysiBench_new_submission"
+    max_chunks: 15
 
 #--------------------------------------------------#
 # Sensitivity Analysis / Sampling                  #
