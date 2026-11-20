@@ -220,7 +220,8 @@ def run_chunk_sizes(root, real_config, overrides, families, plan, kill_first=Fal
     """Fase 2 con chunk di dimensioni diverse (change level2-bigger-chunks), stessi seed della run di
     riferimento. plan: lista di (override della fase 2, max_polls), un avvio della campagna per voce,
     come riavvii veri (max_polls None = fino alla fine). kill_first: il primo invio di ogni chunk c000
-    si ferma a meta' senza summary.json, come un taglio per walltime. Ritorna cfg."""
+    si ferma a meta' senza summary.json, come un taglio per walltime. Ritorna (cfg, remote): remote.submissions
+    sono gli invii con il loro limite (change level2-time-limit-by-family)."""
     cfg = run_pipeline(root, real_config, overrides, families, levels=1)
     interfaces = [p["interface"] for p in cph.run_phase1(cfg, log=lambda *a: None)]
     cp.level1_report(cfg)
@@ -228,6 +229,7 @@ def run_chunk_sizes(root, real_config, overrides, families, plan, kill_first=Fal
                             kill_first={f"L2_{itf}__c000": 5 for itf in interfaces} if kill_first else None)
     for extra, max_polls in plan:
         cfg.c.update(extra)
+        remote.time_limit = cp.level2_time_limit(cfg)        # come make_remotes per gli account veri
         cl2.run_level2_campaign(cfg, remote, poll_interval=0.05, log=lambda *a: None, max_polls=max_polls)
         if max_polls is not None:
             # come un Ctrl-C: si aspettano i job locali ancora in corso, che restano "in volo" su disco
@@ -236,7 +238,32 @@ def run_chunk_sizes(root, real_config, overrides, families, plan, kill_first=Fal
     for itf in interfaces:
         cp.level2_check(cfg, itf)
     cp.clustered_pool(cfg, interfaces)
-    return cfg
+    return cfg, remote
+
+
+def check_time_limits(cfg, remote, limit_by_family, default_limit):
+    """Limite per famiglia (change level2-time-limit-by-family): ogni invio, reinvii compresi, ha il limite
+    della sua famiglia o quello di default, e il record del chunk lo riporta. Ritorna i problemi."""
+    problems = []
+    chunks = _level2_chunks(cfg)
+    counts = {}
+    for name, limit in remote.submissions:
+        fam = name[len("L2_"):].split("__I")[0]
+        want = limit_by_family.get(fam, default_limit)
+        counts[name] = counts.get(name, 0) + 1
+        if limit != want:
+            problems.append(f"{name}: submitted with {limit}, expected {want}")
+    for name, c in chunks.items():
+        fam = name[len("L2_"):].split("__I")[0]
+        if c.get("time_limit") != limit_by_family.get(fam, default_limit):
+            problems.append(f"{name}: record time_limit {c.get('time_limit')}")
+    resub = [n_ for n_, k in counts.items() if k > 1]
+    mapped_resub = [n_ for n_ in resub if n_[len("L2_"):].split("__I")[0] in limit_by_family]
+    if not mapped_resub:
+        problems.append(f"no resubmission of a chunk of {sorted(limit_by_family)} was checked")
+    print(f"time limits: {len(remote.submissions)} submissions, {len(resub)} chunks resubmitted "
+          f"({len(mapped_resub)} of the mapped base model), {len(problems)} problems")
+    return problems
 
 
 def _read_lines(path, drop=("time",)):
@@ -378,13 +405,21 @@ def check_timing_and_sizes(cfg, size_by_family, default_size):
 
 
 def check_config_errors(cfg):
-    """Errori di config della change level2-bigger-chunks: la campagna non deve partire."""
+    """Errori di config delle change level2-bigger-chunks e level2-time-limit-by-family: la campagna
+    non deve partire."""
     problems = []
     bad = [{"CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY": {"no_such_family": 5}},
            {"CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY": {cfg["CLUSTERING_FAMILIES"][0]: 0}},
            {"clustering_level2_candidates_per_chunk": "12"},
            {"CLUSTERING_L2_DRAW_BLOCK": 0}]
-
+    # change level2-time-limit-by-family
+    fam0 = cfg["CLUSTERING_FAMILIES"][0]
+    bad += [{"CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY": {"no_such_family": "02:00:00"}},
+            {"CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY": {fam0: "6h"}},
+            {"CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY": {fam0: "25:00:00"}},
+            {"CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY": {fam0: "6:75:00"}},
+            {"CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY": {fam0: 21600}},
+            {"CLUSTERING_L2_CHUNK_TIME_LIMIT": "6h"}]
     for b in bad:
         saved = {k: cfg.c.get(k) for k in b}
         cfg.c.update(b)
@@ -499,6 +534,8 @@ def main():
     small = {"CLUSTERING_M_FACTOR": 2, "clustering_candidates_per_chunk": 8, "CLUSTERING_CAMPAIGN_MAX_CHUNKS": 3,
              "CLUSTERING_TOTAL_MAX_CHUNKS": 3, "clustering_level2_candidates_per_chunk": 4,
              "CLUSTERING_L2_DRAW_BLOCK": 4,
+             # le mappe per famiglia della config vera nominano famiglie che il test non ha
+             "CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY": {}, "CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY": {},
              "CLUSTERING_PHASE1": {"N": 3, "B": 4, "M": 16}, "CLUSTERING_PHASE2": {"N": 2, "B": 4, "M": 12}}
     small["CLUSTERING_FAMILIES"] = list(args.families)
     tmp = tempfile.mkdtemp(prefix="physibench_repro_")
@@ -536,20 +573,27 @@ def main():
         # chunk piu' grossi (change level2-bigger-chunks): stessi risultati con chunk da 12, con chunk
         # da 4 e poi da 12 dopo un riavvio, con un taglio per walltime al primo invio e una dimensione
         # diversa per una famiglia; guardia dell'estrazione, tempi ed errori di config
-        fam_b = args.families[-1]
+        # limite per famiglia (change level2-time-limit-by-family): run5 con un limite per fam_b, run6 con
+        # limiti diversi prima e dopo il riavvio; i risultati non devono cambiare
+        fam_a, fam_b = args.families[0], args.families[-1]
         plans = {"run5": ([({"clustering_level2_candidates_per_chunk": 12,
-                             "CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY": {fam_b: 8}}, None)], True),
-                 "run6": ([({"clustering_level2_candidates_per_chunk": 4}, 3),
-                           ({"clustering_level2_candidates_per_chunk": 12}, None)], False)}
+                             "CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY": {fam_b: 8},
+                             "CLUSTERING_L2_CHUNK_TIME_LIMIT": "06:00:00",
+                             "CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY": {fam_b: "02:15:00"}}, None)], True),
+                 "run6": ([({"clustering_level2_candidates_per_chunk": 4,
+                             "CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY": {fam_a: "01:00:00"}}, 3),
+                           ({"clustering_level2_candidates_per_chunk": 12,
+                             "CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY": {fam_b: "03:00:00"}}, None)], False)}
         for name, (plan, kill) in plans.items():
             r = os.path.join(tmp, name)
             print(f"=== chunk sizes {plan} (walltime cut: {kill}) in {r}")
-            cfg_r = run_chunk_sizes(r, args.config, small, args.families, plan, kill_first=kill)
+            cfg_r, remote_r = run_chunk_sizes(r, args.config, small, args.families, plan, kill_first=kill)
             problems_r = compare_level2(roots[0], r)
             n, diffs = compare_trees(roots[0], r, "data")
             problems_r += [f"data/{d} differs" for d in diffs]
             if name == "run5":
                 problems_r += check_timing_and_sizes(cfg_r, {fam_b: 8}, 12)
+                problems_r += check_time_limits(cfg_r, remote_r, {fam_b: "02:15:00"}, "06:00:00")
                 problems_r += check_config_errors(cfg_r)
                 itf = sorted(os.listdir(os.path.join(cfg_r.out, "level2")))
                 itf = [d for d in itf if os.path.isdir(os.path.join(cfg_r.out, "level2", d))][0]

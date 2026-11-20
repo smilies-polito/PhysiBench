@@ -172,9 +172,29 @@ CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR: 100
 #   dimensione del chunk. 60 = esattamente l'estrazione fatta finora (chunk da 60).
 # Attivi dal 2026-11-19 (passo 5.3 della change); la campagna li legge solo all'avvio.
 # Rollback: 60 mutanti, togliere la mappa e CLUSTERING_L2_CHUNK_TIME_LIMIT, riavviare.
-CLUSTERING_L2_CHUNK_TIME_LIMIT: "12:00:00"
+# 2026-11-20: con 12 h i job partivano ~2.5/h (contro 9.3/h con 2 h): non entrano nei buchi del
+# backfill (fairshare basso, priorita' sotto gli altri utenti). Da qui: 90 mutanti per macrophage e
+# prostate_cancer, 180 per le altre; prima 12 h e prostate_cancer 150.
+# - CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY (change level2-time-limit-by-family): limite SLURM per
+#   famiglia, scelto a ogni invio (anche i reinvii); le famiglie non elencate usano
+#   CLUSTERING_L2_CHUNK_TIME_LIMIT. Valori (design D3): p99.5 della durata stimata ricampionando i
+#   chunk misurati, + >= 10 min (5 min di segnale e la raccolta), arrotondato al quarto d'ora:
+#   EGFTNF 1.8 h, cell_cycle 2.0, tnf_cell_fate 2.4 (solo 10 campioni: margine in piu'), drosophila 4.3,
+#   gastric_cancer 5.5, prostate_cancer (90) 6.5, macrophage (90) 7.0. Formato "HH:MM:SS" tra
+#   virgolette (senza, YAML lo legge come numero), al massimo 24:00:00.
+#   Rollback: togliere la mappa e riavviare.
+CLUSTERING_L2_CHUNK_TIME_LIMIT: "06:00:00"
+CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY:
+  EGFTNF: "02:15:00"
+  cell_cycle: "02:30:00"
+  tnf_cell_fate: "03:00:00"
+  drosophila: "04:45:00"
+  gastric_cancer: "06:00:00"
+  prostate_cancer: "07:00:00"
+  macrophage: "07:30:00"
 CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY:
-  prostate_cancer: 150
+  prostate_cancer: 90
+  macrophage: 90
 CLUSTERING_L2_DRAW_BLOCK: 60
 # Pilota del livello 2: chunk sull'interfaccia data con --interface, regola vera,
 # in output/clustering/level2_pilot/.

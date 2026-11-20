@@ -46,8 +46,11 @@ class SshRemote:
         # job corti entrano nei buchi dello scheduler (change level1-campaign-hoad-capped).
         self.time_limit = time_limit
 
-    def sbatch_command(self, name):
-        opt = f"--time={self.time_limit} " if self.time_limit else ""
+    def sbatch_command(self, name, time_limit=None):
+        # time_limit: limite di questo invio (change level2-time-limit-by-family, limite per famiglia);
+        # assente = quello del remote
+        limit = time_limit or self.time_limit
+        opt = f"--time={limit} " if limit else ""
         return f"cd {self.base} && sbatch {opt}{self.script} {name}"
 
     def _ssh(self, cmd, timeout=60):
@@ -63,9 +66,9 @@ class SshRemote:
         if rc != 0:
             raise RuntimeError(f"scp of chunk {name} failed (exit {rc})")
 
-    def submit(self, name):
+    def submit(self, name, time_limit=None):
         out = self._ssh(f"rm -f {self.results}/{name}/finished.ok {self.results}/{name}/finished.err; "
-                        f"{self.sbatch_command(name)}")
+                        f"{self.sbatch_command(name, time_limit)}")
         job = self.osm._parse_slurm_job_id(out)
         if job is None:
             raise RuntimeError(f"sbatch did not return a job id for {name}: {out.strip()}")
@@ -90,6 +93,9 @@ class LocalRemote:
         # kill_first: come stop_after_first, ma senza summary.json (job ucciso da walltime/scancel)
         self.kill_first = dict(kill_first or {})
         self.threads = {}
+        self.time_limit = None
+        # invii con il loro limite, (nome, limite), per i test (change level2-time-limit-by-family)
+        self.submissions = []
         os.makedirs(os.path.join(root, "jobs"), exist_ok=True)
         os.makedirs(os.path.join(root, "results"), exist_ok=True)
 
@@ -99,8 +105,9 @@ class LocalRemote:
             raise RuntimeError(f"{dst} already exists")
         shutil.copytree(local_dir, dst)
 
-    def submit(self, name):
+    def submit(self, name, time_limit=None):
         import clustering_chunk_worker as w
+        self.submissions.append((name, time_limit or self.time_limit))
         job_path = os.path.join(self.root, "jobs", name)
         res = os.path.join(self.root, "results", name)
         os.makedirs(res, exist_ok=True)

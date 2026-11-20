@@ -34,6 +34,9 @@ client (daredevil), in uno screen:
 - Chunk piu' grossi (change level2-bigger-chunks): mutanti per chunk per famiglia
   (CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY, altrimenti clustering_level2_candidates_per_chunk) e limite
   SLURM della fase 2 (CLUSTERING_L2_CHUNK_TIME_LIMIT, clustering_pipeline.make_remotes).
+- Limite per famiglia (change level2-time-limit-by-family): CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY
+  (famiglia -> "HH:MM:SS"), scelto a ogni invio (anche i reinvii) e scritto nel record del chunk
+  (time_limit); le famiglie non elencate usano il limite dell'account.
 - Guardia sull'estrazione: l'estrazione avanza a blocchi di CLUSTERING_L2_DRAW_BLOCK mutanti (fino ai
   multipli del blocco), ognuno con al massimo CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR x blocco tentativi;
   il primo blocco corto rende l'interfaccia "estrazione esaurita" (exhausted.json). Non dipende
@@ -371,6 +374,33 @@ def chunk_sizes(cfg):
     return default, by_family, block
 
 
+MAX_TIME_LIMIT_SECONDS = 24 * 3600     # MaxTime della partizione cpu_sapphire
+
+
+def _time_limit(value, key):
+    """Un limite SLURM "H:MM:SS" o "HH:MM:SS", al massimo 24 h (change level2-time-limit-by-family)."""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2}):(\d{2})", value) if isinstance(value, str) else None
+    if m is None or int(m.group(2)) > 59 or int(m.group(3)) > 59:
+        raise ValueError(f"[level2] {key} must be a string H:MM:SS or HH:MM:SS, got {value!r}")
+    h, mi, se = (int(g) for g in m.groups())
+    if h * 3600 + mi * 60 + se > MAX_TIME_LIMIT_SECONDS:
+        raise ValueError(f"[level2] {key} must be at most 24:00:00 (partition MaxTime), got {value!r}")
+    return value
+
+
+def time_limits(cfg):
+    """Limiti SLURM della fase 2 per famiglia (change level2-time-limit-by-family, design D2), validati:
+    {famiglia: "HH:MM:SS"}. Valida anche CLUSTERING_L2_CHUNK_TIME_LIMIT, se c'e' (il limite delle
+    famiglie non elencate, gia' messo negli account da clustering_pipeline.make_remotes)."""
+    if cfg.c.get("CLUSTERING_L2_CHUNK_TIME_LIMIT") is not None:
+        _time_limit(cfg.c["CLUSTERING_L2_CHUNK_TIME_LIMIT"], "CLUSTERING_L2_CHUNK_TIME_LIMIT")
+    by_family = cfg.c.get("CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY") or {}
+    if not isinstance(by_family, dict):
+        raise ValueError(f"[level2] CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY must be a mapping family -> "
+                         f"time limit, got {by_family!r}")
+    return {str(f): _time_limit(t, f"CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY[{f}]") for f, t in by_family.items()}
+
+
 def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, poll_interval=30,
                         max_no_progress=2, log=print, sleep=time.sleep, max_polls=None):
     """Campagna della fase 2; con pilot_interface fa solo il pilota su quell'interfaccia ed esce.
@@ -388,6 +418,7 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
     stop_f = float(cfg["CLUSTERING_STOP_F"])
     base_seed, base_draws = int(cfg["CLUSTERING_RANDOM_BASELINE_SEED"]), int(cfg["CLUSTERING_RANDOM_BASELINE_DRAWS"])
     size, size_by_family, block = chunk_sizes(cfg)
+    limit_by_family = time_limits(cfg)
     total_max = int(cfg["CLUSTERING_TOTAL_MAX_CHUNKS"])
     factor = int(cfg["CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR"])
     cores = int(cfg.c.get("CLUSTERING_CHUNK_CORES", 32))
@@ -434,6 +465,10 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
     if unknown_fams and not pilot:
         raise ValueError(f"[level2] CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY: {unknown_fams} are not base models of "
                          f"the campaign ({fams})")
+    unknown_fams = sorted(set(limit_by_family) - set(fams))
+    if unknown_fams and not pilot:
+        raise ValueError(f"[level2] CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY: {unknown_fams} are not base models "
+                         f"of the campaign ({fams})")
     meta_path = os.path.join(root, "campaign.json")
     meta = _read_json(meta_path) or {"started": _now(), "started_epoch": time.time()}
     meta.setdefault("starts", []).append({"time": _now(), "pilot_interface": pilot_interface, "phase": phase,
@@ -441,6 +476,7 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
                                           "chunk_size": size, "chunk_size_by_family": size_by_family,
                                           "draw_block": block,
                                           "time_limit": getattr(accounts[default]["remote"], "time_limit", None),
+                                          "time_limit_by_family": limit_by_family,
                                           "total_max": total_max, "accounts": caps,
                                           "draw_attempts_factor": factor, "rule": set_cfg["rule"],
                                           "zero_fraction": set_cfg["zero_fraction"]})
@@ -495,12 +531,15 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
                     if not c["shipped"]:
                         rem.ship(os.path.join(s.sim, "chunks", name, "payload"), name)
                         c["shipped"] = True
-                    c["job"] = rem.submit(name)
+                    # limite della famiglia, altrimenti quello dell'account (change level2-time-limit-by-family)
+                    limit = limit_by_family.get(s.family) or getattr(rem, "time_limit", None)
+                    c["job"] = rem.submit(name, time_limit=limit)
                     c["submissions"] += 1
                     c["submitted_at"] = time.time()
+                    c["time_limit"] = limit
                     s.save()
                     log(f"[level2] submitted {name} (submission {c['submissions']}, job {c['job']}, "
-                        f"account {account_of(c)})")
+                        f"limit {limit}, account {account_of(c)})")
         in_flight = any(c["job"] is not None for s in sets.values() for c in s.chunks.values())
         if not in_flight:
             if stop:
