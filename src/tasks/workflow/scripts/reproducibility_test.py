@@ -216,6 +216,192 @@ def run_two_accounts(root, real_config, overrides, families, caps=(1, 2)):
     return cfg, problems
 
 
+def run_chunk_sizes(root, real_config, overrides, families, plan, kill_first=False):
+    """Fase 2 con chunk di dimensioni diverse (change level2-bigger-chunks), stessi seed della run di
+    riferimento. plan: lista di (override della fase 2, max_polls), un avvio della campagna per voce,
+    come riavvii veri (max_polls None = fino alla fine). kill_first: il primo invio di ogni chunk c000
+    si ferma a meta' senza summary.json, come un taglio per walltime. Ritorna cfg."""
+    cfg = run_pipeline(root, real_config, overrides, families, levels=1)
+    interfaces = [p["interface"] for p in cph.run_phase1(cfg, log=lambda *a: None)]
+    cp.level1_report(cfg)
+    remote = ch.LocalRemote(os.path.join(root, "hpc_l2"), fake_simulator, workers=6,
+                            kill_first={f"L2_{itf}__c000": 5 for itf in interfaces} if kill_first else None)
+    for extra, max_polls in plan:
+        cfg.c.update(extra)
+        cl2.run_level2_campaign(cfg, remote, poll_interval=0.05, log=lambda *a: None, max_polls=max_polls)
+        if max_polls is not None:
+            # come un Ctrl-C: si aspettano i job locali ancora in corso, che restano "in volo" su disco
+            for th in remote.threads.values():
+                th.join()
+    for itf in interfaces:
+        cp.level2_check(cfg, itf)
+    cp.clustered_pool(cfg, interfaces)
+    return cfg
+
+
+def _read_lines(path, drop=("time",)):
+    if not os.path.isfile(path):
+        return []
+    with open(path) as f:
+        return [{k: v for k, v in json.loads(ln).items() if k not in drop} for ln in f if ln.strip()]
+
+
+def _effective_prefix(sim, n):
+    """I primi n mutanti 'done' in ordine di estrazione (gli effettivi su cui lavora la regola)."""
+    states = {}
+    for fname in os.listdir(os.path.join(sim, "state")):
+        with open(os.path.join(sim, "state", fname)) as f:
+            st = json.load(f)
+        states[st["id"]] = st["status"]
+    order = sorted(states, key=lambda c: int(c.rsplit("__M", 1)[1]))
+    return [c for c in order if states[c] == "done"][:n]
+
+
+def compare_level2(a_root, b_root):
+    """Fase 2 di due run con chunk diversi: stesse fermate, stessi controlli, stesse scelte, stessi
+    effettivi e, per ogni mutante simulato in entrambe, stessi conteggi e stato. Ritorna i problemi."""
+    problems = []
+    la = os.path.join(a_root, "output", "clustering", "level2")
+    lb = os.path.join(b_root, "output", "clustering", "level2")
+    itfs = sorted(d for d in os.listdir(la) if os.path.isdir(os.path.join(la, d)))
+    if itfs != sorted(d for d in os.listdir(lb) if os.path.isdir(os.path.join(lb, d))):
+        return [f"different interfaces in level 2: {itfs}"]
+    n_common = 0
+    for itf in itfs:
+        da, db = os.path.join(la, itf), os.path.join(lb, itf)
+        for fname, keys in (("stopped.json", ("reason", "n_effective", "checks", "r")),
+                            ("kept.json", ("kept", "r", "cover", "n_effective"))):
+            ja, jb = (_read_json_or_none(os.path.join(d, fname)) for d in (da, db))
+            if (ja is None) != (jb is None) or (ja and {k: ja.get(k) for k in keys} != {k: jb.get(k) for k in keys}):
+                problems.append(f"{itf}/{fname} differs")
+        if _read_lines(os.path.join(da, "checks.jsonl")) != _read_lines(os.path.join(db, "checks.jsonl")):
+            problems.append(f"{itf}/checks.jsonl differs")
+        stopped = _read_json_or_none(os.path.join(da, "stopped.json"))
+        if stopped:
+            n = stopped["n_effective"]
+            pa, pb = _effective_prefix(os.path.join(da, "sim"), n), _effective_prefix(os.path.join(db, "sim"), n)
+            if pa != pb or len(pa) != n:
+                problems.append(f"{itf}: effective prefix differs ({len(pa)} vs {len(pb)}, expected {n})")
+        ca, cb = os.path.join(da, "sim", "counts"), os.path.join(db, "sim", "counts")
+        for fname in sorted(set(os.listdir(ca)) & set(os.listdir(cb))):
+            n_common += 1
+            for sub in ("counts", "state"):
+                f2 = fname if sub == "counts" else fname.replace(".jsonl", ".json")
+                ra = _normalised(os.path.join(da, "sim", sub, f2), a_root)
+                rb = _normalised(os.path.join(db, "sim", sub, f2), b_root)
+                if sub == "counts":
+                    ra, rb = sorted(ra.splitlines()), sorted(rb.splitlines())
+                if ra != rb:
+                    problems.append(f"{itf}/{sub}/{f2} differs")
+        draws = [_read_json_or_none(os.path.join(d, "draw.json")) or {"candidates": []} for d in (da, db)]
+        ids = [[c["id"] for c in dr["candidates"]] for dr in draws]
+        k = min(len(ids[0]), len(ids[1]))
+        if ids[0][:k] != ids[1][:k]:
+            problems.append(f"{itf}/draw.json: candidates differ in the common prefix")
+    if n_common == 0:
+        problems.append("no mutant simulated in both runs: nothing compared")
+    return problems
+
+
+def _read_json_or_none(path):
+    if not os.path.isfile(path):
+        return None
+    with open(path) as f:
+        return json.load(f)
+
+
+def _guard_run(cfg, interface, size, block, factor, max_mutants, tmp):
+    root = os.path.join(tmp, f"size{size}_factor{factor}")
+    s = cl2.InterfaceSet(cfg, interface, root, pilot=False)
+    set_cfg = cp.set_cfg(cfg)
+    while not s.exhausted and s.assigned() < max_mutants:
+        if s.open_chunk(size, set_cfg, factor, log=lambda *a: None, block=block) is None:
+            break
+    draw = s.draw()
+    ex = _read_json_or_none(s.exhausted_path)
+    return (size, [c["id"] for c in draw.get("candidates", [])], draw.get("attempts"),
+            ex and {k: ex[k] for k in ("accepted", "requested", "attempts")})
+
+
+def check_guard_invariance(cfg, interface, sizes=(4, 12), block=4, factors=(1, 1.25, 1.5, 1.75, 2, 3), max_mutants=400):
+    """Guardia dell'estrazione (change level2-bigger-chunks, design D3): con chunk di dimensioni
+    diverse, stessi candidati, stessi tentativi e stesso punto di esaurimento. Si sceglie il fattore
+    piu' piccolo con cui l'interfaccia si esaurisce dopo almeno tre blocchi (un chunk da 12 copre
+    allora piu' blocchi). Fattori frazionari (5, 6, 7 tentativi per blocco da 4) solo nel test: con
+    il blocco piccolo un fattore intero esaurisce subito o mai. Ritorna i problemi."""
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(cfg.out)) as tmp:
+        for factor in factors:
+            first = _guard_run(cfg, interface, sizes[0], block, factor, max_mutants, tmp)
+            if first[3] is not None and first[3]["accepted"] >= 3 * block:
+                break
+        results = [first] + [_guard_run(cfg, interface, size, block, factor, max_mutants, tmp) for size in sizes[1:]]
+    problems = []
+    (s0, ids0, att0, ex0), rest = results[0], results[1:]
+    if ex0 is None or ex0["accepted"] < 3 * block:
+        problems.append(f"guard: {interface} not exhausted after 3 blocks with factors {factors}: "
+                        f"the guard is not exercised ({ex0})")
+    for size, ids, att, ex in rest:
+        if ex != ex0 or att != att0 or ids != ids0:
+            problems.append(f"guard: size {size} vs {s0}: exhausted {ex} vs {ex0}, attempts {att} vs {att0}, "
+                            f"candidates {len(ids)} vs {len(ids0)}")
+    print(f"guard: {interface}, sizes {sizes}, block {block}, factor {factor}: exhausted {ex0}, "
+          f"{len(ids0)} candidates, {len(problems)} problems")
+    return problems
+
+
+def check_timing_and_sizes(cfg, size_by_family, default_size):
+    """Voci timing (un run tagliato per walltime, uno normale) e dimensione per famiglia. Ritorna i problemi."""
+    problems = []
+    chunks = _level2_chunks(cfg)
+    cut = [n_ for n_, c in chunks.items() if n_.endswith("__c000")]
+    for n_ in cut:
+        t = chunks[n_].get("timing", [])
+        if len(t) < 2 or t[0].get("reason") != "walltime" or not t[0].get("simulations_this_run") \
+                or "workers" in t[0] or t[-1].get("reason") != "done" or "workers" not in t[-1]:
+            problems.append(f"{n_}: timing {t}")
+    for n_, c in chunks.items():
+        fam = n_[len("L2_"):].split("__I")[0]
+        want = size_by_family.get(fam, default_size)
+        if len(c["ids"]) != want:
+            problems.append(f"{n_}: {len(c['ids'])} mutants, expected {want}")
+        if not all("reason" in t and t.get("job") for t in c.get("timing", [])):
+            problems.append(f"{n_}: timing entry without reason or job")
+    # archivio vecchio (run.json di un altro job): non e' un run nuovo
+    stale = cl2.timing_entry("JOB2", "a", True, {"job": "JOB1", "reason": "done"}, {"workers": 6}, 0)
+    if stale.get("reason") != "nothing_fetched" or "workers" in stale:
+        problems.append(f"stale tar counted as a run: {stale}")
+    if cl2.timing_entry("JOB2", "a", False, None, None, 0).get("reason") != "nothing_fetched":
+        problems.append("nothing fetched not recorded")
+    print(f"timing and sizes: {len(chunks)} level-2 chunks, {len(cut)} cut by walltime first, "
+          f"{len(problems)} problems")
+    return problems
+
+
+def check_config_errors(cfg):
+    """Errori di config della change level2-bigger-chunks: la campagna non deve partire."""
+    problems = []
+    bad = [{"CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY": {"no_such_family": 5}},
+           {"CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY": {cfg["CLUSTERING_FAMILIES"][0]: 0}},
+           {"clustering_level2_candidates_per_chunk": "12"},
+           {"CLUSTERING_L2_DRAW_BLOCK": 0}]
+
+    for b in bad:
+        saved = {k: cfg.c.get(k) for k in b}
+        cfg.c.update(b)
+        try:
+            remote = ch.LocalRemote(os.path.join(os.path.dirname(cfg.out), "hpc_bad"), fake_simulator, workers=1)
+            cl2.run_level2_campaign(cfg, remote, poll_interval=0.05, log=lambda *a: None, max_polls=0)
+            problems.append(f"config {b} accepted")
+        except ValueError as e:
+            key = next(iter(b))
+            if key not in str(e):
+                problems.append(f"config {b}: message does not name {key}: {e}")
+        finally:
+            cfg.c.update(saved)
+    print(f"config errors: {len(bad)} cases, {len(problems)} problems")
+    return problems
+
+
 # file della campagna con orari o che dipendono dall'ordine in cui finiscono i chunk
 CAMPAIGN_LOGS = ("campaign.json", "STATUS.md", "report.jsonl", "report.json", "parents.json", "stopped.json",
                  "checks.jsonl", "kept_snapshot.json")
@@ -312,6 +498,7 @@ def main():
     # fase 2 N 2, B 4, M 12 a chunk da 4 mutanti
     small = {"CLUSTERING_M_FACTOR": 2, "clustering_candidates_per_chunk": 8, "CLUSTERING_CAMPAIGN_MAX_CHUNKS": 3,
              "CLUSTERING_TOTAL_MAX_CHUNKS": 3, "clustering_level2_candidates_per_chunk": 4,
+             "CLUSTERING_L2_DRAW_BLOCK": 4,
              "CLUSTERING_PHASE1": {"N": 3, "B": 4, "M": 16}, "CLUSTERING_PHASE2": {"N": 2, "B": 4, "M": 12}}
     small["CLUSTERING_FAMILIES"] = list(args.families)
     tmp = tempfile.mkdtemp(prefix="physibench_repro_")
@@ -346,6 +533,31 @@ def main():
             for d in diffs[:20]:
                 print("   DIFF", d)
             ok &= not diffs
+        # chunk piu' grossi (change level2-bigger-chunks): stessi risultati con chunk da 12, con chunk
+        # da 4 e poi da 12 dopo un riavvio, con un taglio per walltime al primo invio e una dimensione
+        # diversa per una famiglia; guardia dell'estrazione, tempi ed errori di config
+        fam_b = args.families[-1]
+        plans = {"run5": ([({"clustering_level2_candidates_per_chunk": 12,
+                             "CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY": {fam_b: 8}}, None)], True),
+                 "run6": ([({"clustering_level2_candidates_per_chunk": 4}, 3),
+                           ({"clustering_level2_candidates_per_chunk": 12}, None)], False)}
+        for name, (plan, kill) in plans.items():
+            r = os.path.join(tmp, name)
+            print(f"=== chunk sizes {plan} (walltime cut: {kill}) in {r}")
+            cfg_r = run_chunk_sizes(r, args.config, small, args.families, plan, kill_first=kill)
+            problems_r = compare_level2(roots[0], r)
+            n, diffs = compare_trees(roots[0], r, "data")
+            problems_r += [f"data/{d} differs" for d in diffs]
+            if name == "run5":
+                problems_r += check_timing_and_sizes(cfg_r, {fam_b: 8}, 12)
+                problems_r += check_config_errors(cfg_r)
+                itf = sorted(os.listdir(os.path.join(cfg_r.out, "level2")))
+                itf = [d for d in itf if os.path.isdir(os.path.join(cfg_r.out, "level2", d))][0]
+                problems_r += check_guard_invariance(cfg_r, itf)
+            print(f"{name} vs run1: data {n} files compared, {len(problems_r)} problems")
+            for pr in problems_r[:20]:
+                print("   PROBLEM", pr)
+            ok &= not problems_r
         # il test deve saper fallire: con un altro REPLICATE_SEED i conteggi cambiano
         r3 = os.path.join(tmp, "run3")
         run_pipeline(r3, args.config, dict(small, REPLICATE_SEED=small.get("REPLICATE_SEED", 47) + 1),

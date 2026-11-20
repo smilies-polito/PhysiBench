@@ -31,8 +31,15 @@ client (daredevil), in uno screen:
 - Freni a mano (non sostituiscono la regola): level2/STOP ferma tutto; level2/stop_list (famiglie
   o interfacce, una per riga) ferma quelle, segnate come fermate a mano. I chunk in volo finiscono
   sempre. Un nuovo avvio riprende da cio' che c'e' su disco.
-- Guardia sull'estrazione: al massimo CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR x mutanti richiesti di
-  tentativi per chunk; oltre, l'interfaccia e' "estrazione esaurita" (exhausted.json).
+- Chunk piu' grossi (change level2-bigger-chunks): mutanti per chunk per famiglia
+  (CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY, altrimenti clustering_level2_candidates_per_chunk) e limite
+  SLURM della fase 2 (CLUSTERING_L2_CHUNK_TIME_LIMIT, clustering_pipeline.make_remotes).
+- Guardia sull'estrazione: l'estrazione avanza a blocchi di CLUSTERING_L2_DRAW_BLOCK mutanti (fino ai
+  multipli del blocco), ognuno con al massimo CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR x blocco tentativi;
+  il primo blocco corto rende l'interfaccia "estrazione esaurita" (exhausted.json). Non dipende
+  dalla dimensione dei chunk.
+- Tempi: ogni run scaricato lascia una voce "timing" nel record del chunk, anche se tagliato dal
+  walltime (run.json scritto da clustering_pool_job.sh) o se non torna nulla.
 - --pilot --interface I: CLUSTERING_LEVEL2_PILOT.chunks chunk di quell'interfaccia, regola vera, in
   output/clustering/level2_pilot/; poi esce. Stessi mutanti e seed che la campagna estrarrebbe.
 - I conteggi non si cancellano mai: clustering_hpc._merge_tar li accoda soltanto.
@@ -91,21 +98,36 @@ class InterfaceSet:
     def draw(self):
         return _read_json(os.path.join(self.dir, "draw.json"), {}) or {}
 
-    def open_chunk(self, size, set_cfg, attempts_factor, log=print, account=None):
-        """Nuovo chunk con i prossimi mutanti non assegnati; None (e interfaccia esaurita) se la guardia scatta.
+    def open_chunk(self, size, set_cfg, attempts_factor, log=print, account=None, block=60):
+        """Nuovo chunk con i prossimi `size` mutanti non assegnati; None (e interfaccia esaurita) se la
+        guardia scatta.
         account: l'account HPC su cui il chunk partira' e restera' (change two-hpc-accounts-level2);
-        None = nessun campo, cioe' l'account di default."""
+        None = nessun campo, cioe' l'account di default.
+        block (change level2-bigger-chunks, design D3): l'estrazione avanza a blocchi che finiscono ai
+        multipli di `block`, ognuno con al massimo attempts_factor x block tentativi; il primo blocco
+        corto rende l'interfaccia esaurita. Cosi' dove (e se) si esaurisce dipende solo dalla sequenza
+        dei tentativi, non dalla dimensione dei chunk; con block 60 e' l'estrazione fatta finora
+        (chunk da 60). I mutanti estratti oltre il chunk restano in draw.json per il chunk dopo."""
         start = self.assigned()
-        rec = cp.mutant_draw(self.cfg, self.interface, self.dir, start + size, max_attempts=attempts_factor * size)
-        if len(rec["candidates"]) < start + size:
-            self.exhausted = True
-            _write_json(self.exhausted_path, {"time": _now(), "interface": self.interface,
-                                              "accepted": len(rec["candidates"]), "requested": start + size,
-                                              "attempts": rec["attempts"], "rejected": rec["rejected"],
-                                              "max_attempts_per_chunk": attempts_factor * size})
-            log(f"[level2] {self.interface}: estrazione esaurita ({len(rec['candidates'])}/{start + size} "
-                f"dopo {rec['attempts']} tentativi, scarti {rec['rejected']})")
-            return None
+        need = start + size
+        have = len(self.draw().get("candidates") or [])
+        rec = None
+        while have < need:
+            target = (have // block + 1) * block
+            rec = cp.mutant_draw(self.cfg, self.interface, self.dir, target, max_attempts=attempts_factor * block)
+            if len(rec["candidates"]) < target:
+                self.exhausted = True
+                _write_json(self.exhausted_path, {"time": _now(), "interface": self.interface,
+                                                  "accepted": len(rec["candidates"]), "requested": target,
+                                                  "attempts": rec["attempts"], "rejected": rec["rejected"],
+                                                  "max_attempts_per_block": attempts_factor * block,
+                                                  "block": block, "chunk_size": size})
+                log(f"[level2] {self.interface}: estrazione esaurita ({len(rec['candidates'])}/{target} "
+                    f"dopo {rec['attempts']} tentativi, scarti {rec['rejected']})")
+                return None
+            have = len(rec["candidates"])
+        if rec is None:
+            rec = cp.mutant_draw(self.cfg, self.interface, self.dir, need)     # gia' estratti: non estrae nulla
         part = cp.mutant_items(rec, self.dir, self.family)[start:start + size]
         name = ch._chunk_name(self.set_name, len(self.chunks))
         local = os.path.join(self.sim, "chunks", name, "payload")
@@ -287,6 +309,68 @@ def write_status(root, out, fams, sets, meta, cores_per_chunk, caps, pilot, phas
     os.replace(tmp, os.path.join(root, "STATUS.md"))
 
 
+RUN_FILE = "run.json"
+
+
+def run_info(tar_path):
+    """run.json dell'archivio di un chunk (scritto da clustering_pool_job.sh a ogni uscita, change
+    level2-bigger-chunks), o None se manca (script vecchio) o non si legge."""
+    import tarfile
+    try:
+        with tarfile.open(tar_path) as t:
+            f = t.extractfile(RUN_FILE)
+            return json.load(f) if f is not None else None
+    except (KeyError, OSError, ValueError, tarfile.TarError):
+        return None
+
+
+def timing_entry(job, account, fetched, run, summary, sims_delta):
+    """Voce "timing" di un run scaricato (change level2-bigger-chunks, design D4).
+
+    reason: done / walltime / exit dal run.json; nothing_fetched se non e' tornato nulla o se
+    l'archivio e' di un run precedente (job diverso); unknown se manca run.json (script vecchio).
+    Con summary.json del worker (run arrivato in fondo) si tengono i suoi campi, come prima della
+    change; senza, simulazioni = aumento contato qui e durata = fine - inizio del job.
+    Le voci scritte prima della change non hanno reason: erano tutte run arrivati in fondo (done)."""
+    e = {"job": job, "account": account}
+    if not fetched:
+        return dict(e, reason="nothing_fetched")
+    if run is not None and str(run.get("job")) != str(job):
+        return dict(e, reason="nothing_fetched", stale_tar_of=run.get("job"))
+    if run is not None:
+        e.update(reason=run.get("reason"), exit_code=run.get("exit_code"), node=run.get("node"),
+                 start=run.get("start"), end=run.get("end"))
+    else:
+        e["reason"] = "unknown"
+    if summary is not None and e["reason"] != "walltime":
+        e.update({k: summary.get(k) for k in ("simulations_this_run", "simulation_seconds_this_run",
+                                               "wall_seconds_this_run", "workers", "complete")})
+    else:
+        e["simulations_this_run"] = sims_delta
+        if run is not None and run.get("start") is not None and run.get("end") is not None:
+            e["wall_seconds_this_run"] = float(run["end"]) - float(run["start"])
+    return e
+
+
+def _positive_int(value, key):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"[level2] {key} must be an integer >= 1, got {value!r}")
+    return value
+
+
+def chunk_sizes(cfg):
+    """Dimensioni dei chunk della fase 2 (change level2-bigger-chunks, design D1), validate:
+    (default, {famiglia: mutanti}, blocco dell'estrazione)."""
+    default = _positive_int(cfg["clustering_level2_candidates_per_chunk"], "clustering_level2_candidates_per_chunk")
+    by_family = cfg.c.get("CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY") or {}
+    if not isinstance(by_family, dict):
+        raise ValueError(f"[level2] CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY must be a mapping family -> size, "
+                         f"got {by_family!r}")
+    by_family = {str(f): _positive_int(n, f"CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY[{f}]") for f, n in by_family.items()}
+    block = _positive_int(cfg.c.get("CLUSTERING_L2_DRAW_BLOCK", 60), "CLUSTERING_L2_DRAW_BLOCK")
+    return default, by_family, block
+
+
 def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, poll_interval=30,
                         max_no_progress=2, log=print, sleep=time.sleep, max_polls=None):
     """Campagna della fase 2; con pilot_interface fa solo il pilota su quell'interfaccia ed esce.
@@ -303,7 +387,7 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
     phase = {k: int(v) for k, v in cfg["CLUSTERING_PHASE2"].items()}
     stop_f = float(cfg["CLUSTERING_STOP_F"])
     base_seed, base_draws = int(cfg["CLUSTERING_RANDOM_BASELINE_SEED"]), int(cfg["CLUSTERING_RANDOM_BASELINE_DRAWS"])
-    size = int(cfg["clustering_level2_candidates_per_chunk"])
+    size, size_by_family, block = chunk_sizes(cfg)
     total_max = int(cfg["CLUSTERING_TOTAL_MAX_CHUNKS"])
     factor = int(cfg["CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR"])
     cores = int(cfg.c.get("CLUSTERING_CHUNK_CORES", 32))
@@ -316,14 +400,6 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
     if pilot:
         accounts = {default: accounts[default]}
     caps = {a: int(v["cap"]) for a, v in accounts.items()}
-    meta_path = os.path.join(root, "campaign.json")
-    meta = _read_json(meta_path) or {"started": _now(), "started_epoch": time.time()}
-    meta.setdefault("starts", []).append({"time": _now(), "pilot_interface": pilot_interface, "phase": phase,
-                                          "stop_f": stop_f,
-                                          "chunk_size": size, "total_max": total_max, "accounts": caps,
-                                          "draw_attempts_factor": factor, "rule": set_cfg["rule"],
-                                          "zero_fraction": set_cfg["zero_fraction"]})
-    _write_json(meta_path, meta)
 
     def account_of(c):
         """Account di un chunk: il campo account, o il default per i chunk scritti prima del change."""
@@ -354,6 +430,21 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
                            f"{' ...' if len(unknown) > 5 else ''} -- add the account back "
                            f"(CLUSTERING_L2_EXTRA_ACCOUNTS, max_chunks 0 to drain it) before resuming")
     log(f"[level2] accounts: " + ", ".join(f"{a} (cap {cap})" for a, cap in caps.items()))
+    unknown_fams = sorted(set(size_by_family) - set(fams))
+    if unknown_fams and not pilot:
+        raise ValueError(f"[level2] CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY: {unknown_fams} are not base models of "
+                         f"the campaign ({fams})")
+    meta_path = os.path.join(root, "campaign.json")
+    meta = _read_json(meta_path) or {"started": _now(), "started_epoch": time.time()}
+    meta.setdefault("starts", []).append({"time": _now(), "pilot_interface": pilot_interface, "phase": phase,
+                                          "stop_f": stop_f,
+                                          "chunk_size": size, "chunk_size_by_family": size_by_family,
+                                          "draw_block": block,
+                                          "time_limit": getattr(accounts[default]["remote"], "time_limit", None),
+                                          "total_max": total_max, "accounts": caps,
+                                          "draw_attempts_factor": factor, "rule": set_cfg["rule"],
+                                          "zero_fraction": set_cfg["zero_fraction"]})
+    _write_json(meta_path, meta)
 
     def eligible(s, stops):
         if s.stopped or s.exhausted or s.open_count() or s.interface in stops or s.family in stops:
@@ -390,7 +481,8 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
                     s = next_eligible(stops)
                     if s is None:
                         break
-                    name = s.open_chunk(size, set_cfg, factor, log=log, account=acc)
+                    name = s.open_chunk(size_by_family.get(s.family, size), set_cfg, factor, log=log,
+                                        account=acc, block=block)
                     if name is None:
                         write_status(root, out, fams, sets, meta, cores, caps, pilot, phase, default)
                         continue
@@ -438,18 +530,19 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
                 if c["job"] is None or remote_of(c).alive(c["job"]) is not False:
                     continue
                 tar = os.path.join(s.sim, "chunks", name, "clustering.tar")
+                job = c["job"]
                 fetched = remote_of(c).fetch(name, tar)
+                run = run_info(tar) if fetched else None
                 summary = ch._merge_tar(tar, s.sim) if fetched else None
                 c["job"] = None
+                sims_before = c.get("sims_seen", 0)
                 sims, statuses = ch._chunk_progress(s.sim, c["ids"])
-                progressed = sims > c.get("sims_seen", 0)
+                progressed = sims > sims_before
                 c["sims_seen"] = sims
                 c["no_progress"] = 0 if progressed else c["no_progress"] + 1
                 c["complete"] = all(st in FINISHED for st in statuses.values())
-                if summary is not None:
-                    c.setdefault("timing", []).append({k: summary.get(k) for k in (
-                        "simulations_this_run", "simulation_seconds_this_run", "wall_seconds_this_run",
-                        "workers", "complete")})
+                c.setdefault("timing", []).append(timing_entry(job, account_of(c), fetched, run, summary,
+                                                               sims - sims_before))
                 s.save()
                 log(f"[level2] {name}: {'fetched' if fetched else 'NOTHING FETCHED'}, simulations {sims}, "
                     f"complete={c['complete']}")

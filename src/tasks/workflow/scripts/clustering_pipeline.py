@@ -137,17 +137,27 @@ def extra_accounts(cfg):
     return out
 
 
+def level2_time_limit(cfg):
+    """Limite SLURM dei chunk della fase 2 (change level2-bigger-chunks): CLUSTERING_L2_CHUNK_TIME_LIMIT,
+    se c'e', altrimenti CLUSTERING_CHUNK_TIME_LIMIT (quello del livello 1)."""
+    return cfg.c.get("CLUSTERING_L2_CHUNK_TIME_LIMIT") or cfg.c.get("CLUSTERING_CHUNK_TIME_LIMIT")
+
+
 def make_remotes(cfg):
     """Account della fase 2 in ordine (default per primo): nome -> {"remote", "cap"}.
     Default: le chiavi di sempre e CLUSTERING_TOTAL_MAX_CHUNKS; aggiuntivi: remote_base/jobs e
-    remote_base/results, stesso script e stesso limite di tempo."""
-    accounts = {default_account_name(cfg): {"remote": make_remote(cfg),
+    remote_base/results, stesso script. Tutti con il limite di tempo della fase 2 (level2_time_limit);
+    make_remote(cfg), usato dal livello 1, resta con CLUSTERING_CHUNK_TIME_LIMIT."""
+    limit = level2_time_limit(cfg)
+    default = make_remote(cfg)
+    default.time_limit = limit
+    accounts = {default_account_name(cfg): {"remote": default,
                                             "cap": int(cfg["CLUSTERING_TOTAL_MAX_CHUNKS"])}}
     for e in extra_accounts(cfg):
         base = e["remote_base"]
         accounts[e["name"]] = {"remote": ch.SshRemote(e["remote_url"], f"{base}/jobs", f"{base}/results",
                                                       cfg["clustering_pool_script_name"], base,
-                                                      time_limit=cfg.c.get("CLUSTERING_CHUNK_TIME_LIMIT")),
+                                                      time_limit=limit),
                                "cap": e["max_chunks"]}
     return accounts
 

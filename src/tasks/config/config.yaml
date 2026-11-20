@@ -151,11 +151,31 @@ CLUSTERING_PILOT:
 CLUSTERING_TOTAL_MAX_CHUNKS: 15
 # Mutanti per chunk (un chunk = una sola interfaccia). 60 dal 2026-11-15: nel pilota 30 mutanti
 # EGFTNF = 10 minuti (il 70 % muore dopo 2 repliche); prostate e' circa 3 volte piu' lenta.
-clustering_level2_candidates_per_chunk: 60
+# 180 dal 2026-11-19 (change level2-bigger-chunks, sotto): i chunk aperti prima restano da 60.
+clustering_level2_candidates_per_chunk: 180
 # Guardia sull'estrazione dei mutanti: al massimo FACTOR x mutanti richiesti di
 # tentativi per chunk; oltre, l'interfaccia e' "estrazione esaurita" e la
 # campagna continua con le altre (regola generale da decidere dopo il pilota).
 CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR: 100
+# Chunk piu' grossi e limite piu' lungo per la fase 2 (change level2-bigger-chunks, decisioni
+# dell'utente del 2026-11-19). Misure su 541 chunk da 60: i job partono ~9,3 all'ora (priorita'),
+# in media ~7 posti occupati su 30; il limite di 2 h taglia l'82 % dei chunk di prostate_cancer
+# (mediana 170 min per 60 mutanti), il 30 % di macrophage, il 4 % di gastric_cancer, e ogni
+# taglio rifa' la coda. Con 12 h e 180 mutanti (150 per prostate_cancer) il p99 stimato della
+# durata resta sotto le 10 h.
+# - CLUSTERING_L2_CHUNK_TIME_LIMIT: limite SLURM dei chunk della fase 2 (anche il suo pilota);
+#   assente = CLUSTERING_CHUNK_TIME_LIMIT. Il livello 1 usa sempre CLUSTERING_CHUNK_TIME_LIMIT.
+# - CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY: mutanti per chunk delle famiglie elencate (le altre:
+#   clustering_level2_candidates_per_chunk). Vale per i chunk NUOVI: quelli aperti restano come sono.
+# - CLUSTERING_L2_DRAW_BLOCK: l'estrazione avanza a blocchi di tanti mutanti (fino a multipli
+#   del blocco), ognuno con al massimo FACTOR x blocco tentativi: la guardia non dipende dalla
+#   dimensione del chunk. 60 = esattamente l'estrazione fatta finora (chunk da 60).
+# Attivi dal 2026-11-19 (passo 5.3 della change); la campagna li legge solo all'avvio.
+# Rollback: 60 mutanti, togliere la mappa e CLUSTERING_L2_CHUNK_TIME_LIMIT, riavviare.
+CLUSTERING_L2_CHUNK_TIME_LIMIT: "12:00:00"
+CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY:
+  prostate_cancer: 150
+CLUSTERING_L2_DRAW_BLOCK: 60
 # Pilota del livello 2: chunk sull'interfaccia data con --interface, regola vera,
 # in output/clustering/level2_pilot/.
 CLUSTERING_LEVEL2_PILOT:

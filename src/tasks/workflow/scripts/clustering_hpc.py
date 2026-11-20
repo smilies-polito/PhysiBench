@@ -111,11 +111,16 @@ class LocalRemote:
         kill = self.kill_first.pop(name, None)
 
         def job():
+            start = time.time()
             w.run_chunk(job_path, self.simulate, self.workers, stop_after=stop or kill, log=lambda *a: None)
             if kill:
                 os.remove(os.path.join(job_path, "summary.json"))
+            # come clustering_pool_job.sh (change level2-bigger-chunks): run.json a ogni uscita
+            with open(os.path.join(job_path, "run.json"), "w") as f:
+                json.dump({"job": name, "node": "local", "start": start, "end": time.time(),
+                           "reason": "walltime" if kill else "done", "exit_code": 143 if kill else 0}, f)
             with tarfile.open(os.path.join(res, "clustering.tar"), "w") as t:
-                for sub in ("counts", "state", "summary.json", "failed_logs"):
+                for sub in ("counts", "state", "summary.json", "failed_logs", "run.json"):
                     p = os.path.join(job_path, sub)
                     if os.path.exists(p):
                         t.add(p, arcname=sub)

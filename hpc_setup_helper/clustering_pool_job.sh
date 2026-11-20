@@ -83,6 +83,9 @@ result_path="${base}/results/${chunk_name}"
 # restano in job_path (NFS); $TMPDIR su Legion non e' impostato.
 local_jobs="/tmp/physibench_${SLURM_JOB_ID}"
 
+# Inizio del run, per run.json (change level2-bigger-chunks).
+start_epoch=$(date +%s)
+
 echo "SLURM Job ID: $SLURM_JOB_ID"
 echo "Chunk: $chunk_name"
 echo "Container: $container_sif"
@@ -123,10 +126,17 @@ harvest() {
     local code="$2"
     if [ "$harvested" -eq 1 ]; then return 0; fi
     harvested=1
+    # run.json (change level2-bigger-chunks): job, nodo, inizio, fine, motivo e codice di QUESTO
+    # run, scritto a ogni uscita, walltime compreso (summary.json lo scrive solo il worker arrivato
+    # in fondo). Il client lo usa per i tempi di ogni run e per riconoscere un archivio rimasto da
+    # un run precedente (job diverso).
+    printf '{"job": "%s", "node": "%s", "start": %s, "end": %s, "reason": "%s", "exit_code": %s}\n' \
+        "${SLURM_JOB_ID:-}" "${SLURMD_NODENAME:-$(hostname)}" "$start_epoch" "$(date +%s)" "$reason" "$code" \
+        > "$job_path/run.json" || echo "harvest: ATTENZIONE, run.json non scritto" >&2
     # Il worker scrive conteggi e stato DENTRO job_path man mano (una riga per
     # simulazione completata): il chunk risottomesso riparte da li'. Qui se ne
     # fa una copia in un unico archivio per il client.
-    if ( cd "$job_path" && tar -cf "$result_path/clustering.tar.tmp" counts state $(ls -d summary.json failed_logs 2>/dev/null) ) \
+    if ( cd "$job_path" && tar -cf "$result_path/clustering.tar.tmp" counts state $(ls -d summary.json failed_logs run.json 2>/dev/null) ) \
         && mv "$result_path/clustering.tar.tmp" "$result_path/clustering.tar"; then
         echo "harvest: clustering.tar creato ($(du -h "$result_path/clustering.tar" | cut -f1))"
     else
