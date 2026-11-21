@@ -12,12 +12,12 @@ client (daredevil), in uno screen:
   (selezione a batch della fase 1 rigiocata sui dati del livello 1). Nessun altro.
 - Per ogni genitore i mutanti si simulano in ordine di estrazione, a chunk di
   clustering_level2_candidates_per_chunk, con la regola, i protocolli, gli interruttori e i seed
-  del livello 1. Un chunk in volo per interfaccia.
+  del livello 1. Un chunk in volo per interfaccia, salvo CLUSTERING_L2_MAX_OPEN_PER_INTERFACE (sotto).
 - Selezione a batch (CLUSTERING_PHASE2 = {N, B, M}, CLUSTERING_STOP_F): contano solo i mutanti
   EFFETTIVI (completi). Quando i primi j*B effettivi di un'interfaccia sono noti e tutti i mutanti
   prima di loro sono finiti (j >= 2), si fa il controllo: max-min a N sul pool, r, f sul batch.
   L'interfaccia si ferma DA SOLA se f < STOP_F o al tetto M: kept.json (i modelli scelti) e
-  stopped.json (motivo). Una fermata non riceve altri chunk; il chunk in volo si recupera e i suoi
+  stopped.json (motivo). Una fermata non riceve altri chunk; i chunk in volo si recuperano e i loro
   mutanti restano su disco ma non entrano nella selezione. La campagna esce quando tutte sono
   ferme (o esaurite) e non c'e' nulla in volo.
 - Limite TOTALE di chunk in volo (CLUSTERING_TOTAL_MAX_CHUNKS), livello 1 + livello 2 + piloti,
@@ -37,6 +37,12 @@ client (daredevil), in uno screen:
 - Limite per famiglia (change level2-time-limit-by-family): CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY
   (famiglia -> "HH:MM:SS"), scelto a ogni invio (anche i reinvii) e scritto nel record del chunk
   (time_limit); le famiglie non elencate usano il limite dell'account.
+- Posti pieni, prima le veloci (change level2-fill-slots-fast-first): CLUSTERING_L2_FAMILY_PRIORITY
+  (lista di famiglie) da' i posti liberi prima alle interfacce senza chunk aperti nell'ordine di
+  quella lista (le non elencate dopo); CLUSTERING_L2_MAX_OPEN_PER_INTERFACE (default 1) permette piu'
+  chunk aperti per interfaccia, aperti solo se nessuna interfaccia senza chunk aspetta e se i mutanti
+  gia' assegnati non bastano, secondo la resa, ad arrivare al prossimo controllo. Senza le due chiavi
+  i turni sono quelli di prima.
 - Guardia sull'estrazione: l'estrazione avanza a blocchi di CLUSTERING_L2_DRAW_BLOCK mutanti (fino ai
   multipli del blocco), ognuno con al massimo CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR x blocco tentativi;
   il primo blocco corto rende l'interfaccia "estrazione esaurita" (exhausted.json). Non dipende
@@ -88,6 +94,20 @@ class InterfaceSet:
         self.stopped_path = os.path.join(self.dir, "stopped.json")
         self.stopped = _read_json(self.stopped_path)          # None finche' la regola non la ferma
         self.checks_path = os.path.join(self.dir, "checks.jsonl")
+        self.last_report = (self.history(1) or [None])[-1]     # ultima riga di report.jsonl, o None
+
+    def expectation(self, phase):
+        """(effettivi attesi con i mutanti gia' assegnati, prossimo controllo), dall'ultima riga del report
+        (change level2-fill-slots-fast-first, design D3): done + y x pending, con y = done / finiti
+        (1 se nessuno e' finito); il controllo e' il prossimo multiplo di B da 2B, al massimo M."""
+        r = self.last_report or {}
+        done = r.get("complete", 0)
+        finished = done + r.get("removed", 0) + r.get("discarded", 0)
+        pending = max(0, self.assigned() - finished)
+        y = done / finished if finished else 1.0
+        eff = r.get("effective_in_prefix", 0)
+        target = min(phase["M"], max(2, eff // phase["B"] + 1) * phase["B"])
+        return done + y * pending, target
 
     def save(self):
         _write_json(self.chunks_path, self.chunks)
@@ -214,6 +234,7 @@ class InterfaceSet:
         with open(self.records_path, "a") as f:
             f.write(json.dumps(rec) + "\n")
         _write_json(os.path.join(self.dir, "report.json"), rec)
+        self.last_report = rec
         return rec
 
     def history(self, n=4):
@@ -244,6 +265,7 @@ def write_status(root, out, fams, sets, meta, cores_per_chunk, caps, pilot, phas
     """STATUS.md in italiano: testa, poi per famiglia un riassunto e una riga per interfaccia.
     caps: account -> tetto, in ordine (default per primo; change two-hpc-accounts-level2)."""
     now = time.time()
+    start = meta["starts"][-1]
     mine = sum(s.open_count() for s in sets.values())
     total = open_chunks_on_disk(out)
     total_max = sum(caps.values())
@@ -268,7 +290,9 @@ def write_status(root, out, fams, sets, meta, cores_per_chunk, caps, pilot, phas
          f"Interfacce: {len(sets)}; ferme per f {n_f}, al tetto {n_cap}, a mano {n_man}, estrazione esaurita {n_ex}, "
          f"in corso {len(sets) - n_f - n_cap - n_man - n_ex}  ",
          f"Stop globale: {'si' if os.path.exists(os.path.join(root, 'STOP')) else 'no'}  ",
-         f"Stop selettivo: {', '.join(stops) if stops else 'nessuno'}  ", ""]
+         f"Stop selettivo: {', '.join(stops) if stops else 'nessuno'}  ",
+         f"Turni: {'priorita ' + ', '.join(start['family_priority']) if start.get('family_priority') else 'a rotazione fra le famiglie'}; "
+         f"chunk aperti per interfaccia al massimo {start.get('max_open_per_interface', 1)}  ", ""]
     for fam in fams:
         fs = [s for s in sets.values() if s.family == fam]
         last = {s.interface: (s.history() or [None])[-1] for s in fs}
@@ -290,7 +314,8 @@ def write_status(root, out, fams, sets, meta, cores_per_chunk, caps, pilot, phas
             elif s.exhausted:
                 state = "esaurita"
             else:
-                state = "in volo" if s.open_count() else "in attesa"
+                k = s.open_count()
+                state = (f"in volo ({k})" if k > 1 else "in volo") if k else "in attesa"
             checks = []
             if os.path.isfile(s.checks_path):
                 with open(s.checks_path) as f:
@@ -401,6 +426,23 @@ def time_limits(cfg):
     return {str(f): _time_limit(t, f"CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY[{f}]") for f, t in by_family.items()}
 
 
+def fill_rules(cfg):
+    """Turni e chunk in piu' per interfaccia (change level2-fill-slots-fast-first, design D4), validati:
+    (priorita' delle famiglie [lista, vuota = turni di prima], massimo di chunk aperti per interfaccia).
+    Le famiglie sconosciute si controllano in run_level2_campaign, come per le altre mappe."""
+    prio = cfg.c.get("CLUSTERING_L2_FAMILY_PRIORITY")
+    if prio is None:
+        prio = []
+    if not isinstance(prio, list) or not all(isinstance(f, str) for f in prio):
+        raise ValueError(f"[level2] CLUSTERING_L2_FAMILY_PRIORITY must be a list of base models, got {prio!r}")
+    dup = sorted({f for f in prio if prio.count(f) > 1})
+    if dup:
+        raise ValueError(f"[level2] CLUSTERING_L2_FAMILY_PRIORITY names {dup} more than once")
+    max_open = cfg.c.get("CLUSTERING_L2_MAX_OPEN_PER_INTERFACE")
+    max_open = _positive_int(1 if max_open is None else max_open, "CLUSTERING_L2_MAX_OPEN_PER_INTERFACE")
+    return prio, max_open
+
+
 def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, poll_interval=30,
                         max_no_progress=2, log=print, sleep=time.sleep, max_polls=None):
     """Campagna della fase 2; con pilot_interface fa solo il pilota su quell'interfaccia ed esce.
@@ -419,6 +461,7 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
     base_seed, base_draws = int(cfg["CLUSTERING_RANDOM_BASELINE_SEED"]), int(cfg["CLUSTERING_RANDOM_BASELINE_DRAWS"])
     size, size_by_family, block = chunk_sizes(cfg)
     limit_by_family = time_limits(cfg)
+    priority, max_open = fill_rules(cfg)
     total_max = int(cfg["CLUSTERING_TOTAL_MAX_CHUNKS"])
     factor = int(cfg["CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR"])
     cores = int(cfg.c.get("CLUSTERING_CHUNK_CORES", 32))
@@ -469,6 +512,12 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
     if unknown_fams and not pilot:
         raise ValueError(f"[level2] CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY: {unknown_fams} are not base models "
                          f"of the campaign ({fams})")
+    unknown_fams = sorted(set(priority) - set(fams))
+    if unknown_fams and not pilot:
+        raise ValueError(f"[level2] CLUSTERING_L2_FAMILY_PRIORITY: {unknown_fams} are not base models of the "
+                         f"campaign ({fams})")
+    if pilot:
+        max_open = 1                            # il pilota resta a un chunk alla volta (design, Non-Goals)
     meta_path = os.path.join(root, "campaign.json")
     meta = _read_json(meta_path) or {"started": _now(), "started_epoch": time.time()}
     meta.setdefault("starts", []).append({"time": _now(), "pilot_interface": pilot_interface, "phase": phase,
@@ -477,26 +526,44 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
                                           "draw_block": block,
                                           "time_limit": getattr(accounts[default]["remote"], "time_limit", None),
                                           "time_limit_by_family": limit_by_family,
+                                          "family_priority": priority, "max_open_per_interface": max_open,
                                           "total_max": total_max, "accounts": caps,
                                           "draw_attempts_factor": factor, "rule": set_cfg["rule"],
                                           "zero_fraction": set_cfg["zero_fraction"]})
     _write_json(meta_path, meta)
 
     def eligible(s, stops):
-        if s.stopped or s.exhausted or s.open_count() or s.interface in stops or s.family in stops:
+        """Senza chunk aperti: come prima. Con chunk aperti (change level2-fill-slots-fast-first, design
+        D3): solo sotto il massimo per interfaccia e se i mutanti gia' assegnati non bastano, secondo la
+        resa dell'interfaccia, ad arrivare al prossimo controllo (spreco al controllo limitato)."""
+        if s.stopped or s.exhausted or s.interface in stops or s.family in stops:
             return False
-        return not (pilot and len(s.chunks) >= pilot_chunks)
+        if pilot and len(s.chunks) >= pilot_chunks:
+            return False
+        n_open = s.open_count()
+        if n_open == 0:
+            return True
+        if n_open >= max_open:
+            return False
+        expected, target = s.expectation(phase)
+        return expected < target
+
+    rank = {f: i for i, f in enumerate(priority)}
 
     def next_eligible(stops):
-        """Turni ricavati dal disco (un riavvio li ritrova uguali): prima l'interfaccia con meno chunk,
-        poi la posizione nella sua famiglia, poi l'ordine di passaggio della famiglia. Cosi' a ogni giro
-        si serve la 1a interfaccia di ogni famiglia, poi la 2a di ognuna, e cosi' via."""
+        """Turni ricavati dal disco (un riavvio li ritrova uguali). Prima le interfacce senza chunk aperti
+        (change level2-fill-slots-fast-first, design D2). Senza priorita': poi l'interfaccia con meno
+        chunk, la posizione nella sua famiglia, l'ordine di passaggio della famiglia (a ogni giro la 1a
+        interfaccia di ogni famiglia, poi la 2a, ...). Con CLUSTERING_L2_FAMILY_PRIORITY: poi il rango
+        della famiglia (le non elencate dopo, nell'ordine di parents.json), meno chunk, posizione."""
         best = None
         for fi, fam in enumerate(fams):
+            r = rank.get(fam, len(priority) + fi)
             for pos, itf in enumerate(fam_itfs[fam]):
                 s = sets[itf]
                 if eligible(s, stops):
-                    key = (len(s.chunks), pos, fi)
+                    n_open = s.open_count()
+                    key = (n_open, r, len(s.chunks), pos) if priority else (n_open, len(s.chunks), pos, fi)
                     if best is None or key < best[0]:
                         best = (key, s)
         return best[1] if best else None
@@ -517,13 +584,20 @@ def run_level2_campaign(cfg, remote, pilot_interface=None, pilot_chunks=None, po
                     s = next_eligible(stops)
                     if s is None:
                         break
+                    n_open = s.open_count()
+                    expected, target = s.expectation(phase)
                     name = s.open_chunk(size_by_family.get(s.family, size), set_cfg, factor, log=log,
                                         account=acc, block=block)
                     if name is None:
                         write_status(root, out, fams, sets, meta, cores, caps, pilot, phase, default)
                         continue
+                    # change level2-fill-slots-fast-first, design D3: per verificare il limite allo spreco
+                    s.chunks[name].update({"open_at_open": n_open, "expected_at_open": round(expected, 3),
+                                           "target_at_open": target})
+                    s.save()
                     free[acc] -= 1
-                    log(f"[level2] opened {name} ({len(s.chunks[name]['ids'])} mutants, account {acc})")
+                    log(f"[level2] opened {name} ({len(s.chunks[name]['ids'])} mutants, account {acc}"
+                        + (f", {n_open + 1} open, expected {expected:.0f}/{target}" if n_open else "") + ")")
         for s in sets.values():
             for name, c in s.chunks.items():
                 if c["job"] is None and not c["complete"]:

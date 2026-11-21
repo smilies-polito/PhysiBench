@@ -241,6 +241,96 @@ def run_chunk_sizes(root, real_config, overrides, families, plan, kill_first=Fal
     return cfg, remote
 
 
+def run_fill_slots(root, real_config, overrides, families, max_open=4):
+    """Posti pieni, prima le veloci (change level2-fill-slots-fast-first, design D6), stessi seed della
+    run di riferimento: priorita' delle famiglie al contrario di parents.json, fino a max_open chunk
+    aperti per interfaccia, piu' posti che interfacce, il primo invio di un chunk tagliato (walltime) e
+    il c000 di un'interfaccia in ritardo, cosi' un chunk dopo torna prima. Ritorna (cfg, problemi)."""
+    cfg = run_pipeline(root, real_config, overrides, families, levels=1)
+    parents = cph.run_phase1(cfg, log=lambda *a: None)
+    cp.level1_report(cfg)
+    interfaces = [p["interface"] for p in parents]
+    fam_order = list(dict.fromkeys(p["family"] for p in parents))
+    priority = fam_order[::-1]
+    rank = {f: i for i, f in enumerate(priority)}
+    places = 2 * len(interfaces)
+    cfg.c.update({"CLUSTERING_L2_FAMILY_PRIORITY": priority, "CLUSTERING_L2_MAX_OPEN_PER_INTERFACE": max_open,
+                  "CLUSTERING_TOTAL_MAX_CHUNKS": places})
+    late = interfaces[0]
+    cut = interfaces[-1]
+    # i chunk dal secondo in poi girano in ritardo: quando un'interfaccia si ferma, quelli aperti dopo di
+    # lei sono ancora in volo (percorso dello spreco); il c000 di `late` aspetta di piu', cosi' il suo
+    # c001 torna prima
+    delay = {ch._chunk_name("L2_" + itf, k): 1.0 for itf in interfaces for k in range(1, 40)}
+    delay[f"L2_{late}__c000"] = 3.0
+    remote = ch.LocalRemote(os.path.join(root, "hpc_l2"), fake_simulator, workers=6,
+                            kill_first={f"L2_{cut}__c000": 2}, delay=delay)
+    problems, lines = [], []
+    seen = {"max_open": {}, "stopped_in_flight": set()}
+    l2 = os.path.join(cfg.out, "level2")
+
+    def checking_sleep(t):
+        """A ogni giro: posti e massimo per interfaccia mai superati; fermate con chunk ancora in volo."""
+        total = ccamp.open_chunks_on_disk(cfg.out)
+        if total > places:
+            problems.append(f"{total} chunks in flight, places {places}")
+        for itf in interfaces:
+            p = os.path.join(l2, itf, "sim", "chunks", "chunks.json")
+            if not os.path.isfile(p):
+                continue
+            with open(p) as f:
+                n_open = sum(1 for c in json.load(f).values() if not c["complete"])
+            seen["max_open"][itf] = max(seen["max_open"].get(itf, 0), n_open)
+            if n_open > max_open:
+                problems.append(f"{itf}: {n_open} open chunks, maximum {max_open}")
+            if n_open and os.path.isfile(os.path.join(l2, itf, "stopped.json")):
+                seen["stopped_in_flight"].add(itf)
+        time.sleep(t)
+
+    cl2.run_level2_campaign(cfg, remote, poll_interval=0.05, sleep=checking_sleep,
+                            log=lambda *m: lines.append(" ".join(str(x) for x in m)))
+    chunks = _level2_chunks(cfg)
+    # prime aperture (nessuna interfaccia con chunk aperti): nell'ordine della priorita'
+    opened = [ln.split()[2] for ln in lines if ln.startswith("[level2] opened ")]
+    first = [n_[len("L2_"):].split("__I")[0] for n_ in opened[:len(interfaces)]]
+    if [rank[f] for f in first] != sorted(rank[f] for f in first):
+        problems.append(f"first openings not in priority order: {first}")
+    extra = {n_: c for n_, c in chunks.items() if c.get("open_at_open", 0) >= 1}
+    if not extra:
+        problems.append("no interface got a second open chunk")
+    for n_, c in extra.items():
+        if not c["expected_at_open"] < c["target_at_open"]:
+            problems.append(f"{n_}: opened with expected {c['expected_at_open']} >= target {c['target_at_open']}")
+    if max(seen["max_open"].values() or [0]) < 2:
+        problems.append(f"never 2 open chunks on one interface at once ({seen['max_open']})")
+    if not seen["stopped_in_flight"]:
+        problems.append("no interface stopped with chunks in flight: the waste path is not exercised")
+    # un chunk dopo tornato prima (fine del primo run di c000 dopo la fine di un chunk dopo)
+    def first_end(n_):
+        t = chunks[n_].get("timing") or [{}]
+        return t[0].get("end")
+    later = [n_ for n_ in chunks if n_.startswith(f"L2_{late}__c") and n_ != f"L2_{late}__c000"
+             and first_end(n_) is not None and first_end(f"L2_{late}__c000") is not None
+             and first_end(n_) < first_end(f"L2_{late}__c000")]
+    if not later:
+        problems.append(f"{late}: no later chunk returned before c000, out-of-order return not exercised")
+    if chunks.get(f"L2_{cut}__c000", {}).get("submissions", 0) < 2:
+        problems.append(f"L2_{cut}__c000 was not cut and resubmitted")
+    if not all(c["complete"] for c in chunks.values()):
+        problems.append("some chunk is not complete at the end")
+    with open(os.path.join(l2, "campaign.json")) as f:
+        start = json.load(f)["starts"][-1]
+    if start.get("family_priority") != priority or start.get("max_open_per_interface") != max_open:
+        problems.append(f"campaign.json starts: {start.get('family_priority')}, {start.get('max_open_per_interface')}")
+    print(f"fill slots: {len(chunks)} level-2 chunks, {len(extra)} opened as extra, max open per interface "
+          f"{max(seen['max_open'].values() or [0])}, {len(seen['stopped_in_flight'])} stopped with chunks in "
+          f"flight, {len(later)} returned before {late}__c000, first openings {first}")
+    for itf in interfaces:
+        cp.level2_check(cfg, itf)
+    cp.clustered_pool(cfg, interfaces)
+    return cfg, problems
+
+
 def check_time_limits(cfg, remote, limit_by_family, default_limit):
     """Limite per famiglia (change level2-time-limit-by-family): ogni invio, reinvii compresi, ha il limite
     della sua famiglia o quello di default, e il record del chunk lo riporta. Ritorna i problemi."""
@@ -405,8 +495,8 @@ def check_timing_and_sizes(cfg, size_by_family, default_size):
 
 
 def check_config_errors(cfg):
-    """Errori di config delle change level2-bigger-chunks e level2-time-limit-by-family: la campagna
-    non deve partire."""
+    """Errori di config delle change level2-bigger-chunks, level2-time-limit-by-family e
+    level2-fill-slots-fast-first: la campagna non deve partire."""
     problems = []
     bad = [{"CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY": {"no_such_family": 5}},
            {"CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY": {cfg["CLUSTERING_FAMILIES"][0]: 0}},
@@ -420,6 +510,12 @@ def check_config_errors(cfg):
             {"CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY": {fam0: "6:75:00"}},
             {"CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY": {fam0: 21600}},
             {"CLUSTERING_L2_CHUNK_TIME_LIMIT": "6h"}]
+    # change level2-fill-slots-fast-first
+    bad += [{"CLUSTERING_L2_FAMILY_PRIORITY": ["no_such_family"]},
+            {"CLUSTERING_L2_FAMILY_PRIORITY": [fam0, fam0]},
+            {"CLUSTERING_L2_FAMILY_PRIORITY": fam0},
+            {"CLUSTERING_L2_MAX_OPEN_PER_INTERFACE": 0},
+            {"CLUSTERING_L2_MAX_OPEN_PER_INTERFACE": "4"}]
     for b in bad:
         saved = {k: cfg.c.get(k) for k in b}
         cfg.c.update(b)
@@ -536,6 +632,8 @@ def main():
              "CLUSTERING_L2_DRAW_BLOCK": 4,
              # le mappe per famiglia della config vera nominano famiglie che il test non ha
              "CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY": {}, "CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY": {},
+             # turni di prima: un chunk per interfaccia, senza priorita' (change level2-fill-slots-fast-first)
+             "CLUSTERING_L2_FAMILY_PRIORITY": [], "CLUSTERING_L2_MAX_OPEN_PER_INTERFACE": 1,
              "CLUSTERING_PHASE1": {"N": 3, "B": 4, "M": 16}, "CLUSTERING_PHASE2": {"N": 2, "B": 4, "M": 12}}
     small["CLUSTERING_FAMILIES"] = list(args.families)
     tmp = tempfile.mkdtemp(prefix="physibench_repro_")
@@ -602,6 +700,18 @@ def main():
             for pr in problems_r[:20]:
                 print("   PROBLEM", pr)
             ok &= not problems_r
+        # posti pieni, prima le veloci (change level2-fill-slots-fast-first): run7 con piu' chunk per
+        # interfaccia, priorita', ritorni fuori ordine e un taglio; i risultati non devono cambiare
+        r7 = os.path.join(tmp, "run7")
+        print(f"=== fill slots, fast first in {r7}")
+        _, problems7 = run_fill_slots(r7, args.config, small, args.families)
+        problems7 += compare_level2(roots[0], r7)
+        n, diffs = compare_trees(roots[0], r7, "data")
+        problems7 += [f"data/{d} differs" for d in diffs]
+        print(f"run7 vs run1: data {n} files compared, {len(problems7)} problems")
+        for pr in problems7[:20]:
+            print("   PROBLEM", pr)
+        ok &= not problems7
         # il test deve saper fallire: con un altro REPLICATE_SEED i conteggi cambiano
         r3 = os.path.join(tmp, "run3")
         run_pipeline(r3, args.config, dict(small, REPLICATE_SEED=small.get("REPLICATE_SEED", 47) + 1),

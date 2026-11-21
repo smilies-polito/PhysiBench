@@ -196,6 +196,23 @@ CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY:
   prostate_cancer: 90
   macrophage: 90
 CLUSTERING_L2_DRAW_BLOCK: 60
+# Posti pieni, prima le veloci (change level2-fill-slots-fast-first, 2026-11-21). Nella notte del
+# 20-21/11 i 30 posti erano pieni di chunk lenti in coda (prostate 10/10, gastric 8/10, macrophage 5/6,
+# limiti 6-7:30, attese 6-10 h) e giravano 7-12 job, mentre 9 EGFTNF e 9 cell_cycle restavano senza
+# chunk; con un chunk per interfaccia, alla fine (solo macrophage) i job sarebbero al massimo 6.
+# - CLUSTERING_L2_FAMILY_PRIORITY: i posti liberi vanno prima alle interfacce senza chunk aperti, in
+#   quest'ordine di famiglia (le non elencate dopo, nell'ordine di parents.json); dentro una famiglia
+#   prima chi ha meno chunk. Ordine (design D1): minuti di un job da 32 core per mutante effettivo,
+#   misurati il 21/11: EGFTNF 1.4, cell_cycle 1.5, tnf_cell_fate 1.6, drosophila 2.9, gastric_cancer 3.5,
+#   macrophage 7.6, prostate_cancer 8.1. Senza la chiave: i turni di prima (a rotazione fra famiglie).
+# - CLUSTERING_L2_MAX_OPEN_PER_INTERFACE: chunk aperti al massimo per interfaccia (1 = come prima). Un
+#   chunk in piu' si apre solo se nessuna interfaccia senza chunk aspetta e se gli effettivi attesi coi
+#   mutanti gia' assegnati (fatti + resa x in sospeso, design D3) restano sotto il prossimo controllo:
+#   spreco a un controllo di circa un chunk al piu'. 30 = nessun limite oltre i posti e lo spreco.
+#   Rollback: togliere le due chiavi e riavviare.
+CLUSTERING_L2_FAMILY_PRIORITY: [EGFTNF, cell_cycle, tnf_cell_fate, drosophila, gastric_cancer, macrophage,
+                                prostate_cancer]
+CLUSTERING_L2_MAX_OPEN_PER_INTERFACE: 30
 # Pilota del livello 2: chunk sull'interfaccia data con --interface, regola vera,
 # in output/clustering/level2_pilot/.
 CLUSTERING_LEVEL2_PILOT:

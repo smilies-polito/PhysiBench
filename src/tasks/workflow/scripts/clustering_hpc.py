@@ -87,8 +87,11 @@ class SshRemote:
 class LocalRemote:
     """'HPC' locale per i test: esegue il worker in un thread con un simulatore dato."""
 
-    def __init__(self, root, simulate, workers=4, stop_after_first=None, kill_first=None):
+    def __init__(self, root, simulate, workers=4, stop_after_first=None, kill_first=None, delay=None):
         self.root, self.simulate, self.workers = root, simulate, workers
+        # delay: nome -> secondi di attesa prima di girare, al primo invio (change
+        # level2-fill-slots-fast-first: un chunk dopo torna prima di uno prima, per i test)
+        self.delay = dict(delay or {})
         self.stop_after_first = dict(stop_after_first or {})
         # kill_first: come stop_after_first, ma senza summary.json (job ucciso da walltime/scancel)
         self.kill_first = dict(kill_first or {})
@@ -116,8 +119,11 @@ class LocalRemote:
                 os.remove(os.path.join(res, m))
         stop = self.stop_after_first.pop(name, None)
         kill = self.kill_first.pop(name, None)
+        wait = self.delay.pop(name, 0)
 
         def job():
+            if wait:
+                time.sleep(wait)
             start = time.time()
             w.run_chunk(job_path, self.simulate, self.workers, stop_after=stop or kill, log=lambda *a: None)
             if kill:
