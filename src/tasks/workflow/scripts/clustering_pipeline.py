@@ -8,6 +8,7 @@ budget-batch-maxmin-selection). Le due fasi le fanno script fuori da Snakemake:
 Sottocomandi delle rule:
 
   interface-candidates --family F      candidati interfaccia (livello 1)
+  interface-assignment [--output P]    nodo sorgente di ogni ruolo per i genitori (interface_assignment.jsonl)
   level1-report                        report fra rami sui genitori della fase 1
   level2-check --interface I           copia della selezione di un'interfaccia ferma (kept_snapshot.json)
   clustered-pool --interfaces ...      pool finale nel layout esistente + report fra rami
@@ -201,6 +202,80 @@ def interface_provider(cfg, family, base_dir=None):
     return provider
 
 
+def _interface_index(interface_id):
+    return int(interface_id.rsplit("__I", 1)[1])
+
+
+def interface_assignment(cfg, out_path=None):
+    """interface_assignment.jsonl (change release-interface-assignment): una riga per ogni
+    interfaccia genitore di parents.json, con il nodo del modello sorgente di ogni ruolo.
+
+    L'assegnazione si ricostruisce dall'estrazione seedata (draw_interfaces, prefix-stable,
+    m = 1 + l'indice piu' alto fra i modelli salvati dal livello 1). Prima di scrivere, ogni
+    modello generico ricostruito deve essere identico byte per byte ai .bnd/.cfg salvati dal
+    livello 1, per i genitori e per tutti i candidati con modelli salvati: al primo file
+    diverso nulla viene scritto e si esce con errore. I dati del livello 1 si leggono soltanto."""
+    import tempfile
+    out_path = out_path or os.path.join(cfg.out, "interface_assignment.jsonl")
+    parents = _load(os.path.join(cfg.out, "parents.json"))["parents"]
+    seed = int(cfg["INTERFACE_SEED"])
+    by_family = {}
+    for p in parents:
+        by_family.setdefault(p["family"], []).append(_interface_index(p["interface"]))
+    rows, mismatches, n_checked = [], [], 0
+    tmp_root = tempfile.mkdtemp(prefix="interface_assignment_", dir=os.environ.get("TMPDIR"))
+    try:
+        for family in sorted(by_family):
+            d = l1_dir(cfg, family)
+            models = os.path.join(d, "models")
+            saved = sorted({_interface_index(f[:-4]) for f in os.listdir(models) if f.endswith(".bnd")})
+            missing = [i for i in by_family[family] if i not in saved]
+            if missing:
+                raise SystemExit(f"{family}: parents without saved level-1 models: {missing}")
+            rec = cc.draw_interfaces(cc.load_reference(cfg.ref, family), family, saved[-1] + 1, cfg.k1, seed)
+            cands = {c["draw_index"]: c for c in rec["candidates"]}
+            take_all = bool(_load(os.path.join(d, "phase1.json"))["take_all"])
+            for i in saved:                                   # controllo byte per byte (sola lettura)
+                c = cands.get(i)
+                if c is None:
+                    mismatches.append(f"{family}__I{i:03d}: not in the regenerated draw")
+                    continue
+                base = os.path.join(tmp_root, c["id"])
+                bmm.save_to_file(cc.build_generic(lambda: cc.load_reference(cfg.ref, family), c["assignment"]), base)
+                for ext in (".bnd", ".cfg"):
+                    with open(base + ext, "rb") as a, open(os.path.join(models, c["id"] + ext), "rb") as b:
+                        if a.read() != b.read():
+                            mismatches.append(f"{c['id']}{ext}: rebuilt model differs from the saved one")
+                os.remove(base + ".bnd")
+                os.remove(base + ".cfg")
+                n_checked += 1
+            for i in sorted(by_family[family]):
+                c = cands[i]
+                rows.append({
+                    "family": family, "interface": c["id"], "draw_index": i,
+                    "interface_seed": seed, "derived_seed": rec["derived_seed"],
+                    "roles": {role: {"source_node": c["assignment"][role],
+                                     "reused": role in rec["fixed_roles"]} for role in cc.ROLES},
+                    "outputs_reached": c["outputs_reached"],
+                    "n_valid_family": rec["n_valid"],
+                    "parent_by": "take_all" if take_all else "phase1_batch_maxmin",
+                })
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+    if mismatches:
+        for m in mismatches:
+            print(f"[interface-assignment] MISMATCH {m}", file=sys.stderr)
+        raise SystemExit(f"[interface-assignment] {len(mismatches)} mismatches over {n_checked} checked "
+                         f"interfaces: nothing written")
+    tmp = out_path + ".tmp"
+    with open(tmp, "w") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+    os.replace(tmp, out_path)
+    print(f"[interface-assignment] {len(rows)} parents written to {out_path}; "
+          f"{n_checked} level-1 models rebuilt and identical byte for byte")
+
+
 def interface_candidates(cfg, family):
     d = l1_dir(cfg, family)
     prov = interface_provider(cfg, family)
@@ -280,6 +355,13 @@ def clustered_pool(cfg, interfaces):
     """Pool finale: per famiglia V0..V(K-1) in ordine (interfaccia, mutante), pool_index.json,
     mutation_counts.jsonl e V<i>_mutations.json nel formato di create_boolean_variants.py."""
     pool = cfg.path("clustered_pool_dir")
+    # nodo sorgente di ogni ruolo (change release-interface-assignment): rilasciato col pool;
+    # ogni interfaccia del pool deve comparirvi, controllato prima di toccare il pool
+    assignment = os.path.join(cfg.out, "interface_assignment.jsonl")
+    with open(assignment) as f:
+        assigned = {json.loads(line)["interface"] for line in f if line.strip()}
+    if set(interfaces) - assigned:
+        raise SystemExit(f"[pool] interfaces missing from {assignment}: {sorted(set(interfaces) - assigned)}")
     if os.path.exists(pool):
         shutil.rmtree(pool)
     os.makedirs(pool)
@@ -311,6 +393,7 @@ def clustered_pool(cfg, interfaces):
                 index[v] = {"interface": itf, "mutant": mid, "mutant_draw_index": cand["draw_index"] if cand else None,
                             "replicates": state["replicates"]}
             _json(os.path.join(fdir, "pool_index.json"), index)
+    shutil.copy(assignment, os.path.join(pool, "interface_assignment.jsonl"))
     rep, D = cs.cross_branch_report(members)
     _json(os.path.join(cfg.out, "level2_cross_branch_report.json"), rep)
     print(f"[pool] {sum(len(v) for v in by_family.values())} models in {pool}")
@@ -324,10 +407,13 @@ def main():
     ap.add_argument("--interface")
     ap.add_argument("--families", nargs="*", default=[])
     ap.add_argument("--interfaces", nargs="*", default=[])
+    ap.add_argument("--output", default=None, help="interface-assignment: file di uscita "
+                    "(default <clustering_output_dir>/interface_assignment.jsonl)")
     a = ap.parse_args()
     cfg = Cfg(a.config)
     cmd = {
         "interface-candidates": lambda: interface_candidates(cfg, a.family),
+        "interface-assignment": lambda: interface_assignment(cfg, a.output),
         "level2-check": lambda: level2_check(cfg, a.interface),
         "level1-report": lambda: level1_report(cfg),
         "clustered-pool": lambda: clustered_pool(cfg, a.interfaces),
