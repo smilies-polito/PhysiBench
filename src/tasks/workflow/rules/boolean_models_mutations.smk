@@ -21,7 +21,7 @@ CLU = config["clustering_output_dir"]
 CLU_SCRIPT = "python workflow/scripts/clustering_pipeline.py"
 
 wildcard_constraints:
-    interface = r"[A-Za-z0-9_]+__I\d{3}"
+    interface = r"[A-Za-z0-9_]+__I\d\d\d+"
 
 
 checkpoint phase1:
