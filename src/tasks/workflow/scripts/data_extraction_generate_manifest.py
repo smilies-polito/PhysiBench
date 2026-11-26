@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -64,11 +65,56 @@ def parse_model_key(model_key: str) -> Tuple[str, str, Optional[str]]:
     return "_".join(parts[:-2]), parts[-2], parts[-1]
 
 
+def expected_seed(replicate: int) -> int:
+    """PhysiCell seed of a replicate: 0-based, seed = replicate - 1.
+
+    Same convention as data_extraction_hpc.py (random_seed=replicate - 1) and
+    offline_sampling.py (random_seed=replicate_idx). If it changes there, it
+    changes here.
+    """
+    return replicate - 1
+
+
+def read_seed(input_parameters: Dict[str, Any], input_path: Path) -> int:
+    """The seed PhysiCell actually ran with, from random_seed.value.
+
+    postprocess.py and convert_sampling_to_dataset.py store it as a float;
+    it is returned as an int, and must be integral.
+    """
+    try:
+        value = input_parameters["random_seed"]["value"]
+    except (KeyError, TypeError):
+        raise ValueError(f"{input_path}: no random_seed.value") from None
+    if value is None or float(value) != int(float(value)):
+        raise ValueError(f"{input_path}: random_seed.value is not an integer: {value!r}")
+    return int(float(value))
+
+
 def build_manifest(
     mnt_root: Path,
+    manifest_dir: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
+    """One entry per simulation, with ten fields.
+
+    R3.1.b rebuttal (reviewer 3): the paper says the trajectory manifest links
+    each simulation to its model, context, stochastic seed, input-parameter
+    file and output file. On top of the seven earlier fields (model
+    identifiers, simulation_ID, replicate, bnd_file, cfg_file) each entry now
+    records seed, input_parameters_file and cell_data_file. replicate and seed
+    are distinct fields: seed is READ from the simulation's input-parameter
+    file, not derived from replicate, and checked against expected_seed.
+
+    All paths are relative to manifest_dir (the directory the manifest is
+    written to; default mnt_root). Any missing file or inconsistent seed is an
+    error naming the simulation: a manifest is complete or not written at all.
+    """
     if not mnt_root.exists():
         raise FileNotFoundError(f"Mount root does not exist: {mnt_root}")
+    if manifest_dir is None:
+        manifest_dir = mnt_root
+
+    def rel(path: Path) -> str:
+        return os.path.relpath(path, manifest_dir)
 
     manifest: List[Dict[str, Any]] = []
 
@@ -79,27 +125,34 @@ def build_manifest(
 
         reference_model, variant_id, model_id = parse_model_key(model_dir.name)
 
-        # R3.1.b rebuttal (reviewer 3): il .bnd/.cfg del modello Boolean --
-        # NON le posizioni iniziali, che restano solo in initial_positions.json
-        # (una per reference_model/variant_ID/model_ID, condivisa dalle 2000
-        # simulazioni di quel modello, elencata li' e non qui per evitare di
-        # ripeterla 2000 volte). data_extraction_hpc.py (load_initial_positions)
-        # copia il .bnd/.cfg del modello in mnt_root/<reference_model>/<variant_ID>.bnd|.cfg
-        # -- stesso file per ogni model_ID/simulation_ID di quella (reference_model,
-        # variant_ID), quindi calcolato una volta sola per cartella, non per simulazione.
+        # Il .bnd/.cfg del modello Boolean -- NON le posizioni iniziali, che
+        # restano solo in initial_positions.json (una per modello, elencata li'
+        # e non ripetuta per ogni simulazione). data_extraction_hpc.py
+        # (load_initial_positions) copia il .bnd/.cfg in
+        # mnt_root/<reference_model>/<variant_ID>.bnd|.cfg: stesso file per ogni
+        # model_ID/simulation_ID di quella (reference_model, variant_ID).
         bnd_path = mnt_root / reference_model / f"{variant_id}.bnd"
         cfg_path = mnt_root / reference_model / f"{variant_id}.cfg"
-        if not bnd_path.is_file() or not cfg_path.is_file():
-            print(f"Warning: missing .bnd/.cfg for {reference_model}/{variant_id} "
-                  f"(expected at {bnd_path} / {cfg_path}) -- bnd_file/cfg_file will be null "
-                  f"for this model's entries.")
-        bnd_file = str(bnd_path.relative_to(mnt_root)) if bnd_path.is_file() else None
-        cfg_file = str(cfg_path.relative_to(mnt_root)) if cfg_path.is_file() else None
+        cell_dir = model_dir / "data" / "cell_data"
 
         for input_path in sorted(input_dir.glob("input_parameters_*.json")):
             simulation_id, replicate = simulation_id_from_path(input_path)
-            # Validate file content is readable, but do not store it in the manifest.
-            load_json(input_path)
+            sim_name = (f"{model_dir.name} simulation_ID={simulation_id} "
+                        f"replicate={replicate}")
+
+            missing = [str(p) for p in (bnd_path, cfg_path) if not p.is_file()]
+            if missing:
+                raise FileNotFoundError(f"{sim_name}: missing model file(s) {missing}")
+
+            cell_path = cell_dir / f"cell_data_{simulation_id}_{replicate}.json.gz"
+            if not cell_path.is_file():
+                raise FileNotFoundError(f"{sim_name}: missing output file {cell_path}")
+
+            seed = read_seed(load_json(input_path), input_path)
+            if seed != expected_seed(replicate):
+                raise ValueError(
+                    f"{sim_name}: seed {seed} in {input_path} differs from "
+                    f"replicate - 1 = {expected_seed(replicate)}")
 
             manifest.append(
                 {
@@ -108,8 +161,11 @@ def build_manifest(
                     "model_ID": model_id,
                     "simulation_ID": simulation_id,
                     "replicate": replicate,
-                    "bnd_file": bnd_file,
-                    "cfg_file": cfg_file,
+                    "seed": seed,
+                    "input_parameters_file": rel(input_path),
+                    "cell_data_file": rel(cell_path),
+                    "bnd_file": rel(bnd_path),
+                    "cfg_file": rel(cfg_path),
                 }
             )
 
@@ -128,11 +184,12 @@ def build_manifest(
 def main() -> int:
     args = parse_args()
 
+    output_path = Path(args.output).resolve()
     manifest = build_manifest(
         mnt_root=Path(args.mnt_root).resolve(),
+        manifest_dir=output_path.parent,
     )
 
-    output_path = Path(args.output).resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8") as handle:
         json.dump(manifest, handle, indent=2)
