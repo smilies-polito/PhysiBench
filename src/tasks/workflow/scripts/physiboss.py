@@ -95,12 +95,11 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
         elem = root.find(f'.//{name}')
         elem.text = str(value)
     if protocol is not None:
-        # Contributions from protocol. absolute=True (Context in
-        # offline_sampling.py, uniformato ai parametri di data_extraction_hpc.py):
-        # treatment_duration/period sono gia' minuti, nessuna correzione.
-        # absolute=False (default, Protocols.get_random() -- i 48 protocolli
-        # di test online): treatment_duration/period sono frazioni, vanno
-        # scalate su sim_params.max_time.
+        # Contributions from protocol. absolute=False (default, tutte le fasi:
+        # i 48 protocolli online, i 215 contesti dell'offline, change
+        # unify-context-ranges): treatment_duration/period sono frazioni,
+        # convertite in minuti su sim_params.max_time da stimulation_minutes().
+        # absolute=True: gia' minuti, scritti cosi' come sono (nessuna fase lo usa).
         if getattr(protocol, "absolute", False):
             protocol_params = protocol.get_XML_parameters()
         else:

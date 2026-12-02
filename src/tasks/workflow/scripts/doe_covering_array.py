@@ -25,17 +25,22 @@ def get_values_and_intermediates(start: float, stop: float, num: int):
     return lin.tolist(), mids
 
 
-# 6 parametri, 10 valori equispaziati ciascuno -- stesso range documentato
-# nel paper (Sezione 2.2.2): stimulation duration 5-200, stimulation period
-# 5-800, xmin/xmax/ymin/ymax 0-10, tutti "10 evenly spaced values".
+# 6 parametri, 10 valori equispaziati ciascuno, sugli STESSI intervalli e con la
+# STESSA convenzione dei 48 protocolli online (Protocols.get_random; change
+# unify-context-ranges, spec context-parameter-space):
+#   treatment_period   frazione di max_time in (0, 0.5]: 0.05, 0.10, ..., 0.50
+#   treatment_duration frazione del periodo in (0, 1]:    0.1, 0.2, ..., 1.0
+#   xmin/xmax/ymin/ymax 0-10, estremi inclusi (0 = nessuna sostanza su quel bordo).
+# Lo 0 e' escluso per periodo e durata: stimulation_minutes() lo porterebbe a 1 minuto.
+# I minuti si ottengono da simulation_model_protocol.stimulation_minutes().
 _DOE_PARAMETERS = None  # inizializzato al primo uso da _doe_parameters()
 
 
 def _doe_parameters():
     global _DOE_PARAMETERS
     if _DOE_PARAMETERS is None:
-        treatment_periods, _ = get_values_and_intermediates(5, 800, 10)  # minutes
-        treatment_durations, _ = get_values_and_intermediates(5, 200, 10)  # minutes
+        treatment_periods = [round(0.05 * k, 2) for k in range(1, 11)]   # frazioni di max_time
+        treatment_durations = [round(0.1 * k, 1) for k in range(1, 11)]  # frazioni del periodo
         xmins, _ = get_values_and_intermediates(0, 10, 10)
         xmaxs, _ = get_values_and_intermediates(0, 10, 10)
         ymins, _ = get_values_and_intermediates(0, 10, 10)
@@ -45,8 +50,9 @@ def _doe_parameters():
 
 
 def _doe_row_is_valid(row) -> bool:
-    # Unico vincolo reale: treatment_duration (row[1]) <= treatment_period (row[0]).
-    return row[1] <= row[0]
+    # Nessun vincolo: la durata e' una frazione (<= 1) del periodo, quindi non lo
+    # supera mai per costruzione (change unify-context-ranges, design D3).
+    return True
 
 
 def _doe_random_valid_row(rng):
@@ -62,10 +68,7 @@ def _doe_required_tuples(cols):
     value_lists = [params[c] for c in cols]
     req = set()
     for combo in itertools.product(*value_lists):
-        d = dict(zip(cols, combo))
-        if 0 in d and 1 in d and d[1] > d[0]:
-            continue
-        req.add(combo)
+        req.add(combo)              # ogni combinazione e' valida (vedi _doe_row_is_valid)
     return req
 
 
@@ -150,7 +153,7 @@ def build_combinations_topN(N: int, seed: int, t: int = 3) -> List[Tuple[float, 
     combinazione di t=3 parametri (3-way coverage) compaia almeno una volta,
     invece di affidarsi al caso come faceva random.shuffle(combos)[:N]. Con
     la griglia attuale (6 fattori x 10 livelli) la 3-way coverage richiede
-    ~1818 righe -- sotto N=2000, quindi ci sta comodamente nel budget
+    1805 righe con seed 46 -- sotto N=2000, quindi ci sta nel budget
     esistente.
 
     seed e' UNICO e condiviso (non diversificato per modello, R3.5.a

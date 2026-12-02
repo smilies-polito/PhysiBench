@@ -52,8 +52,10 @@ EXTRACTION_GRID_SEED: 46   # R3.5.a rebuttal: UNICO seed condiviso da tutti i 60
                            # che diversi per modello. Usato ANCHE da rule sampling (stesso valore,
                            # stessa griglia a 2000 di partenza) per ricavarne i 215 contesti del
                            # sampling come sottocampione letterale -- non un covering array t=2
-                           # separato -- cosi' i parametri sono uniformati fra le due fasi
-                           # (Sezione 2.2.2 del paper: 5-800/5-200/0-10, 10 livelli equispaziati).
+                           # separato -- cosi' i parametri sono uniformati fra le due fasi.
+                           # Intervalli e convenzione dei 48 protocolli online (change
+                           # unify-context-ranges): periodo 0.05-0.50 di max_time, durata 0.1-1.0
+                           # del periodo, bordi 0-10, 10 livelli equispaziati.
 
 # R3.5.a rebuttal (reviewer 3): repliche stocastiche per contesto (random_seed
 # diverso, stessa combo/context), per stimare la variabilita' dovuta al

@@ -150,7 +150,10 @@ def extraction_sim_params(save_time):
     return SimParams(**{f: getattr(d, f) for f in SHARED_SIM_FIELDS}, save_time=save_time)
 
 
-# ==================== GRID (ASSOLUTA) ====================
+# ==================== GRID ====================
+# Le righe della griglia hanno periodo e durata come FRAZIONI, come i 48 protocolli
+# online (change unify-context-ranges); i minuti per il simulatore vengono da
+# _row_minutes / simulation_model_protocol.stimulation_minutes.
 # build_combinations_topN/verify_covering_array ora vivono in
 # doe_covering_array.py (condiviso con offline_sampling.py, che ne deriva i
 # 215 contesti come sottocampione LETTERALE dei 2000 -- vedi
@@ -471,6 +474,14 @@ def build_work_units(combinations, n_replicates, first_context_id: int = 1):
     ]
 
 
+def _row_minutes(tp: float, td: float, sim_params: SimParams) -> Tuple[float, float]:
+    """(periodo, durata) in minuti di una riga della griglia, che ha le frazioni dei 48
+    protocolli online (change unify-context-ranges): stessa regola, stimulation_minutes.
+    Import qui dentro per lo stesso motivo di extraction_sim_params: gira solo sul client."""
+    from simulation_model_protocol import stimulation_minutes
+    return stimulation_minutes(tp, td, sim_params.max_time)
+
+
 # ==================== SUBMIT ====================
 def submit_one(context_id: int,
                combo: Tuple[float, float, float, float, float, float],
@@ -482,10 +493,11 @@ def submit_one(context_id: int,
     tp, td, xmin, xmax, ymin, ymax = combo
     key = (model.boolean_family, model.boolean_model, model_id)
     init_pos = INITIAL_POSITIONS.get(key, InitialPosition.get_random())
+    period_min, duration_min = _row_minutes(tp, td, sim_params)
 
     protocol = Protocols(
-        treatment_duration=td,
-        treatment_period=tp,
+        treatment_duration=duration_min,
+        treatment_period=period_min,
         xmin=xmin, xmax=xmax, ymin=ymin, ymax=ymax,
         initial_positions=init_pos
     )
@@ -672,8 +684,9 @@ def _prepare_extraction_chunk_payload(chunk_dir_local: str, sim_indices: List[in
         replicate_idx = replicate - 1   # seed PhysiCell, 0-based
         tp, td, xmin, xmax, ymin, ymax = combo
         init_pos = INITIAL_POSITIONS.get(key, InitialPosition.get_random())
+        period_min, duration_min = _row_minutes(tp, td, sim_params)
         protocol = Protocols(
-            treatment_duration=td, treatment_period=tp,
+            treatment_duration=duration_min, treatment_period=period_min,
             xmin=xmin, xmax=xmax, ymin=ymin, ymax=ymax,
             initial_positions=init_pos,
         )

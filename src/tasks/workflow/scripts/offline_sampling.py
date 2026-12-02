@@ -145,10 +145,11 @@ class Context:
         Costruisce N contesti come sottocampione LETTERALE (nessun valore
         nuovo generato) della stessa griglia usata per l'estrazione
         (data_extraction_hpc.py, build_combinations_topN(extraction_grid_size,
-        seed=extraction_grid_seed)) -- stesso spazio parametri (treatment_period
-        5-800, treatment_duration 5-200, xmin/xmax/ymin/ymax 0-10 minuti,
-        Sezione 2.2.2 del paper), stesso seed -> stesso identico array di
-        partenza in entrambe le pipeline. Il sottoinsieme copre tutte le
+        seed=extraction_grid_seed)) -- stesso spazio parametri e stessa
+        convenzione dei 48 protocolli online (change unify-context-ranges):
+        treatment_period frazione di max_time in (0, 0.5], treatment_duration
+        frazione del periodo in (0, 1], xmin/xmax/ymin/ymax 0-10; stesso seed ->
+        stesso identico array di partenza in entrambe le pipeline. Il sottoinsieme copre tutte le
         coppie di parametri (2-way covering, subsample_pairwise_from_pool),
         poi viene completato fino a N pescando altre righe dallo STESSO pool
         -- mai contesti generati ex novo, mai un covering array t=2
@@ -167,7 +168,7 @@ class Context:
                     ymin=ymin,
                     ymax=ymax,
                     initial_positions=None,
-                    absolute=True,
+                    absolute=False,     # frazioni, come i 48: stessa conversione in minuti
                 )
             ))
         return contexts

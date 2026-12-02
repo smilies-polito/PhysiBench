@@ -93,13 +93,22 @@ def initial_positions_match(released, sampled):
     return True, ""
 
 
-def context_to_input_parameters(context, replicate_seed):
+def context_to_input_parameters(context, replicate_seed, max_time):
     """I parametri del contesto, con gli stessi nomi di campo che l'estrazione
-    scrive negli input_parameters_<sim_id>.json (vedi postprocess.py)."""
+    scrive negli input_parameters_<sim_id>.json (vedi postprocess.py).
+
+    Periodo e durata sono i MINUTI dati al simulatore, come nell'estrazione: i
+    contesti sono frazioni (change unify-context-ranges), convertite con la stessa
+    regola usata per scrivere l'XML (stimulation_minutes)."""
+    from simulation_model_protocol import stimulation_minutes
     p = context.protocol
+    if getattr(p, "absolute", False):
+        period, duration = float(p.treatment_period), float(p.treatment_duration)
+    else:
+        period, duration = stimulation_minutes(p.treatment_period, p.treatment_duration, max_time)
     return {
-        "treatment_duration": {"value": float(p.treatment_duration), "path": "user_parameters/treatment_duration"},
-        "treatment_period": {"value": float(p.treatment_period), "path": "user_parameters/treatment_period"},
+        "treatment_duration": {"value": float(duration), "path": "user_parameters/treatment_duration"},
+        "treatment_period": {"value": float(period), "path": "user_parameters/treatment_period"},
         "TNF_dirichlet_xmin": {"value": float(p.xmin), "path": "user_parameters/TNF_dirichlet_xmin"},
         "TNF_dirichlet_xmax": {"value": float(p.xmax), "path": "user_parameters/TNF_dirichlet_xmax"},
         "TNF_dirichlet_ymin": {"value": float(p.ymin), "path": "user_parameters/TNF_dirichlet_ymin"},
@@ -148,7 +157,7 @@ def convert_model(subject_idx, model_key, initial_position, contexts, result_dir
                 continue
 
             with open(os.path.join(ip_dir, f"input_parameters_{context_id}_{replicate}.json"), "w") as f:
-                json.dump(context_to_input_parameters(context, rep_idx), f, indent=2)
+                json.dump(context_to_input_parameters(context, rep_idx, max_time), f, indent=2)
             admitted.append((context_id, replicate))
 
     return admitted, skipped

@@ -57,6 +57,24 @@ PROTOCOL_FILE_FORMAT_VERSION = 2
 
 
 
+def stimulation_minutes(period_fraction: float, duration_fraction: float, max_time: float):
+    """(periodo, durata) in minuti da (frazione del periodo, frazione della durata, max_time).
+
+    Unica regola per tutte le fasi (change unify-context-ranges, spec
+    context-parameter-space): i 48 protocolli online, i 215 contesti dell'offline e i
+    2000 dell'estrazione. periodo = frazione di max_time, durata = frazione del periodo.
+
+    treatment_period/treatment_duration sono scritti nell'XML come
+    <... type="int" units="minutes">: se una frazione molto piccola scala a meno di 1
+    minuto, PhysiCell li tronca a 0, e il binario va in floating point
+    exception/segfault appena il modulo di trattamento prova a usarli come divisore per
+    il duty cycle -- va quindi garantito un minimo di 1 minuto per entrambi,
+    preservando duration <= period."""
+    period = max(1.0, max_time * period_fraction)
+    duration = min(period, max(1.0, period * duration_fraction))
+    return period, duration
+
+
 @dataclass
 class ModelParameters:
     boolean_family: str
@@ -81,14 +99,14 @@ class Protocols:
     ymax: float #0-10
     initial_positions: InitialPosition
     # False (default): treatment_duration/treatment_period sono FRAZIONI (di
-    # max_time / del period), come usato dai 48 protocolli di test in
-    # online_protocols.json (Protocols.get_random() qui sotto) -- comportamento
-    # invariato.
-    # True: treatment_duration/treatment_period sono gia' minuti ASSOLUTI,
-    # stesso spazio parametri (5-800/5-200/0-10) usato da
-    # data_extraction_hpc.py per i 2000 -- usato da Context in
-    # offline_sampling.py (i 215), uniformato ai 2000 pescandone un
-    # sottoinsieme via doe_covering_array.subsample_pairwise_from_pool.
+    # max_time / del period), convertite in minuti da stimulation_minutes(). E' la
+    # convenzione di TUTTE le fasi (change unify-context-ranges): i 48 protocolli di
+    # online_protocols.json e i 215 contesti dell'offline (Context in
+    # offline_sampling.py); l'estrazione converte le stesse frazioni con la stessa
+    # funzione (data_extraction_hpc._row_minutes).
+    # True: treatment_duration/treatment_period gia' in minuti, scritti cosi' come
+    # sono. Nessuna fase lo usa piu'; il campo resta perche' fa parte del formato
+    # di online_protocols.json (toglierlo renderebbe stantio il file rilasciato).
     absolute: bool = False
 
     @staticmethod
@@ -105,8 +123,8 @@ class Protocols:
 
     def test(self):
         if self.absolute:
-            # Stesso spazio/vincoli di data_extraction_hpc.py._doe_parameters()
-            # e _doe_row_is_valid(): duration 5-200, period 5-800, duration <= period.
+            # Modalita' in minuti, non piu' usata da nessuna fase (vedi il campo
+            # absolute). Limiti storici della griglia di prima di unify-context-ranges.
             if not (5 <= self.treatment_duration <= 200):
                 raise ValueError("treatment_duration must be between 5 and 200 (absolute mode)")
             if not (5 <= self.treatment_period <= 800):
@@ -139,15 +157,7 @@ class Protocols:
             ("treatment_period", self.treatment_period),
         ]
     def get_XML_parameters_corrected(self, MAX_TIME):
-        # treatment_period/treatment_duration sono scritti nell'XML come
-        # <... type="int" units="minutes">: se una frazione molto piccola
-        # (random.uniform(0, ...) puo' avvicinarsi a 0) scala a meno di 1
-        # minuto, PhysiCell li tronca a 0, e il binario va in floating
-        # point exception/segfault appena il modulo di trattamento prova a
-        # usarli come divisore per il duty cycle -- va quindi garantito un
-        # minimo di 1 minuto per entrambi, preservando duration <= period.
-        period = max(1.0, MAX_TIME * self.treatment_period)
-        duration = min(period, max(1.0, period * self.treatment_duration))
+        period, duration = stimulation_minutes(self.treatment_period, self.treatment_duration, MAX_TIME)
         return [
             ("treatment_duration", duration),
             ("treatment_period", period),

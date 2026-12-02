@@ -44,7 +44,8 @@ class ModelParameters:
 
 @dataclass
 class Protocols:
-    # *** ASSOLUTI, NIENTE NORMALIZZAZIONE ***
+    # *** ASSOLUTI, NIENTE NORMALIZZAZIONE ***: minuti gia' convertiti dalle frazioni della
+    # griglia con stimulation_minutes (data_extraction_hpc._row_minutes, change unify-context-ranges)
     treatment_duration: float  # minuti
     treatment_period: float    # minuti
     xmin: float                # 0..10
