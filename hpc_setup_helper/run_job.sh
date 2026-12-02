@@ -18,7 +18,7 @@ echo "Job started at: $(date)"
 result_path="/home/..../results/$job_name"
 failed_job_path="/home/.../failed_jobs/$job_name"
 
-apptainer run --bind "$job_path:/mounted/" /home/.../physiboss_container/container.sif
+apptainer run --env PYTHONNOUSERSITE=1 --bind "$job_path:/mounted/" /home/.../physiboss_container/container.sif
 exit_code=$?
 
 echo "$job_name,$SLURM_JOB_ID" >> "$job_path/job_info.txt"

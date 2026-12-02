@@ -340,7 +340,7 @@ def _load_or_generate_subjects_contexts(work_path, pool_path, N_SUBJECT, N_CONTE
 
 
 def run_sampling(N_CONTEXT, N_SUBJECT, work_path, pool_path, physiboss, max_jobs_stop=None, max_jobs_resume=None,
-                  n_replicates=1, extraction_grid_seed=46, subsample_seed=45):
+                  n_replicates=1, *, extraction_grid_seed, subsample_seed):
     """
     Run the sampling process.
 
@@ -868,7 +868,7 @@ def _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, c
 def run_sampling_local_pool(N_CONTEXT, N_SUBJECT, work_path, pool_path, chunk_total,
                              remote_url, remote_temp_path, remote_results_path,
                              pool_script_name, poll_interval_seconds=30, n_replicates=1,
-                             extraction_grid_seed=46, subsample_seed=45,
+                             *, extraction_grid_seed, subsample_seed,
                              subject_start=None, subject_end=None, compute_scores=True,
                              keep_remote_output=True):
     """
@@ -1050,7 +1050,7 @@ def compare_initial_positions_digests(path_a, path_b):
 
 
 def check_merged_results(work_path, pool_path, N_SUBJECT, N_CONTEXT, n_replicates,
-                          extraction_grid_seed=46, subsample_seed=45):
+                          extraction_grid_seed, subsample_seed):
     """Ogni (subject, contesto, replica) presente esattamente una volta nella
     result_dir unita. Un buco fra due range e' un dato mancante; una
     sovrapposizione e' innocua ma va comunque riportata."""
@@ -1078,7 +1078,7 @@ def check_merged_results(work_path, pool_path, N_SUBJECT, N_CONTEXT, n_replicate
 
 
 def compute_scores_only(N_CONTEXT, N_SUBJECT, work_path, pool_path,
-                         extraction_grid_seed=46, subsample_seed=45, n_replicates=1,
+                         extraction_grid_seed, subsample_seed, n_replicates=1,
                          subject_start=None, subject_end=None):
     """Calcola gli score su una result_dir gia' completa -- il passo finale di un
     run partizionato, dopo che i risultati dei due siti sono stati uniti."""
@@ -1134,11 +1134,11 @@ if __name__ == "__main__":
                         help='Solo --backend local-pool: script sbatch remoto per un chunk (default: sampling_pool_job.sh)')
     parser.add_argument('--poll-interval', type=int, default=30,
                         help='Solo --backend local-pool: secondi fra un poll e l\'altro dei chunk in esecuzione (default: 30)')
-    parser.add_argument('--sampling-seed', type=int, default=45,
+    parser.add_argument('--sampling-seed', type=int, required=True,
                         help='Seed per la generazione di subjects/contexts (R3.4.a rebuttal, reviewer 3). '
                              'Usato anche per selezionare quali dei 2000 contesti di estrazione compongono '
                              'i 215 del sampling (subsample_pairwise_from_pool).')
-    parser.add_argument('--extraction-grid-seed', type=int, default=46,
+    parser.add_argument('--extraction-grid-seed', type=int, required=True,
                         help='Stesso seed di --grid-seed in data_extraction_hpc.py (config.yaml: '
                              'EXTRACTION_GRID_SEED): serve per ricostruire l\'IDENTICA griglia a 2000 contesti '
                              'da cui i 215 del sampling vengono sottocampionati (mai contesti generati ex novo).')

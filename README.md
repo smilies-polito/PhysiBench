@@ -37,7 +37,7 @@ By coupling diverse intracellular Boolean networks with a consistent agent-based
   - [Running the Workflow](#running-the-workflow)
   - [Remote Execution (HPC)](#remote-execution-hpc)
 - [Pipeline Steps](#pipeline-steps)
-  - [1–2. Two-level signature clustering (`rule clustered_pool`)](#12-two-level-signature-clustering-rule-clustered_pool)
+  - [1–2. Budget-driven selection of diverse models (`rule selected_pool`)](#12-budget-driven-selection-of-diverse-models-rule-selected_pool)
   - [3. Sensitivity Analysis & Sampling (`rule sampling`)](#3-sensitivity-analysis--sampling-rule_sampling)
   - [5. Static Distance Validation (`rule static_distances`)](#5-static-distance-validation-rule_static_distances)
   - [6. Multiscale Simulation Extraction (`rule data_extraction_hpc`)](#6-multiscale-simulation-extraction-rule_data_extraction_hpc)
@@ -50,9 +50,9 @@ By coupling diverse intracellular Boolean networks with a consistent agent-based
 
 The workflow consists of several key stages designed to generate and validate a structurally diverse dataset of Boolean models and their multiscale simulations:
 
-1. **Interfaces** (phase 1): each source reference model receives a minimal, consistent interface (one input node and three output nodes). Candidate interfaces are kept only if the input reaches all three outputs in the regulatory graph. They are drawn and simulated per reference model, and the 10 that are farthest apart are kept with a budget-driven batch rule (below). All of them are kept when a model has 12 valid interfaces or fewer. This gives 57 parent interfaces.
+1. **Interfaces** (interface phase): each source reference model receives a minimal, consistent interface (one input node and three output nodes). Candidate interfaces are kept only if the input reaches all three outputs in the regulatory graph. They are drawn and simulated per reference model, and the 10 that are farthest apart are kept with a budget-driven batch rule (below). All of them are kept when a model has 12 valid interfaces or fewer. This gives 57 parent interfaces.
 
-2. **Mutants** (phase 2): for each parent interface, mutants are drawn (each one is the interface plus a log-uniform number of mutations, kept only if the mutation touches the input-to-output path, the input still reaches all three outputs, and it is not logically equal to the interface or to an earlier mutant), simulated, and the 35 that are farthest apart are kept with the same batch rule. The result is the pool of 57 × 35 = 1,995 candidate models.
+2. **Mutants** (mutation phase): for each parent interface, mutants are drawn (each one is the interface plus a log-uniform number of mutations, kept only if the mutation touches the input-to-output path, the input still reaches all three outputs, and it is not logically equal to the interface or to an earlier mutant), simulated, and the 35 that are farthest apart are kept with the same batch rule. The result is the pool of 57 × 35 = 1,995 candidate models.
 
    In both phases every candidate is simulated on the 48 released evaluation protocols with a run-time number of replicates (Hoad's rule in blocks of 2, capped at 15). Candidates that die in almost every protocol are removed after the first 2 replicates. Candidates are compared with the energy distance between their sets of replicate signatures. Only effective (complete) candidates count. The pool grows by batches, and the `N` farthest-apart models are picked by max-min. A phase stops when fewer than 5 % of a new batch are farther than `r` (the smallest distance among the picks) from every pick, or at a cap.
 
@@ -84,12 +84,13 @@ The repository is organized as follows:
 │   ├── reference_models/       # Initial reference models to mutate
 │   ├── boolean_models/
 │   │   ├── online_protocols.json  # Released set of the 48 evaluation protocols (input)
-│   │   ├── clustered_pool/     # Pool produced by the two-level clustering (V0, V1, ... per family)
+│   │   ├── selected_pool/      # Pool produced by the selection (V0, V1, ... per family)
 │   │   └── filtered/           # Pool after offline filtering
 │   └── multiscale_simulations/ # Results of the multi-scale simulations
 ├── output/
-│   ├── clustering/             # Level 1 (per reference model) and level 2 (per interface):
-│   │                           # candidates, replicate counts, distance matrices, selections, reports
+│   ├── interface/              # Selection, interface phase (per reference model)
+│   ├── mutation/               # Selection, mutation phase (per interface): candidates,
+│   │                           # replicate counts, distance matrices, selections, reports
 │   ├── sampling/               # Raw data (sensitivity analysis)
 │   ├── filtering/              # Statistics for the sampling step (sensitivity analysis)
 │   └── static_distances/       # Raw results and plots for the static distance measures
@@ -154,7 +155,7 @@ All hyperparameters and pipeline settings are centralized in src/tasks/config/co
 The specific hyperparameters of individual steps of the pipeline will be documented below.
 
 ### Simulation settings (all stages)
-Every stage simulates with the same settings: base-pool generation, clustering, offline sampling and dataset extraction. The settings are defined once, in `SimulationParameters.get_defaults()` (`src/tasks/workflow/scripts/simulation_model_protocol.py`). Dataset extraction copies them from there (`data_extraction_hpc.extraction_sim_params`). The input threshold is set in the XML template (`src/bin/PhysiBench/config/PhysiCell_settings.xml`), which is copied into the container.
+Every stage simulates with the same settings: base-pool generation, selection, offline sampling and dataset extraction. The settings are defined once, in `SimulationParameters.get_defaults()` (`src/tasks/workflow/scripts/simulation_model_protocol.py`). Dataset extraction copies them from there (`data_extraction_hpc.extraction_sim_params`). The input threshold is set in the XML template (`src/bin/PhysiBench/config/PhysiCell_settings.xml`), which is copied into the container.
 
 | Setting | Value |
 |---|---|
@@ -164,7 +165,7 @@ Every stage simulates with the same settings: base-pool generation, clustering, 
 | Phenotype step (`dt_phenotype`) | 5.718 min configured, 6 min effective |
 | Network calls (`intracellular_dt`, `scaling`) | about every 120 min (log-normal jitter, σ = 0.5); 1 MaBoSS unit = 1 min, so each call advances the network by 120 units |
 | `input_sub` threshold | 20: substrate internalised since the last call, divided by the cell volume |
-| Simulator switches (`write_live_counts`, `stop_on_extinction`, `cell_cap_live_only`) | on in clustering only (see the clustering section), off in every other stage |
+| Simulator switches (`write_live_counts`, `stop_on_extinction`, `cell_cap_live_only`) | on in the selection only (see the selection section), off in every other stage |
 
 PhysiCell advances in diffusion steps. It runs mechanics (or phenotype) when the time elapsed since the last run exceeds that step minus half a diffusion step, and integrates over the elapsed time. That is why the effective steps differ from the configured ones. The diffusion step and the threshold were changed together on 2026-11-10 (OpenSpec change `diffusion-dt-1-threshold-20`). The diffusion step went from 0.256 to 1.0 min, to cut the time per simulation, and the threshold from 10 to 20. The threshold was retuned so that the fraction of cells with the input on matches the 0.256-min reference.
 
@@ -181,10 +182,9 @@ snakemake -j<n> all
 
 Individual steps of the pipeline can be run using specific rule names:
 
-* `python workflow/scripts/clustering_campaign.py --config config/config.yaml`: level 1 of the clustering (interfaces), an open-ended campaign stopped with the `STOP` file (see "Level-1 campaign").
-* `snakemake -j<n> clustered_pool`: level 2 of the clustering (mutants of the interfaces kept by the campaign), then the pool in `data/boolean_models/clustered_pool`. The simulations run on the HPC (see below). Both are long-running clients, so launch them inside `screen` or `tmux`.
-* `snakemake -j1 reproducibility_test`: run the whole clustering twice with a fake simulator and a local stand-in for the HPC, and check that every output is identical.
-* `python workflow/scripts/seed_variation_check.py --container ../../remote_container.sif --model-dir <models dir> --model <model id>` (from `src/tasks`): run one protocol with the real simulator and several seeds, and check that different seeds give different simulations and that a seed above `2³¹ − 1` is refused. The fake simulator of the reproducibility test never reads the XML, so it cannot catch a seed the simulator ignores.
+* `snakemake -j1 selected_pool`: the selection, interface phase then mutation phase, then the pool in `data/boolean_models/selected_pool`. The simulations run on the HPC (see below). The phases are long-running clients, so launch them inside `screen` or `tmux`.
+* `snakemake -j1 selection_reproducibility_test`, `selection_equivalence_test`, `selection_resimulation_test`: the three tests of the selection (see the selection section).
+* `python workflow/scripts/seed_variation_check.py --container ../../remote_container.sif --model-dir <models dir> --model <model id>` (from `src/tasks`): run one protocol with the real simulator and several seeds, and check that different seeds give different simulations and that a seed above `2³¹ − 1` is refused. The fake simulator of the selection reproducibility test never reads the XML, so it cannot catch a seed the simulator ignores.
 * `snakemake -j<n> sampling`: extract sampling of multiscale simulation outputs from the pool of models. Note: this step is time-consuming.
 * `snakemake -j<n> filtering`: use the output of the sampling step to run the sensitivity analysis and filter the models pool.
 * `snakemake -j<n> static_distances`: compute structural diversity measures on the filtered pool.
@@ -229,17 +229,17 @@ The script must be personalized:
 * Set the desired paths for the input and output directories.
 * Set the path to the image of the singularity container built with `hpc_setup_helper/remote_container.def`.
 
-#### Clustering on the HPC
+#### Selection on the HPC
 
-The clustering uses its own sbatch script, `hpc_setup_helper/clustering_pool_job.sh`. Each job takes a chunk of candidates and runs all their replicates on the node itself, with the failure rule, so no round trip to the client is needed. Everything lives in one base directory on the HPC (`clustering_remote_base` in `config.yaml`):
+The selection uses its own sbatch script, `hpc_setup_helper/selection_pool_job.sh`. Each job takes a chunk of candidates and runs all their replicates on the node itself, with the failure rule, so no round trip to the client is needed. Everything lives in one base directory on the HPC (`selection_remote_base` in `config.yaml`):
 
 ```text
 BASE/
-├── clustering_pool_job.sh   # the client submits it as: cd BASE && sbatch clustering_pool_job.sh <chunk>
+├── selection_pool_job.sh    # the client submits it as: cd BASE && sbatch selection_pool_job.sh <chunk>
 ├── container.sif            # remote_container.sif
 ├── container_sandbox/       # apptainer build --sandbox container_sandbox container.sif (once)
 ├── config_template/         # /opt/physibench_config_template copied out of the container
-├── tools/                   # clustering_chunk_worker.py, replicate_rule.py, local_pool_backend.py,
+├── tools/                   # selection_chunk_worker.py, replicate_rule.py, local_pool_backend.py,
 │                            # physiboss.py, simulation_model_protocol.py, initial_positions.py,
 │                            # sector_counts.py, postprocess.py
 ├── jobs/  results/  logs/   # created empty; logs/ must exist before the first submission
@@ -291,14 +291,14 @@ extraction_remote_script: "/home/your-user/.../run_job.sh" # Remote script for t
 
 # Pipeline Steps
 
-## 1–2. Budget-driven selection of diverse models (`rule clustered_pool`)
+## 1–2. Budget-driven selection of diverse models (`rule selected_pool`)
 **Description**: Builds the candidate pool in two phases with the same procedure:
 1. draw structurally valid candidates (seeded, without repetition);
 2. simulate each one with a run-time number of replicates (Hoad's rule in blocks of 2, capped at 15);
 3. compare candidates with the energy distance between their sets of replicate signatures;
 4. keep the `N` candidates that are farthest apart, with the batch rule below.
 
-Phase 1 works on the interfaces of each reference model. Their simulations come from the level-1 **campaign** (`clustering_campaign.py`, below), stopped on 2026-11-12. `clustering_phase1.py` replays the batch rule on those data, in draw order, as if it had run during the campaign, and writes `output/clustering/parents.json` (checkpoint `phase1`). Phase 2 works on the mutants of each parent and runs as a **campaign** outside Snakemake (`clustering_level2_campaign.py`, below). Rule `level2_check` only checks that an interface has stopped and copies its `kept.json` to `kept_snapshot.json` (Snakemake removes a job's output before rerunning it, so it must never own the campaign's file). Rule `clustered_pool` writes the pool and a cross-branch distance report after each phase.
+One driver, `selection_driver.py`, runs both phases. The **interface** phase works per reference model on its interfaces. The **mutation** phase works per kept interface on its mutants. Each unit (a reference model, or an interface) stops by itself. The driver applies the batch rule online: it checks a unit as soon as its first `2B`, `3B`, … effective candidates are known, and sends a stopped unit no new chunk.
 - **Structural filter.**
   - In the regulatory graph (edge X→Y when X appears in the logic or rates of Y), an interface is a candidate only if its input reaches the three outputs `Survival`, `Apoptosis` and `NonACD`.
   - A mutant is a candidate only if a node whose rule changed lies on the input-to-output path of the interface or of the mutant, and the input still reaches the three outputs.
@@ -312,91 +312,97 @@ Phase 1 works on the interfaces of each reference model. Their simulations come 
   - Replicates come in blocks of 2. The first check is at 4, because with 2 the jackknife does not exist.
   - At the first `n` with `d_n ≤ e`, one more block confirms. If `d_{n+2} ≤ e`, the candidate stops.
   - At most 15 replicates. A candidate that reaches 15 stops with the flag `cap_reached` and is used like the others.
-  - The precision `e` (`CLUSTERING_HOAD_E`) is 0.20, chosen with the pilot run (below).
+  - The precision `e` (`SELECTION_HOAD_E`) is 0.20, chosen with a pilot run (15 replicates for 30 candidates of cell_cycle and EGFTNF): 91–96 % of the candidates stop before the cap, against 64–81 % with 0.15.
   - Each replicate has its own seed, derived from `REPLICATE_SEED`, the candidate and the replicate number, and kept in `[0, 2³¹ − 1]`: PhysiCell reads `random_seed` as a signed 32-bit integer and saturates larger values.
-- **Zero-signature filter.** After the first block, a candidate whose mean signature has 0 live cells in at least 70 % of its 1,728 entries (`CLUSTERING_ZERO_FRACTION`) is removed, with reason `zero_signature`. Such a model does not respond to the protocols. It costs no further replicate and is not selected, but its counts are kept.
-- **Failures.** A candidate is discarded if any of its simulations fails after one retry with the same seed: simulator error, early termination, or the cell cap `MAX_ALIVE_CELLS = 3500` in `main.cpp`, reported separately as `cell_cap`. In clustering the cap counts live cells only.
-- **Simulator switches (clustering only).** The clustering turns on three switches of the simulator (`write_live_counts`, `stop_on_extinction`, `cell_cap_live_only`, in `<user_parameters>`). No other stage turns them on: they are off in the XML template, and absent means off.
-  - PhysiCell writes the live-cell count of each saved frame (cycle phase code 14, the rule `postprocess.py` uses for "alive") to `output/live_counts.txt`. The node worker reads the counts from there and does not run `postprocess.py`, so each clustering simulation starts the container once.
+- **Zero-signature filter.** After the first block, a candidate whose mean signature has 0 live cells in at least 70 % of its 1,728 entries (`SELECTION_ZERO_FRACTION`) is removed, with reason `zero_signature`. Such a model does not respond to the protocols. It costs no further replicate and is not selected, but its counts are kept.
+- **Failures.** A candidate is discarded if any of its simulations fails after one retry with the same seed: simulator error, early termination, or the cell cap `MAX_ALIVE_CELLS = 3500` in `main.cpp`, reported separately as `cell_cap`. In the selection the cap counts live cells only.
+- **Simulator switches (selection only).** The selection turns on three switches of the simulator (`write_live_counts`, `stop_on_extinction`, `cell_cap_live_only`, in `<user_parameters>`). No other stage turns them on: they are off in the XML template, and absent means off.
+  - PhysiCell writes the live-cell count of each saved frame (cycle phase code 14, the rule `postprocess.py` uses for "alive") to `output/live_counts.txt`. The node worker reads the counts from there and does not run `postprocess.py`, so each selection simulation starts the container once.
   - When a saved frame has no live cell, PhysiCell prints an extinction marker and stops. The worker fills the remaining frames with 0. This is exact: dead cells do not revert and nothing adds cells, so the count cannot leave 0. A run that ends early without the marker is still an early termination.
-  - **Sector counts.** For every simulation the worker also stores `"sectors"`: the live cells in each of the 9 sectors of a 3 × 3 grid over `[−206, 206]²`, at each of the 37 frames. The index is `row·3 + column`, with rows from the bottom, as in the initial-position coverage check.
+  - **Sector counts** (switch `sectors` of each phase: off for interface, on for mutation). The worker also stores `"sectors"`: the live cells in each of the 9 sectors of a 3 × 3 grid over `[−206, 206]²`, at each of the 37 frames. The index is `row·3 + column`, with rows from the bottom, as in the initial-position coverage check.
     - They are read by `sector_counts.py` (standard library only) from the output PhysiCell already writes, before the working directory is deleted, and padded with zero rows after an extinction stop.
     - Each row must sum to that frame's live count, otherwise the simulation is an environment error and is rerun.
     - They are not used by the selection: they are kept for the offline filtering stage. Count lines written before 2026-11-15 have no sectors.
 - **Distance.** `D = √ℰ`, where `ℰ` is the energy distance (V-statistic) between the empirical distributions of the replicate signatures of two candidates, with the RMS distance over the 1,728 values as base distance. It is an exact metric on the data.
-- **Batch rule** (`clustering_selection.batch_maxmin`). The rule counts only **effective** candidates, that is complete ones, in draw order.
+- **Batch rule** (`selection_maxmin.batch_maxmin`). The rule counts only **effective** candidates, that is complete ones, in draw order.
   1. The pool is the first `B` effective candidates. Max-min picks `N` of them: first the candidate with the largest sum of distances, then always the one farthest from the picks so far, with ties to the earliest drawn.
   2. `r` is the distance of the last pick to the earlier ones, so any two picks are at least `r` apart. `cover` is the largest distance of a pool candidate to its nearest pick.
   3. The next `B` effective candidates are the batch, and `f` is the share of the batch farther than `r` from every pick.
-  4. **Stop if `f < 0.05`** (`CLUSTERING_STOP_F`, strict). Otherwise the batch joins the pool and the steps repeat, up to the cap `M`.
+  4. **Stop if `f < 0.05`** (`SELECTION_STOP_F`, strict). Otherwise the batch joins the pool and the steps repeat, up to the cap `M`.
   5. At the stop the checked batch joins the pool, and the `N` picks over the whole pool are kept.
 
-  There are no clusters and no medoids. The final record also gives a random baseline: the median, minimum and maximum of the smallest distance among `N` candidates drawn at random from the same pool (`CLUSTERING_RANDOM_BASELINE_SEED`, `CLUSTERING_RANDOM_BASELINE_DRAWS`). The cross-branch report lists the minimum, the percentiles and the 50 closest pairs of kept models, with no threshold.
-- **Phase 1** (`CLUSTERING_PHASE1`: `N` 10, `B` 100, `M` 1000).
-  - On the level-1 data, cell_cycle stops at 300 effective candidates (5/100 beyond `r` at 200, then 0/100), and EGFTNF, drosophila, gastric_cancer and prostate_cancer stop at 200.
-  - Reference models with at most 12 valid interfaces (macrophage 6, tnf_cell_fate 1) are not selected: every interface that completes is kept.
-  - `level1/<reference model>/phase1.json` holds the checks, picks and baseline. `parents.json` holds the 57 parents.
+  There are no clusters and no medoids. The final record also gives a random baseline: the median, minimum and maximum of the smallest distance among `N` candidates drawn at random from the same pool (`SELECTION_RANDOM_BASELINE_SEED`, `SELECTION_RANDOM_BASELINE_DRAWS`). The cross-branch report lists the minimum, the percentiles and the 50 closest pairs of kept models, with no threshold.
+- **Interface phase** (`INTERFACE`: `N` 10, `B` 100, `M` 1000).
+  - cell_cycle stops at 300 effective candidates (5/100 beyond `r` at 200, then 0/100), and EGFTNF, drosophila, gastric_cancer and prostate_cancer stop at 200.
+  - Reference models with at most `NUM_GENERICS_BY_FAMILY` (12) valid interfaces (macrophage 6, tnf_cell_fate 1) are not selected: every interface that completes is kept (`take_all`).
+  - `parents.json` holds the 57 parents.
+- **Mutation phase** (`MUTATION`: `N` 35, `B` 350, `M` 1050, so 57 × 35 = 1,995 models). An interface is checked when its first 700 and 1,050 effective mutants are known and every earlier mutant has finished.
 
-  ```bash
-  # from src/tasks, inside the PhysiBench container
-  python workflow/scripts/clustering_phase1.py --config config/config.yaml   # refuses to overwrite parents.json without --force
-  ```
-- **Phase 2** (`CLUSTERING_PHASE2`: `N` 35, `B` 350, `M` 1050, so 57 × 35 = 1,995 models). An interface is checked when its first 700 and 1,050 effective mutants are known and every earlier mutant has finished. It stops by itself.
-
-#### Level-1 campaign (stopped)
-The campaign simulated interfaces in draw order, with no fixed number of candidates, until the user stopped it on 2026-11-12 (`level1/STOP`). Its data feed phase 1.
-
+### Rules
 ```bash
-# from src/tasks, in a screen on the client (inside the PhysiBench container)
-python workflow/scripts/clustering_campaign.py --config config/config.yaml
-touch ../../output/clustering/level1/STOP     # stop: no new submissions, running chunks are fetched, then exit
+# from src/tasks, in a screen on the client (inside the PhysiBench container): the phases last days
+snakemake -j1 interface_selection     # output/interface/done.json (protected)
+snakemake -j1 interface_assignment    # output/interface/interface_assignment.jsonl
+snakemake -j1 mutation_selection      # output/mutation/done.json (protected)
+snakemake -j1 selected_pool           # data/boolean_models/selected_pool, output/mutation/cross_branch_report.json
 ```
-
+The rules call `selection_driver.py run --phase interface|mutation`, `interface-assignment` and `pool`. Snakemake removes a job's declared outputs before rerunning it and after a failed job, so the rules declare only marker files (`done.json`, protected), never the data directories. `parents.json` is not declared either: the driver writes it just before `done.json`.
+- **Resume.** A restart resumes from what is on disk, with the same draw and the same seeds. If every unit has stopped and no chunk is in flight, the driver only checks the selection files and writes `done.json`, with no ssh.
+- **Manual brakes.** `<phase root>/STOP` stops new submissions for the phase (chunks in flight finish). `<phase root>/stop_list` stops the listed units or reference models, one per line.
+- **`--no-simulation`.** Any simulation request is an error. Used to rebuild the selection files from recorded data.
 - **Load on the HPC.**
-  - At most `CLUSTERING_CAMPAIGN_MAX_CHUNKS` (6) unfinished chunks at a time, over all reference models, served in turn, and never more than `CLUSTERING_TOTAL_MAX_CHUNKS` together with phase 2.
-  - A chunk holds `clustering_candidates_per_chunk` (30) interfaces.
-  - The SLURM limit is `CLUSTERING_CHUNK_TIME_LIMIT` (2 h), so the scheduler can fit chunks into gaps. A chunk stopped by its limit is resubmitted and resumes.
-- **Outputs** in `output/clustering/level1/<reference model>/`: the counts and states under `sim/`, plus `D.npy` and `ids.json` over every complete candidate (read by phase 1). `output/clustering/level1/STATUS.md` is a readable summary in Italian.
-- **Resume.** A restart resumes from what is on disk, with the same draw and the same seeds.
-- **Data are never deleted.** The counts of every replicate are append-only, including those of removed and discarded candidates. They live in the client set directory and in the chunk archives on the HPC (`BASE/results/`). Every state records the rule parameters it ran with. Any other selection method can later be applied to the same signatures without new simulations. The size is about 200 bytes per simulation without sectors and about 1.4 KB with them.
+  - At most `SELECTION_TOTAL_MAX_CHUNKS` (15) chunks in flight on the default account, over both phases, counted from disk under a shared lock.
+  - Interface phase: `INTERFACE.max_chunks` (6) open chunks, `chunk_size` 30, SLURM limit `time_limit` 2 h.
+  - Mutation phase: `MUTATION.chunk_size` 180 (`chunk_size_by_family`: 90 for prostate_cancer and macrophage), SLURM limits per reference model (`time_limit_by_family`), free slots to the faster reference models first (`family_priority`), at most `max_open_per_unit` chunks per interface.
+  - A chunk stopped by its SLURM limit is resubmitted and resumes. `extra_accounts` lists further HPC accounts, each with its own base directory and cap; it is empty.
+- **Mutant draw guard.** Mutants are drawn in blocks of `draw_block` (60), each with at most `draw_attempts_factor` (100) × block attempts. The first short block marks the interface as exhausted (`exhausted.json`).
+- **Data are never deleted.** The counts of every replicate are append-only, including those of removed and discarded candidates. They live in the unit's `sim/` directory and in the chunk archives on the HPC (`BASE/results/`). Every state records the rule parameters it ran with. Any other selection method can later be applied to the same signatures without new simulations. The size is about 200 bytes per simulation without sectors and about 1.4 KB with them.
 
-#### Phase-2 campaign
+### Outputs
+- `output/interface/<reference model>/`: `models/`, `sim/` (`counts/`, `state/`, `chunks/`, `failed_logs/`), `checks.jsonl` (one line per check), `D.npy`, `kept.json`, `stopped.json`, `report.json` and `report.jsonl`. At the root: `parents.json`, `cross_branch_report.json`, `interface_assignment.jsonl`, `done.json`.
+  - The interface data come from the level-1 campaign of 2026-11-10/12, moved here unchanged (only the chunks that hold the candidates used by the selection). `sim/chunks/chunks.json` holds their original chunk records, and `MIGRATION.json` next to it says where they come from.
+- `output/mutation/<interface>/`: `draw.json`, `models/`, `sim/`, `checks.jsonl`, `D.npy`, `kept.json`, `stopped.json`, `report.json` and `report.jsonl`. At the root: `cross_branch_report.json` and `done.json`.
+- At the root of each phase, once the driver has run with simulations: `STATUS.md` (a readable summary in Italian) and `campaign.json` (the settings of every start).
+- `data/boolean_models/selected_pool/`: per reference model `V0 … V(K−1)` (`.bnd`, `.cfg`, `V<i>_mutations.json`) and `pool_index.json` (for each model: interface, mutant, draw index, replicates); at the root `mutation_counts.jsonl` and `interface_assignment.jsonl`.
+- `interface_assignment.jsonl`: one line per parent interface with the source-model node of each role (`input_sub`, `Survival`, `Apoptosis`, `NonACD`), whether it was reused or drawn at random, the seeds, the number of admissible interfaces of the family and how the interface became a parent. Rule `interface_assignment` rebuilds it from the seeded draw and checks every rebuilt model byte for byte against the models of the interface phase.
+
+### Tests
 ```bash
-# from src/tasks, in a screen on the client (inside the PhysiBench container)
-python workflow/scripts/clustering_level2_campaign.py --config config/config.yaml
-python workflow/scripts/clustering_level2_campaign.py --config config/config.yaml --pilot --interface EGFTNF__I019
+snakemake -j1 selection_reproducibility_test   # whole pipeline twice on a small config, fake simulator
+snakemake -j1 selection_equivalence_test       # interface phase replayed on the recorded counts
+snakemake -j1 selection_resimulation_test      # 42 real simulations, local container vs recorded counts
 ```
-- Parents come from `parents.json` only. Mutants are drawn per parent in chunks of `clustering_level2_candidates_per_chunk` (30), one chunk in flight per interface, in turn across reference models and then across interfaces, each chunk used as soon as it is fetched.
-- At most `CLUSTERING_TOTAL_MAX_CHUNKS` (15) chunks in flight in total (level 1, phase 2 and pilots), checked under a lock shared with the level-1 campaign. Jobs are submitted from the user's own account only.
-- Each interface stops by itself (`f < 0.05` or the cap of 1,050 effective mutants) and writes `kept.json` (picks, `r`, `cover`, baseline) and `stopped.json` (reason). A stopped interface receives no new chunk. The campaign exits when every interface has stopped.
-- `level2/STOP` and `level2/stop_list` (reference models or interfaces, one per line) are manual brakes only. An interface stopped by hand is marked as such.
-- The mutant draw has a guard of `CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR` × the mutants requested per chunk. An interface over it is marked "estrazione esaurita".
-- Outputs in `output/clustering/level2/<interface>/`: `draw.json` and `models/`, `sim/`, `checks.jsonl` (one line per check), `report.jsonl`, `kept.json` and `stopped.json`. `output/clustering/level2/STATUS.md` is a readable summary in Italian.
+- **Reproducibility.** Runs interface → assignment → mutation → pool twice on a small configuration, with a fake simulator that depends on the model and the protocol, and a local stand-in for the HPC. Every output must be identical. Each seed key changed alone must change the outputs, and a changed `PROTOCOL_SEED` must be refused.
+- **Equivalence.** Runs the interface phase with a simulator that reads back the recorded counts. It must ask only for recorded simulations (or for candidates discarded in the campaign), and give the same checks, picks, `r`, `cover`, baseline, distance block and `parents.json` as the level-1 record (`selection_equivalence_reference_dir`).
+- **Re-simulation.** For each reference model, the first parent and the first kept mutant of that interface are simulated again on 3 protocols with replicate 1, in the local container. The container's sha256 is checked against the copy on the HPC (read only). Live and sector counts must be identical frame by frame.
+- All three work under `output/tests/` and never touch `output/interface`, `output/mutation` or the pool.
 
-**Pilot (internal tool).** `clustering_campaign.py --pilot` gives exactly 15 replicates, with no rule and no filter, to `CLUSTERING_PILOT.candidates_per_family` candidates of each listed family, in `output/clustering/level1_pilot/`. Then `pilot_report.py --config config/config.yaml` replays the filter and the rule on the first `n` of those 15 replicates for `e` = 10 %, 15 % and 20 %. This is exact, because seeds depend only on (candidate, replicate) and the rule decides on replicates `1..n` only. The report shows how many candidates would stop before the cap. It is used to choose `e` and is not part of the published method.
+### Legacy
+The previous code (level-1 and level-2 campaigns, phase-1 replay, pilot and its report, old reproducibility test) is outside the repository, in `../../legacy/code/selection_replay/` relative to the repository root, and in the git history (last changed in commit `cc1270d`). The level-1 data not used by the selection, the pilots and older runs are in `../../legacy/data/clustering/`. The equivalence test reads its reference from there. The HPC result archive of a chunk keeps its old name, `clustering.tar`.
 
 **Inputs**: `data/reference_models`, `data/boolean_models/online_protocols.json`
-**Outputs**: `output/clustering/level1/<reference model>/`, `output/clustering/level2/<interface>/`, `data/boolean_models/clustered_pool` (per family `V0 … V(K−1)` with `pool_index.json`, `mutation_counts.jsonl`, `V<i>_mutations.json`), and `interface_assignment.jsonl` (also in `output/clustering/`): one line per parent interface with the source-model node of each role (`input_sub`, `Survival`, `Apoptosis`, `NonACD`), whether it was reused or drawn at random, the seeds, the number of admissible interfaces of the family and how the interface became a parent. Rule `interface_assignment` rebuilds it from the seeded draw and checks every rebuilt model byte for byte against the level-1 models.
+**Outputs**: `output/interface/`, `output/mutation/`, `data/boolean_models/selected_pool/`
 **Config Hyperparameters**:
-- `CLUSTERING_PHASE1` `{N: 10, B: 100, M: 1000}`, `CLUSTERING_PHASE2` `{N: 35, B: 350, M: 1050}`, `CLUSTERING_STOP_F` 0.05 (strict): the batch rule of both phases
-- `CLUSTERING_RANDOM_BASELINE_SEED` 48, `CLUSTERING_RANDOM_BASELINE_DRAWS` 100: the random baseline in the reports
+- `INTERFACE` `{N: 10, B: 100, M: 1000}`, `MUTATION` `{N: 35, B: 350, M: 1050}`, `SELECTION_STOP_F` 0.05 (strict): the batch rule of both phases
+- `INTERFACE.families`, `MUTATION.units`: which reference models and interfaces to run
+- `SELECTION_RANDOM_BASELINE_SEED` 48, `SELECTION_RANDOM_BASELINE_DRAWS` 100: the random baseline in the reports
 - `CANON_MAX_VARS` 16: largest rule compared by truth table in the mutant filter
 - `NUM_GENERICS_BY_FAMILY`: 12 (reference models with at most this many valid interfaces are taken in full)
-- `CLUSTERING_FAMILIES`, `CLUSTERING_LEVEL2_INTERFACES`: which reference models and parents to run
-- `CLUSTERING_HOAD_E` 0.20 (chosen with the pilot), `CLUSTERING_HOAD_Z` 1.96, `CLUSTERING_FIRST_CHECK` 4, `CLUSTERING_BLOCK` 2, `CLUSTERING_LOOKAHEAD` 2, `CLUSTERING_MAX_REPLICATES` 15: the replicate rule; `CLUSTERING_ZERO_FRACTION` 0.70: the zero-signature filter; `REPLICATE_SEED` 47 (replicate seeds differ between candidates, 31-bit)
-- `CLUSTERING_TOTAL_MAX_CHUNKS` 15, `CLUSTERING_CAMPAIGN_MAX_CHUNKS` 6, `CLUSTERING_CHUNK_TIME_LIMIT` "02:00:00", `clustering_level2_candidates_per_chunk` 30, `CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR`, `CLUSTERING_LEVEL2_PILOT`, `CLUSTERING_PILOT`: campaigns and pilots
+- `SELECTION_HOAD_E` 0.20, `SELECTION_HOAD_Z` 1.96, `SELECTION_FIRST_CHECK` 4, `SELECTION_BLOCK` 2, `SELECTION_LOOKAHEAD` 2, `SELECTION_MAX_REPLICATES` 15: the replicate rule; `SELECTION_ZERO_FRACTION` 0.70: the zero-signature filter; `REPLICATE_SEED` 47 (replicate seeds differ between candidates, 31-bit)
+- `SELECTION_TOTAL_MAX_CHUNKS` 15 and, per phase, `chunk_size`, `time_limit`, `max_chunks`, `max_open_per_unit`, `extra_accounts` (plus, for mutation, `chunk_size_by_family`, `time_limit_by_family`, `family_priority`, `draw_block`, `draw_attempts_factor`): HPC load
+- `selection_remote_base`, `selection_pool_script_name`, `selection_remote_jobs_path`, `selection_remote_results_path`: HPC execution
+- `interface_output_dir`, `mutation_output_dir`, `selected_pool_dir`, `selection_equivalence_reference_dir`: paths
 - `MAX_CREATED_NODES`: 45 (max new nodes addable per mutant, via the `add_new_node` operator)
 - `MIN_MUTATIONS` / `MAX_MUTATIONS`: 10 / 2,000 (range of the log-uniform number of mutations per mutant)
 - `MUTATION_P`: probability of each mutation operator per step -- `[0.15, 0.26, 0.228, 0.25, 0.01, 0.002, 0.1, 0.00]`, respectively for `switch_nodes_logic`, `replace_logical_operator`, `replace_node_inside_logic`, `negate_subexpression`, `add_input_to_logic`, `add_new_node`, `randomize_node_logic`, `randomize_parameter`
-- `clustering_candidates_per_chunk`, `clustering_remote_*`: HPC execution
 - `online_protocols_file`: released JSON holding the exact 48 online-evaluation protocols and their initial cell configurations. It is a pipeline **input**: when the file is present it is read and the protocols are not regenerated, and protocol validation is skipped because the released set was already validated when written. When absent, the set is generated from `PROTOCOL_SEED`, validated, and written to that path. Delete the file to regenerate it deliberately.
   The file records `format_version`, `protocol_seed` and `n_protocols` alongside the protocols; a mismatch against the running configuration aborts the run naming the offending field, rather than silently reusing a stale set. Increment `PROTOCOL_FILE_FORMAT_VERSION` in `simulation_model_protocol.py` whenever the `Protocols` or `InitialPosition` dataclasses change shape.
-- Workflow seeds (`config.yaml`): `PROTOCOL_SEED` 41 (evaluation protocols and their initial configurations), `INTERFACE_SEED` 42 (interface candidates), `MUTATION_SEED` 43 (mutant candidates), `SAMPLING_SEED` 44 (sampling subjects/contexts), `EXTRACTION_GRID_SEED` 46 (shared 2,000-context grid), `REPLICATE_SEED` 47 (clustering replicates)
+- Workflow seeds (`config.yaml`), none of them with a default in the code: `PROTOCOL_SEED` 41 (evaluation protocols and their initial configurations), `INTERFACE_SEED` 42 (interface candidates), `MUTATION_SEED` 43 (mutant candidates), `SAMPLING_SEED` 44 (sampling subjects/contexts), `EXTRACTION_GRID_SEED` 46 (shared 2,000-context grid), `REPLICATE_SEED` 47 (selection replicates), `STATIC_DISTANCE_SEED` 42 (static distances)
 - `REPLICATES`: 3 stochastic replicates per (model, context) in the sampling stage, each with a distinct PhysiCell random seed
 
 ## 3. Sensitivity Analysis & Sampling (`rule sampling`)
 **Description**: Conducts an off-line sensitivity evaluation by simulating the variant models across hundreds of biological contexts. Uses the PhysiBoSS multiscale framework to evaluate each model under distinct combinations of stimulation and spatial parameters.
-**Inputs**: `data/boolean_models/clustered_pool`
+**Inputs**: `data/boolean_models/selected_pool`
 **Outputs**: `output/sampling`
 **Config Hyperparameters**:
 - `sampling_number_of_contexts`: 215
@@ -463,7 +469,7 @@ because nothing in it is positional.
 
 #### 4. Model Filtering (`rule filtering`)
 **Description**: Discards weakly informative models by analyzing their population-level responses to a set of evaluation functions across the sampled parameter space. Models are retained only if they demonstrate sufficient absolute and relative variability. The subset is thus filtered down to the final 612 structurally and dynamically diverse Boolean regulatory networks.
-**Inputs**: `output/sampling` (plus the clustered pool)
+**Inputs**: `output/sampling` (plus the selected pool)
 **Outputs**: `output/filtering` (statistics and notebook), `data/boolean_models/filtered` (final models)
 **Config Hyperparameters**:
 - `mean_threshold`: 0.0 -- applied to `|mean|`

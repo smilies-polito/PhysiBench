@@ -3,12 +3,12 @@
 #--------------------------------------------------#
 
 source_boolean_models_dir: "../../data/reference_models"
-# Pool finale del clustering (fase 2: 57 genitori x 35 = 1995 modelli): lo leggono le rule
-# sampling, filtering e resource_characterization. Sostituisce il vecchio
+# Pool finale della selezione (fase mutation: 57 interfacce x 35 = 1995 modelli): lo leggono le
+# rule sampling, filtering e resource_characterization. Sostituisce il vecchio
 # mutated_boolean_models_dir (data/boolean_models/mutated, pool di settembre).
-clustered_pool_dir: "../../data/boolean_models/clustered_pool"
-# Numero di modelli del paper originale. Non piu' usato dal clustering, che punta a
-# circa 2000 modelli con CLUSTERING_PHASE2 (change budget-batch-maxmin-selection).
+selected_pool_dir: "../../data/boolean_models/selected_pool"
+# Numero di modelli del paper originale. Non piu' usato dalla selezione, che punta a
+# circa 2000 modelli con il blocco MUTATION (change budget-batch-maxmin-selection).
 target_number_of_models: 2122
 # Soglia delle famiglie prese tutte (|V| <= 12: macrophage, tnf_cell_fate) e k
 # dell'estrazione delle interfacce candidate del livello 1.
@@ -40,8 +40,8 @@ MAX_MUTATIONS: 2000
 online_protocols_file: "../../data/boolean_models/online_protocols.json"
 
 PROTOCOL_SEED: 41     # i 48 protocolli di valutazione online (file rilasciato online_protocols_file)
-INTERFACE_SEED: 42    # estrazione delle interfacce candidate (livello 1 del clustering)
-MUTATION_SEED: 43     # estrazione dei mutanti candidati: numero di mutazioni, operatori e nodi (livello 2)
+INTERFACE_SEED: 42    # estrazione delle interfacce candidate (fase interface della selezione)
+MUTATION_SEED: 43     # estrazione dei mutanti candidati: numero di mutazioni, operatori e nodi (fase mutation)
 SAMPLING_SEED: 44     # generazione di subjects/contexts per il sampling (rule sampling) -- anche il
                        # seed con cui i 215 contesti vengono sottocampionati dalla griglia a 2000
                        # (doe_covering_array.subsample_pairwise_from_pool, vedi Context.get_covering_vector
@@ -67,44 +67,30 @@ REPLICATES: 3
 
 
 #--------------------------------------------------#
-# Clustering: selezione a batch con max-min       #
-# (change budget-batch-maxmin-selection)           #
+# Selezione dei modelli: fasi interface e mutation #
+# (change interface-mutation-selection)            #
 #--------------------------------------------------#
-# Livello 1: la campagna clustering_campaign.py ha simulato le interfacce candidate
-# (input che raggiunge tutti e 3 gli output) in ordine di estrazione; e' ferma dal
-# 2026-11-12. Fase 1: clustering_phase1.py rigioca su quei dati la regola a batch
-# (CLUSTERING_PHASE1) e scrive parents.json; le famiglie con |V| <= 12 si prendono
-# tutte. Fase 2: clustering_level2_campaign.py simula i mutanti di ogni genitore e
-# si ferma da sola per interfaccia (CLUSTERING_PHASE2). CLUSTERING_M_FACTOR serve
-# solo all'estrazione dei candidati interfaccia (rule interface-candidates).
-clustering_output_dir: "../../output/clustering"
-# Selezione a batch con max-min (change budget-batch-maxmin-selection, decisioni
-# dell'utente e del capo del 13-15/11/2026). Contano solo i candidati EFFETTIVI
-# (completi). Pool = primi B, si scelgono gli N piu' distanti fra loro (max-min);
-# r = distanza dell'ultimo scelto dai precedenti; batch = i B effettivi seguenti;
-# f = quota del batch piu' lontana di r da tutti gli scelti; stop se f < STOP_F
-# (stretto), altrimenti il batch entra nel pool; stop comunque a M effettivi.
-# Fase 1 (per famiglia): rigiocata sui dati del livello 1 (clustering_phase1.py).
-# Fase 2 (per interfaccia genitore): 57 x 35 = 1995 modelli, controlli a 700 e 1050.
-CLUSTERING_PHASE1: {N: 10, B: 100, M: 1000}
-CLUSTERING_PHASE2: {N: 35, B: 350, M: 1050}
-CLUSTERING_STOP_F: 0.05
+# Un solo driver, selection_driver.py --phase interface|mutation (rule interface_selection e
+# mutation_selection di rules/model_selection.smk). Per ogni unita' (interface: un modello di
+# base; mutation: un'interfaccia tenuta) i candidati si simulano in ordine di estrazione e si
+# applica subito la selezione a batch con max-min (change budget-batch-maxmin-selection, decisioni
+# dell'utente e del capo del 13-15/11/2026). Contano solo i candidati EFFETTIVI (completi).
+# Pool = primi B, si scelgono gli N piu' distanti fra loro (max-min); r = distanza dell'ultimo
+# scelto dai precedenti; batch = i B effettivi seguenti; f = quota del batch piu' lontana di r da
+# tutti gli scelti; stop se f < SELECTION_STOP_F (stretto), altrimenti il batch entra nel pool;
+# stop comunque a M effettivi. L'unita' si ferma da sola; i chunk in volo finiscono ma non entrano
+# nella selezione.
+interface_output_dir: "../../output/interface"
+mutation_output_dir: "../../output/mutation"
+SELECTION_STOP_F: 0.05
 # Riferimento casuale nel report: distanza minima fra N modelli presi a caso dal
 # pool finale, su DRAWS estrazioni con questo seed (mediana, minimo, massimo).
-CLUSTERING_RANDOM_BASELINE_SEED: 48
-CLUSTERING_RANDOM_BASELINE_DRAWS: 100
+SELECTION_RANDOM_BASELINE_SEED: 48
+SELECTION_RANDOM_BASELINE_DRAWS: 100
 # Filtro dei mutanti: confronto LOGICO delle regole (variabili essenziali + tabella di
 # verita' con la semantica di MaBoSS). Oltre questo numero di variabili in una regola la
 # tabella costa troppo e quel nodo si confronta come testo (contato come canon_fallback).
 CANON_MAX_VARS: 16
-# Famiglie del livello 1, in ordine (la campagna apre i chunk a turno su queste).
-# macrophage e tnf_cell_fate (|V| <= k) si simulano tutte e non si clusterizzano.
-CLUSTERING_FAMILIES: ["cell_cycle", "EGFTNF", "drosophila", "gastric_cancer", "prostate_cancer",
-                      "macrophage", "tnf_cell_fate"]
-# Interfacce del livello 2: "all" (tutte quelle tenute dalle famiglie sopra)
-# oppure una lista di identificativi, es. ["cell_cycle__I003"].
-CLUSTERING_LEVEL2_INTERFACES: "all"
-CLUSTERING_M_FACTOR: 10
 # Seed delle ripetizioni: seed(candidato, r) = sha256("REPLICATE_SEED:id:r")
 # troncato a 31 bit (PhysiCell legge random_seed come int e satura oltre
 # 2^31 - 1: bug della run del 2026-11-07), diverso per ogni candidato.
@@ -112,135 +98,138 @@ REPLICATE_SEED: 47
 # Ripetizioni: regola di Hoad, Robinson e Davies (2007) con errore jackknife su
 # S2, a blocchi di 2 (decisioni dell'utente del 2026-11-10): filtro zeri dopo il
 # primo blocco, primo controllo a 4, conferma di un blocco, tetto a 15 (chi ci
-# arriva ha il flag cap_reached e resta nel clustering). Separato da REPLICATES
+# arriva ha il flag cap_reached e resta nella selezione). Separato da REPLICATES
 # (filtraggio offline ed estrazione).
-# CLUSTERING_HOAD_E: precisione relativa su S2 (circa la meta' sulla sua radice).
-# 0.20 scelto dall'utente il 2026-11-10 dal pilota (pilot_report.py, 30 candidati
-# per cell_cycle e EGFTNF): si ferma prima del tetto il 91-96 % dei candidati,
-# contro il 64-81 % con 0.15 e il 23-32 % con 0.10.
-CLUSTERING_HOAD_E: 0.20
-CLUSTERING_HOAD_Z: 1.96
-CLUSTERING_FIRST_CHECK: 4
-CLUSTERING_BLOCK: 2
-CLUSTERING_LOOKAHEAD: 2
-CLUSTERING_MAX_REPLICATES: 15
+# SELECTION_HOAD_E: precisione relativa su S2 (circa la meta' sulla sua radice).
+# 0.20 scelto dall'utente il 2026-11-10 dal pilota (30 candidati per cell_cycle e EGFTNF):
+# si ferma prima del tetto il 91-96 % dei candidati, contro il 64-81 % con 0.15 e il
+# 23-32 % con 0.10.
+SELECTION_HOAD_E: 0.20
+SELECTION_HOAD_Z: 1.96
+SELECTION_FIRST_CHECK: 4
+SELECTION_BLOCK: 2
+SELECTION_LOOKAHEAD: 2
+SELECTION_MAX_REPLICATES: 15
 # Filtro zeri: se la media delle prime 2 ripetizioni ha 0 cellule vive in almeno
 # questa frazione delle 1728 celle, il candidato esce (non risponde ai protocolli).
-CLUSTERING_ZERO_FRACTION: 0.70
-# Esecuzione HPC (backend local-pool, sbatch clustering_pool_job.sh). Un chunk =
-# clustering_candidates_per_chunk candidati, con la regola applicata sul nodo.
-# 30 candidati ~ 1 ora su 30 worker (stima del 2026-11-10: ~7 s a simulazione
-# su disco locale, 6-15 ripetizioni x 48 protocolli per candidato): da rivedere
-# dopo il pilota. CLUSTERING_CHUNK_TIME_LIMIT = limite SLURM per chunk (sbatch
-# --time): un chunk che lo supera riprende da dove era.
-clustering_candidates_per_chunk: 30
-CLUSTERING_CHUNK_TIME_LIMIT: "02:00:00"
-# Campagna di livello 1: al massimo questi chunk non finiti alla volta, su TUTTE
-# le famiglie (6 x 32 core = 192 core; cpu_sapphire 4224 core, studio del
-# 2026-11-10). Il livello 1 e' fermo: il limite che conta per la fase 2 e'
-# CLUSTERING_TOTAL_MAX_CHUNKS. clustering_max_inflight_chunks non e' piu' usato.
-CLUSTERING_CAMPAIGN_MAX_CHUNKS: 6
-clustering_max_inflight_chunks: 12
-# Pilota (solo uso interno): candidati per famiglia con 15 ripetizioni fisse,
-# in output/clustering/level1_pilot/. Dimensione da concordare prima di lanciarlo.
-CLUSTERING_PILOT:
-  families: ["cell_cycle", "EGFTNF"]
-  candidates_per_family: 30
-# Campagna del livello 2 (clustering_level2_campaign.py, change level2-campaign,
-# decisioni dell'utente del 2026-11-11). Limite TOTALE di chunk in volo, livello 1
-# + livello 2 + piloti, controllato da entrambe le campagne sotto un lock; il
-# livello 1 tiene anche il suo CLUSTERING_CAMPAIGN_MAX_CHUNKS.
-CLUSTERING_TOTAL_MAX_CHUNKS: 15
-# Mutanti per chunk (un chunk = una sola interfaccia). 60 dal 2026-11-15: nel pilota 30 mutanti
-# EGFTNF = 10 minuti (il 70 % muore dopo 2 repliche); prostate e' circa 3 volte piu' lenta.
-# 180 dal 2026-11-19 (change level2-bigger-chunks, sotto): i chunk aperti prima restano da 60.
-clustering_level2_candidates_per_chunk: 180
-# Guardia sull'estrazione dei mutanti: al massimo FACTOR x mutanti richiesti di
-# tentativi per chunk; oltre, l'interfaccia e' "estrazione esaurita" e la
-# campagna continua con le altre (regola generale da decidere dopo il pilota).
-CLUSTERING_L2_DRAW_ATTEMPTS_FACTOR: 100
-# Chunk piu' grossi e limite piu' lungo per la fase 2 (change level2-bigger-chunks, decisioni
-# dell'utente del 2026-11-19). Misure su 541 chunk da 60: i job partono ~9,3 all'ora (priorita'),
-# in media ~7 posti occupati su 30; il limite di 2 h taglia l'82 % dei chunk di prostate_cancer
-# (mediana 170 min per 60 mutanti), il 30 % di macrophage, il 4 % di gastric_cancer, e ogni
-# taglio rifa' la coda. Con 12 h e 180 mutanti (150 per prostate_cancer) il p99 stimato della
-# durata resta sotto le 10 h.
-# - CLUSTERING_L2_CHUNK_TIME_LIMIT: limite SLURM dei chunk della fase 2 (anche il suo pilota);
-#   assente = CLUSTERING_CHUNK_TIME_LIMIT. Il livello 1 usa sempre CLUSTERING_CHUNK_TIME_LIMIT.
-# - CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY: mutanti per chunk delle famiglie elencate (le altre:
-#   clustering_level2_candidates_per_chunk). Vale per i chunk NUOVI: quelli aperti restano come sono.
-# - CLUSTERING_L2_DRAW_BLOCK: l'estrazione avanza a blocchi di tanti mutanti (fino a multipli
-#   del blocco), ognuno con al massimo FACTOR x blocco tentativi: la guardia non dipende dalla
-#   dimensione del chunk. 60 = esattamente l'estrazione fatta finora (chunk da 60).
-# Attivi dal 2026-11-19 (passo 5.3 della change); la campagna li legge solo all'avvio.
-# Rollback: 60 mutanti, togliere la mappa e CLUSTERING_L2_CHUNK_TIME_LIMIT, riavviare.
-# 2026-11-20: con 12 h i job partivano ~2.5/h (contro 9.3/h con 2 h): non entrano nei buchi del
-# backfill (fairshare basso, priorita' sotto gli altri utenti). Da qui: 90 mutanti per macrophage e
-# prostate_cancer, 180 per le altre; prima 12 h e prostate_cancer 150.
-# - CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY (change level2-time-limit-by-family): limite SLURM per
-#   famiglia, scelto a ogni invio (anche i reinvii); le famiglie non elencate usano
-#   CLUSTERING_L2_CHUNK_TIME_LIMIT. Valori (design D3): p99.5 della durata stimata ricampionando i
-#   chunk misurati, + >= 10 min (5 min di segnale e la raccolta), arrotondato al quarto d'ora:
-#   EGFTNF 1.8 h, cell_cycle 2.0, tnf_cell_fate 2.4 (solo 10 campioni: margine in piu'), drosophila 4.3,
-#   gastric_cancer 5.5, prostate_cancer (90) 6.5, macrophage (90) 7.0. Formato "HH:MM:SS" tra
-#   virgolette (senza, YAML lo legge come numero), al massimo 24:00:00.
-#   Rollback: togliere la mappa e riavviare.
-CLUSTERING_L2_CHUNK_TIME_LIMIT: "06:00:00"
-CLUSTERING_L2_CHUNK_TIME_LIMIT_BY_FAMILY:
-  EGFTNF: "02:15:00"
-  cell_cycle: "02:30:00"
-  tnf_cell_fate: "03:00:00"
-  drosophila: "04:45:00"
-  gastric_cancer: "06:00:00"
-  prostate_cancer: "07:00:00"
-  macrophage: "07:30:00"
-CLUSTERING_L2_CHUNK_SIZE_BY_FAMILY:
-  prostate_cancer: 90
-  macrophage: 90
-CLUSTERING_L2_DRAW_BLOCK: 60
-# Posti pieni, prima le veloci (change level2-fill-slots-fast-first, 2026-11-21). Nella notte del
-# 20-21/11 i 30 posti erano pieni di chunk lenti in coda (prostate 10/10, gastric 8/10, macrophage 5/6,
-# limiti 6-7:30, attese 6-10 h) e giravano 7-12 job, mentre 9 EGFTNF e 9 cell_cycle restavano senza
-# chunk; con un chunk per interfaccia, alla fine (solo macrophage) i job sarebbero al massimo 6.
-# - CLUSTERING_L2_FAMILY_PRIORITY: i posti liberi vanno prima alle interfacce senza chunk aperti, in
-#   quest'ordine di famiglia (le non elencate dopo, nell'ordine di parents.json); dentro una famiglia
-#   prima chi ha meno chunk. Ordine (design D1): minuti di un job da 32 core per mutante effettivo,
-#   misurati il 21/11: EGFTNF 1.4, cell_cycle 1.5, tnf_cell_fate 1.6, drosophila 2.9, gastric_cancer 3.5,
-#   macrophage 7.6, prostate_cancer 8.1. Senza la chiave: i turni di prima (a rotazione fra famiglie).
-# - CLUSTERING_L2_MAX_OPEN_PER_INTERFACE: chunk aperti al massimo per interfaccia (1 = come prima). Un
-#   chunk in piu' si apre solo se nessuna interfaccia senza chunk aspetta e se gli effettivi attesi coi
-#   mutanti gia' assegnati (fatti + resa x in sospeso, design D3) restano sotto il prossimo controllo:
-#   spreco a un controllo di circa un chunk al piu'. 30 = nessun limite oltre i posti e lo spreco.
-#   Rollback: togliere le due chiavi e riavviare.
-CLUSTERING_L2_FAMILY_PRIORITY: [EGFTNF, cell_cycle, tnf_cell_fate, drosophila, gastric_cancer, macrophage,
-                                prostate_cancer]
-CLUSTERING_L2_MAX_OPEN_PER_INTERFACE: 30
-# Pilota del livello 2: chunk sull'interfaccia data con --interface, regola vera,
-# in output/clustering/level2_pilot/.
-CLUSTERING_LEVEL2_PILOT:
-  chunks: 1
-# Sull'HPC tutto sta in clustering_remote_base: sbatch viene lanciato da li'
-# (cd base && sbatch clustering_pool_job.sh <chunk>), lo sbatch ricava base da
-# SLURM_SUBMIT_DIR e scrive i log in base/logs (da creare a mano).
-clustering_remote_base: "/home/rsmeriglio/repo/PhysiBench_new_submission"
-clustering_pool_script_name: "clustering_pool_job.sh"
-clustering_remote_jobs_path: "/home/rsmeriglio/repo/PhysiBench_new_submission/jobs"
-clustering_remote_results_path: "/home/rsmeriglio/repo/PhysiBench_new_submission/results"
-# Account HPC aggiuntivi, SOLO per la campagna della fase 2 (change two-hpc-accounts-level2).
-# L'account di default resta quello sopra (remote_url, clustering_remote_*), con
-# CLUSTERING_TOTAL_MAX_CHUNKS come tetto; livello 1 e piloti usano solo quello.
-# Ogni account aggiuntivo ha la sua cartella base (jobs/, results/, logs/, stesso
-# container, tools, config_template e script, controllati con sha256 all'avvio) e il suo
-# tetto max_chunks (obbligatorio, intero >= 0; 0 = nessun chunk nuovo, quelli in volo
-# si seguono fino alla fine). Un chunk resta sempre sull'account dove e' partito.
-# smilies: autorizzato dall'utente il 2026-11-19 solo per questa campagna; tetto 15
-# deciso dall'utente lo stesso giorno. Lista vuota o assente = solo l'account di default.
-# Attivo dal 2026-11-19 (passo 5.1 della change); la campagna lo legge solo all'avvio.
-CLUSTERING_L2_EXTRA_ACCOUNTS:
-  - name: smilies
-    remote_url: "smilies@hpc-legionlogin.polito.it"
-    remote_base: "/home/smilies/smeriglio/PhysiBench_new_submission"
-    max_chunks: 15
+SELECTION_ZERO_FRACTION: 0.70
+# Limite TOTALE di chunk in volo delle due fasi sull'account di default, contato dal disco
+# sotto un lock condiviso (cpu_sapphire 4224 core, studio del 2026-11-10).
+SELECTION_TOTAL_MAX_CHUNKS: 15
+# Esecuzione HPC (sbatch selection_pool_job.sh). Sull'HPC tutto sta in selection_remote_base:
+# sbatch viene lanciato da li' (cd base && sbatch selection_pool_job.sh <chunk>), lo sbatch
+# ricava base da SLURM_SUBMIT_DIR e scrive i log in base/logs (da creare a mano). Le cartelle
+# remote sono quelle di sempre.
+selection_remote_base: "/home/rsmeriglio/repo/PhysiBench_new_submission"
+selection_pool_script_name: "selection_pool_job.sh"
+selection_remote_jobs_path: "/home/rsmeriglio/repo/PhysiBench_new_submission/jobs"
+selection_remote_results_path: "/home/rsmeriglio/repo/PhysiBench_new_submission/results"
+# Test di equivalenza (rule selection_equivalence_test): i file della campagna di livello 1 con
+# cui si confronta la fase interface (phase1.json, ids.json, D.npy, parents.json), spostati fuori
+# dal repo dalla change interface-mutation-selection.
+selection_equivalence_reference_dir: "../../../../legacy/data/clustering"
+
+# Fase interface (per modello di base). Le famiglie con al piu' NUM_GENERICS_BY_FAMILY
+# interfacce valide (macrophage, tnf_cell_fate) si simulano tutte e si tengono tutte le
+# complete, senza selezione.
+INTERFACE:
+  N: 10
+  B: 100
+  M: 1000
+  # Conteggi per settore: no (solo le vive, come nella campagna del 2026-11-10/12).
+  sectors: false
+  # Modelli di base, in ordine (i chunk si aprono a turno su questi).
+  families: ["cell_cycle", "EGFTNF", "drosophila", "gastric_cancer", "prostate_cancer",
+             "macrophage", "tnf_cell_fate"]
+  # Interfacce per chunk: 30 ~ 1 ora su 30 worker (stima del 2026-11-10: ~7 s a simulazione
+  # su disco locale, 6-15 ripetizioni x 48 protocolli per candidato).
+  chunk_size: 30
+  # Limite SLURM per chunk (sbatch --time): un chunk che lo supera riprende da dove era.
+  time_limit: "02:00:00"
+  # Al massimo questi chunk non finiti alla volta in questa fase, su TUTTE le famiglie
+  # (6 x 32 core = 192 core; studio del 2026-11-10), dentro SELECTION_TOTAL_MAX_CHUNKS.
+  max_chunks: 6
+  # Chunk aperti al massimo per famiglia (vedi MUTATION.max_open_per_unit).
+  max_open_per_unit: 6
+  # Nessun account HPC aggiuntivo in questa fase: solo l'account di default (remote_url).
+  extra_accounts: []
+
+# Fase mutation (per interfaccia tenuta dalla fase interface): 57 x 35 = 1995 modelli,
+# controlli a 700 e 1050.
+MUTATION:
+  N: 35
+  B: 350
+  M: 1050
+  # Conteggi per settore: si' (37 righe di 9 vive per settore, uso interno, non entrano
+  # nella selezione).
+  sectors: true
+  # Interfacce: "all" (tutte quelle tenute) oppure una lista, es. ["cell_cycle__I003"].
+  units: "all"
+  # Mutanti per chunk (un chunk = una sola interfaccia). 60 dal 2026-11-15: nel pilota 30
+  # mutanti EGFTNF = 10 minuti (il 70 % muore dopo 2 repliche); prostate e' circa 3 volte piu'
+  # lenta. 180 dal 2026-11-19 (change level2-bigger-chunks): i chunk aperti prima restano da 60.
+  chunk_size: 180
+  # Chunk piu' grossi e limite piu' lungo (change level2-bigger-chunks, decisioni dell'utente del
+  # 2026-11-19). Misure su 541 chunk da 60: i job partono ~9,3 all'ora (priorita'), in media ~7
+  # posti occupati su 30; il limite di 2 h taglia l'82 % dei chunk di prostate_cancer (mediana
+  # 170 min per 60 mutanti), il 30 % di macrophage, il 4 % di gastric_cancer, e ogni taglio rifa'
+  # la coda. 2026-11-20: con 12 h i job partivano ~2.5/h (contro 9.3/h con 2 h): non entrano nei
+  # buchi del backfill. Da qui: 90 mutanti per macrophage e prostate_cancer, 180 per le altre.
+  # - chunk_size_by_family: mutanti per chunk delle famiglie elencate (le altre: chunk_size).
+  #   Vale per i chunk NUOVI: quelli aperti restano come sono.
+  chunk_size_by_family:
+    prostate_cancer: 90
+    macrophage: 90
+  # - time_limit: limite SLURM dei chunk delle famiglie non elencate in time_limit_by_family.
+  # - time_limit_by_family (change level2-time-limit-by-family): limite SLURM per famiglia,
+  #   scelto a ogni invio (anche i reinvii). Valori (design D3): p99.5 della durata stimata
+  #   ricampionando i chunk misurati, + >= 10 min (5 min di segnale e la raccolta), arrotondato al
+  #   quarto d'ora: EGFTNF 1.8 h, cell_cycle 2.0, tnf_cell_fate 2.4 (solo 10 campioni: margine in
+  #   piu'), drosophila 4.3, gastric_cancer 5.5, prostate_cancer (90) 6.5, macrophage (90) 7.0.
+  #   Formato "HH:MM:SS" tra virgolette (senza, YAML lo legge come numero), al massimo 24:00:00.
+  time_limit: "06:00:00"
+  time_limit_by_family:
+    EGFTNF: "02:15:00"
+    cell_cycle: "02:30:00"
+    tnf_cell_fate: "03:00:00"
+    drosophila: "04:45:00"
+    gastric_cancer: "06:00:00"
+    prostate_cancer: "07:00:00"
+    macrophage: "07:30:00"
+  # Guardia sull'estrazione dei mutanti: l'estrazione avanza a blocchi di draw_block mutanti
+  # (fino a multipli del blocco), ognuno con al massimo draw_attempts_factor x blocco tentativi;
+  # il primo blocco corto rende l'interfaccia "estrazione esaurita". Non dipende dalla
+  # dimensione del chunk; 60 = esattamente l'estrazione fatta con i chunk da 60.
+  draw_block: 60
+  draw_attempts_factor: 100
+  # Posti pieni, prima le veloci (change level2-fill-slots-fast-first, 2026-11-21).
+  # - family_priority: i posti liberi vanno prima alle interfacce senza chunk aperti, in
+  #   quest'ordine di famiglia (le non elencate dopo, nell'ordine di parents.json); dentro una
+  #   famiglia prima chi ha meno chunk. Ordine (design D1): minuti di un job da 32 core per
+  #   mutante effettivo, misurati il 21/11: EGFTNF 1.4, cell_cycle 1.5, tnf_cell_fate 1.6,
+  #   drosophila 2.9, gastric_cancer 3.5, macrophage 7.6, prostate_cancer 8.1. Lista vuota: turni
+  #   a rotazione fra le famiglie.
+  family_priority: [EGFTNF, cell_cycle, tnf_cell_fate, drosophila, gastric_cancer, macrophage,
+                    prostate_cancer]
+  # - max_open_per_unit: chunk aperti al massimo per interfaccia (1 = uno alla volta). Un chunk
+  #   in piu' si apre solo se nessuna interfaccia senza chunk aspetta e se gli effettivi attesi
+  #   coi mutanti gia' assegnati (fatti + resa x in sospeso, design D3) restano sotto il prossimo
+  #   controllo: spreco a un controllo di circa un chunk al piu'. 30 = nessun limite oltre i
+  #   posti e lo spreco.
+  max_open_per_unit: 30
+  # Account HPC aggiuntivi (change two-hpc-accounts-level2). L'account di default resta
+  # remote_url con SELECTION_TOTAL_MAX_CHUNKS come tetto. Ogni account aggiuntivo ha la sua
+  # cartella base (jobs/, results/, logs/, stesso container, tools, config_template e script,
+  # controllati con sha256 all'avvio) e il suo tetto max_chunks (obbligatorio, intero >= 0;
+  # 0 = nessun chunk nuovo, quelli in volo si seguono fino alla fine). Un chunk resta sempre
+  # sull'account dove e' partito. smilies era autorizzato dall'utente il 2026-11-19 solo per la
+  # campagna di quella data (finita): ogni nuovo uso va autorizzato di nuovo, quindi la voce e'
+  # commentata. Per riattivarla, togliere i commenti dopo l'autorizzazione.
+  extra_accounts: []
+  #  - name: smilies
+  #    remote_url: "smilies@hpc-legionlogin.polito.it"
+  #    remote_base: "/home/smilies/smeriglio/PhysiBench_new_submission"
+  #    max_chunks: 15
 
 #--------------------------------------------------#
 # Sensitivity Analysis / Sampling                  #
@@ -339,6 +328,7 @@ static_distance_dir: "../../output/static_distances"
 STATIC_DISTANCE_NUM_PROCESSES: 32
 STATIC_DISTANCE_MAX_GRAPHS: -1 # -1 to use all graphs
 STATIC_DISTANCE_GW_RESTARTS: 5 # riavvii casuali per NetworkGW (problema non convesso)
+STATIC_DISTANCE_SEED: 42 # sottocampionamento e test di protocols_distance_static.py (prima era il default dello script)
 STATIC_DISTANCE_MEASURES:
     - "DeltaCon"
     - "IpsenMikhailov"

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Script di sottomissione per i chunk del CLUSTERING a due livelli
-# (change two-level-signature-clustering, clustering_hpc.py). Ricavato da
+# (change two-level-signature-clustering, selection_hpc.py). Ricavato da
 # sampling_pool_job.sh: cambiano solo il worker lanciato
-# (clustering_chunk_worker.py, che applica la regola di Hoad sul nodo) e cio'
+# (selection_chunk_worker.py, che applica la regola di Hoad sul nodo) e cio'
 # che harvest() raccoglie (conteggi e stato dei candidati, non post_json).
 #
 # Testo originale di sampling_pool_job.sh, valido anche qui:
@@ -29,12 +29,12 @@
 #   - le #SBATCH sotto (partizione, cpus-per-task, mem, time)
 #   - "base" e "container_sif" qui sotto
 #   - assicurarsi che python_tools_path contenga: local_pool_backend.py,
-#     clustering_chunk_worker.py, replicate_rule.py, physiboss.py,
+#     selection_chunk_worker.py, replicate_rule.py, physiboss.py,
 #     initial_positions.py, simulation_model_protocol.py, sector_counts.py, postprocess.py (nessuno di questi richiede numpy/scipy,
 #     girano con il python3 gia' presente nel container -- vedi
 #     local_pool_chunk_worker.py, docstring in testa al file)
 
-#SBATCH --job-name=PhysiBench_clustering_pool
+#SBATCH --job-name=PhysiBench_selection_pool
 #SBATCH --ntasks=1
 #SBATCH --signal=B:TERM@300
 #SBATCH --cpus-per-task=32
@@ -43,13 +43,13 @@
 # Log dentro BASE/logs: il client lancia sbatch da BASE (cd BASE && sbatch ...),
 # e i percorsi relativi di --output/--error partono dalla cartella di
 # sottomissione. SLURM non crea la cartella: BASE/logs deve esistere.
-#SBATCH --output=logs/PhysiBench_clustering_pool_%j.out
-#SBATCH --error=logs/PhysiBench_clustering_pool_%j.err
+#SBATCH --output=logs/PhysiBench_selection_pool_%j.out
+#SBATCH --error=logs/PhysiBench_selection_pool_%j.err
 
 set -euo pipefail
 
-# BASE = cartella da cui il client lancia sbatch (clustering_hpc.SshRemote.submit).
-base="${SLURM_SUBMIT_DIR:?SLURM_SUBMIT_DIR not set: submit with cd BASE && sbatch clustering_pool_job.sh <chunk>}"
+# BASE = cartella da cui il client lancia sbatch (selection_hpc.SshRemote.submit).
+base="${SLURM_SUBMIT_DIR:?SLURM_SUBMIT_DIR not set: submit with cd BASE && sbatch selection_pool_job.sh <chunk>}"
 # Container: la SANDBOX (cartella) se c'e', altrimenti il .sif. Sui nodi manca
 # squashfuse, e con il .sif apptainer converte TUTTA l'immagine in una sandbox
 # temporanea a ogni "apptainer exec" (due per simulazione): misurato il
@@ -64,6 +64,8 @@ else
 fi
 # Log del worker subito nel .out (senza buffer).
 export PYTHONUNBUFFERED=1
+# Solo i pacchetti Python del container, mai quelli di ~/.local (change interface-mutation-selection, D10).
+export PYTHONNOUSERSITE=1
 python_tools_path="${base}/tools"                    # stesso path di PYTHON_TOOLS_PATH in run_job_data_extraction.sh
 # Template di config da cui prepare_isolated_job costruisce ogni job dir.
 # Nel container /opt/PhysiCell/config e' un symlink a /mounted/config, che
@@ -72,7 +74,7 @@ python_tools_path="${base}/tools"                    # stesso path di PYTHON_TOO
 # questa variabile permette di aggiornarlo senza ricostruire il container.
 export PHYSIBENCH_CONFIG_TEMPLATE="${base}/config_template"
 
-chunk_name="${1:?Usage: clustering_pool_job.sh <chunk_name>}"
+chunk_name="${1:?Usage: selection_pool_job.sh <chunk_name>}"
 job_path="${base}/jobs/${chunk_name}"
 result_path="${base}/results/${chunk_name}"
 # Job dir delle simulazioni sul disco LOCALE del nodo, non su NFS (change
@@ -191,7 +193,7 @@ fi
 # simulazione (run_isolated_simulation). Annidare apptainer non e'
 # possibile. Dipende solo dalla stdlib proprio per poter girare con il
 # python3 di sistema del nodo -- nessun numpy/scipy richiesto.
-python3 "${python_tools_path}/clustering_chunk_worker.py" \
+python3 "${python_tools_path}/selection_chunk_worker.py" \
         --chunk-dir "$job_path" \
         --container-sif "$container_sif" \
         --python-tools-path "$python_tools_path" \

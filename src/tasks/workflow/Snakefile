@@ -9,9 +9,9 @@ rule all:
 
 
 
-# Boolean Model generation rules
+# Model selection rules (interface, mutation, pool)
 # -----------------------------------------------------
-include: "rules/boolean_models_mutations.smk"
+include: "rules/model_selection.smk"
 
 
 

@@ -1,5 +1,5 @@
 """
-clustering_candidates.py
+selection_candidates.py
 ------------------------
 Candidati del clustering a due livelli (change two-level-signature-clustering,
 spec structural-candidate-filter):

@@ -550,7 +550,7 @@ class BooleanModel:
         #
         # assignment (change two-level-signature-clustering): dict ruolo -> nome
         # del nodo sorgente, gia' estratto dal chiamante con il proprio
-        # generatore seedato (clustering_candidates.py). Con assignment=None il
+        # generatore seedato (selection_candidates.py). Con assignment=None il
         # comportamento e' quello di prima (estrazione con np.random). I ruoli
         # riusati (nome o alias gia' presente) restano riusati in ogni caso:
         # l'assignment li deve riportare uguali, altrimenti e' un errore.

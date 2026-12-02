@@ -1,5 +1,5 @@
 """
-clustering_selection.py
+selection_maxmin.py
 -----------------------
 Distanze, selezione e report del clustering (change level1-campaign-hoad-capped,
 spec signature-clustering; metodo della change 2026-11-09-two-level-signature-clustering,
@@ -229,7 +229,7 @@ def batch_maxmin(D, N, B, M, threshold=0.05, n_known=None):
             "checks": checks, "state": state, "n_used": pool if final else n, "final": final}
 
 
-def random_min_distance(D, N, draws=100, seed=0):
+def random_min_distance(D, N, draws, seed):
     """Riferimento casuale (spec "Every check is reported"): per `draws` estrazioni di N righe
     di D senza ripetizione (numpy PCG64 con `seed`), la distanza minima fra le N. Restituisce
     mediana, minimo e massimo, con seed e numero di estrazioni."""

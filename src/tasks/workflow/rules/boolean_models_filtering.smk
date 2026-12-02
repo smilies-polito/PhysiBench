@@ -7,7 +7,7 @@
 # to resume completed simulation jobs and evaluations cleanly without data corruption.
 rule sampling:
     input:
-        pool = config["clustered_pool_dir"],
+        pool = config["selected_pool_dir"],
     output:
         sampling = directory(config["sampling_dir"]),
     params:
@@ -26,8 +26,8 @@ rule sampling:
         chunk_total = config.get("local_pool_sampling_chunk_total", config.get("local_pool_chunk_total", 10)),
         pool_script_name = config.get("local_pool_sampling_script_name", "sampling_pool_job.sh"),
         poll_interval = config.get("local_pool_poll_interval", 30),
-        sampling_seed = config.get("SAMPLING_SEED", 45),
-        extraction_grid_seed = config.get("EXTRACTION_GRID_SEED", 46),
+        sampling_seed = config["SAMPLING_SEED"],
+        extraction_grid_seed = config["EXTRACTION_GRID_SEED"],
         replicates = config.get("REPLICATES", 3),
         # Range di subject di QUESTO sito. Con entrambi a null il run copre tutto,
         # esattamente come prima. Servono a dividere il filtraggio fra due cluster
@@ -76,7 +76,7 @@ rule filtering:
         norm_std_threshold = config["norm_std_threshold"],
         output_dir = config["filtering_output_dir"],
         filtered_output_dir = config["filtered_output_dir"],
-        mutated_models_pool = config["clustered_pool_dir"],
+        mutated_models_pool = config["selected_pool_dir"],
         extraction_init_pos_json = config.get("extraction_init_pos_json", ""),
     shell:
         """
@@ -102,7 +102,7 @@ rule resource_characterization:
     # e -- via sampling_dir -- distribuzione degli output di simulazione
     # per modello (vedi docstring dello script per i dettagli/limiti).
     input:
-        mutated_pool = config["clustered_pool_dir"],
+        mutated_pool = config["selected_pool_dir"],
         filtered_pool = config["filtered_output_dir"],
         sampling_dir = config["sampling_dir"],
     output:
@@ -136,6 +136,7 @@ rule static_distances:
         max_graphs = config["STATIC_DISTANCE_MAX_GRAPHS"],
         gw_restarts = config["STATIC_DISTANCE_GW_RESTARTS"],
         distance_types = config["STATIC_DISTANCE_MEASURES"],
+        seed = config["STATIC_DISTANCE_SEED"],
     shell:
         """
             python workflow/scripts/protocols_distance_static.py \
@@ -144,5 +145,6 @@ rule static_distances:
                 {params.num_processes} \
                 {params.max_graphs} \
                 {params.gw_restarts} \
-                {params.distance_types}
+                {params.distance_types} \
+                --seed {params.seed}
         """

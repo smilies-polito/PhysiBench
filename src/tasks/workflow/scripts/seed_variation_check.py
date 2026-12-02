@@ -16,7 +16,8 @@ run_isolated_simulation -> classificazione -> postprocess.py -> conteggi), con
 max_time ridotto. Da eseguire da src/tasks:
 
   python workflow/scripts/seed_variation_check.py --container ../../remote_container.sif \
-      --model-dir ../../output/clustering/level1/cell_cycle/models --model cell_cycle__I031 --protocol 9
+      --model-dir ../../output/interface/cell_cycle/models --model cell_cycle__I031 --protocol 9 \
+      --protocol-seed 41 --replicate-seed 47
 """
 
 import argparse
@@ -45,7 +46,7 @@ def run_one(job_dir, model, protocol, sim_params, pool_path, seed, container, ru
         raise RuntimeError(f"seed {seed}: {outcome} ({reason}), see {job_dir}")
     # postprocess.py (hpc_setup_helper/tools) montato esplicitamente: in locale la home non e'
     # visibile nel container
-    cmd = [runtime, "exec", "--cleanenv", "--bind", f"{job_dir}:/mounted", "--bind", f"{tools}:/tools",
+    cmd = [runtime, "exec", "--cleanenv", "--env", "PYTHONNOUSERSITE=1", "--bind", f"{job_dir}:/mounted", "--bind", f"{tools}:/tools",
            container, "python3", "/tools/postprocess.py", "--job-dir", "/mounted", "--suffix", "SIM"]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return rr.alive_counts_from_post_json(os.path.join(job_dir, "post_json"), frames)
@@ -59,17 +60,18 @@ def main():
     ap.add_argument("--family", default=None)
     ap.add_argument("--protocol", type=int, default=0)
     ap.add_argument("--protocols-file", default="../../data/boolean_models/online_protocols.json")
-    ap.add_argument("--protocol-seed", type=int, default=41)
+    ap.add_argument("--protocol-seed", type=int, required=True, help="PROTOCOL_SEED del config")
+    ap.add_argument("--replicate-seed", type=int, required=True, help="REPLICATE_SEED del config")
     ap.add_argument("--max-time", type=int, default=360)
     ap.add_argument("--seeds", type=int, nargs="+", default=None,
-                    help="default: 1, 2 e i 3 seed del modello con REPLICATE_SEED 47 (due erano > INT_MAX prima della maschera)")
+                    help="default: 1, 2 e i 3 seed del modello con --replicate-seed (due erano > INT_MAX prima della maschera)")
     ap.add_argument("--postprocess-dir", default="../../hpc_setup_helper/tools",
                     help="cartella che contiene postprocess.py")
     ap.add_argument("--out", default=None, help="file JSON con i risultati")
     args = ap.parse_args()
 
     family = args.family or args.model.split("__")[0]
-    seeds = args.seeds or [1, 2] + rr.candidate_seeds(47, args.model, 3)
+    seeds = args.seeds or [1, 2] + rr.candidate_seeds(args.replicate_seed, args.model, 3)
     tools = os.path.abspath(args.postprocess_dir)
     if not os.path.isfile(os.path.join(tools, "postprocess.py")):
         raise SystemExit(f"postprocess.py not found in {tools}")

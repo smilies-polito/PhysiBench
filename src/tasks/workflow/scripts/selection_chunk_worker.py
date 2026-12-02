@@ -1,9 +1,9 @@
 """
-clustering_chunk_worker.py
+selection_chunk_worker.py
 --------------------------
-Worker di un chunk del clustering (change three-replicates-kcenter-clustering,
+Worker di un chunk della selezione, fasi interface e mutation (change three-replicates-kcenter-clustering,
 spec adaptive-replicate-chunks), eseguito SUL NODO HPC dallo sbatch
-clustering_pool_job.sh. Solo libreria standard + moduli gia' deployati
+selection_pool_job.sh. Solo libreria standard + moduli gia' deployati
 (physiboss.py, simulation_model_protocol.py, initial_positions.py,
 local_pool_backend.py, replicate_rule.py). postprocess.py non serve piu': i
 conteggi delle vive li scrive PhysiCell (output/live_counts.txt), e ogni
@@ -18,13 +18,14 @@ Regola sui fallimenti: un retry con lo stesso seed, poi scarto. Le simulazioni d
 candidati condividono una coda unica, servita in ordine (draw_index, ripetizione,
 protocollo), e i worker del nodo.
 
-Struttura del chunk (preparata dal client, clustering_hpc.py):
+Struttura del chunk (preparata dal client, selection_hpc.py):
   chunk.json          R, seed, retry, sim_params, candidati
   protocols.json      il file dei protocolli rilasciato
   model_pool/<family>/<model>.bnd|.cfg
 Scritti qui:
-  counts/<id>.jsonl   una riga per simulazione completata: r, p, seed, 37 conteggi e (dal
-                      change budget-batch-maxmin-selection) sectors, 37 righe di 9 vive per settore
+  counts/<id>.jsonl   una riga per simulazione completata: r, p, seed, 37 conteggi e, se chunk.json
+                      ha "sectors": true (fase mutation; assente = true), sectors, 37 righe di 9
+                      vive per settore (change interface-mutation-selection, design D3)
   state/<id>.json     ripetizioni complete, esito (active/done/discarded), scarto
   summary.json        esito del chunk e tempi
   jobs/               cartelle temporanee delle simulazioni (cancellate)
@@ -171,7 +172,7 @@ class Chunk:
     def __init__(self, chunk_dir, jobs_root=None):
         self.dir = os.path.abspath(chunk_dir)
         # Radice delle job dir delle simulazioni. Sull'HPC e' il disco locale del
-        # nodo (clustering_pool_job.sh passa /tmp/physibench_<job id>): su NFS ogni
+        # nodo (selection_pool_job.sh passa /tmp/physibench_<job id>): su NFS ogni
         # simulazione era 2,6-3,2 volte piu' lenta (misurato il 2026-11-10, change
         # clustering-node-local-jobs). Default: dentro il chunk, come prima.
         self.jobs_root = os.path.abspath(jobs_root) if jobs_root else os.path.join(self.dir, "jobs")
@@ -395,11 +396,15 @@ def make_container_simulator(chunk_dir, container_sif):
                                   cfg["protocol_seed"], N_PROTOCOLS)
     sim_params = dataclasses.replace(SimulationParameters(**cfg["sim_params"]), num_threads=1)
     if not (sim_params.write_live_counts and sim_params.stop_on_extinction and sim_params.cell_cap_live_only):
-        raise RuntimeError(f"{chunk_dir}/chunk.json: the clustering switches are off in sim_params "
+        raise RuntimeError(f"{chunk_dir}/chunk.json: the selection switches are off in sim_params "
                            "(chunk prepared before clustering-live-counts-early-stop?)")
     pool_path = os.path.join(chunk_dir, "model_pool")
     runtime = lpb.detect_container_runtime()
     expected = cfg.get("expected_frames", rr.N_FRAMES)
+    # Conteggi per settore solo nella fase mutation (change interface-mutation-selection, design D3):
+    # la fase interface salva le sole vive, come il livello 1. Un chunk.json senza la chiave e' di
+    # prima della change (fase 2 dal 2026-11-15): settori si'.
+    sectors = bool(cfg.get("sectors", True))
 
     def simulate(spec, p, seed, job_dir):
         model = ModelParameters(spec["family"], spec["model"])
@@ -410,6 +415,11 @@ def make_container_simulator(chunk_dir, container_sif):
         outcome, reason = rr.classify_simulation(job_dir, exit_code, expected)
         if outcome != "ok":
             return outcome, reason, None
+        if not sectors:
+            try:
+                return "ok", None, rr.live_counts(job_dir, expected)
+            except ValueError as e:     # es. immagine senza write_live_counts: ambiente
+                return "environment", f"live_counts: {e}", None
         return counts_and_sectors(job_dir, expected)
 
     return simulate
@@ -453,11 +463,11 @@ def _exit_code(job_dir):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Clustering chunk worker (eseguito dentro un job SLURM)")
+    ap = argparse.ArgumentParser(description="Worker di un chunk della selezione (eseguito dentro un job SLURM)")
     ap.add_argument("--chunk-dir", required=True)
     ap.add_argument("--container-sif", required=True)
     # Non piu' usato dal worker (postprocess.py tolto dal clustering): resta perche'
-    # clustering_pool_job.sh lo passa.
+    # selection_pool_job.sh lo passa.
     ap.add_argument("--python-tools-path", required=True)
     ap.add_argument("--workers", type=int, default=None)
     ap.add_argument("--jobs-root", default=None,
@@ -466,10 +476,10 @@ def main():
     import local_pool_backend as lpb
     workers = lpb.compute_workers(omp_threads=1, workers_arg=args.workers)
     simulate = make_container_simulator(args.chunk_dir, args.container_sif)
-    print(f"[clustering_chunk_worker] chunk={args.chunk_dir} workers={workers} "
+    print(f"[selection_chunk_worker] chunk={args.chunk_dir} workers={workers} "
           f"jobs_root={args.jobs_root or os.path.join(args.chunk_dir, 'jobs')}", flush=True)
     summary = run_chunk(args.chunk_dir, simulate, workers, jobs_root=args.jobs_root)
-    print(f"[clustering_chunk_worker] complete={summary['complete']} done={len(summary['done'])} "
+    print(f"[selection_chunk_worker] complete={summary['complete']} done={len(summary['done'])} "
           f"discarded={len(summary['discarded'])} active={len(summary['active'])}", flush=True)
     return 0
 

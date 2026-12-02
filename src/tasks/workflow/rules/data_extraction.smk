@@ -12,7 +12,7 @@ rule data_extraction_hpc:
         remote_results = config["extraction_remote_results"],
         run_script = config["extraction_remote_script"],
         grid_size = config["extraction_grid_size"],
-        grid_seed = config.get("EXTRACTION_GRID_SEED", 46),
+        grid_seed = config["EXTRACTION_GRID_SEED"],
         replicates = config.get("REPLICATES", 3),
         max_concurrent = config["extraction_max_concurrent"],
         save_time = config["extraction_save_time"],

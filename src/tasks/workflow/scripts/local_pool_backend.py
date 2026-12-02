@@ -103,7 +103,7 @@ def run_isolated_simulation(
     err_marker = os.path.join(job_dir, "finished.err")
 
     cmd = [
-        runtime, "exec", "--bind", f"{job_dir}:/mounted",
+        runtime, "exec", "--env", "PYTHONNOUSERSITE=1", "--bind", f"{job_dir}:/mounted",
         container_sif, "bash", "-lc", "cd /opt/PhysiCell && ./project",
     ]
     try:
@@ -197,7 +197,7 @@ def run_isolated_simulation_with_postprocess(
         return False
     runtime = container_runtime or detect_container_runtime()
     cmd = [
-        runtime, "exec", "--cleanenv", "--bind", f"{job_dir}:/mounted",
+        runtime, "exec", "--cleanenv", "--env", "PYTHONNOUSERSITE=1", "--bind", f"{job_dir}:/mounted",
         container_sif, "python3", os.path.join(python_tools_path, "postprocess.py"),
         "--job-dir", "/mounted", "--suffix", suffix,
     ]

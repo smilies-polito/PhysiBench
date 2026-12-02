@@ -400,7 +400,7 @@ def plot_from_results(path, type):
     plot_heatmap(distances, None, family, type, (8, 6), f_names)
     return distances, family, f_names
 
-def test_metrics(mutated_models_path, out_dir, gw_restarts=GW_RESTARTS, seed=42):
+def test_metrics(mutated_models_path, out_dir, gw_restarts, seed):
     import random
     rng = random.Random(seed)
     def get_one(dir_path):
@@ -484,8 +484,8 @@ def main():
     parser.add_argument(
         '--seed',
         type=int,
-        default=42,
-        help='Seed for deterministic model subsampling and testing'
+        required=True,
+        help='Seed for deterministic model subsampling and testing (config: STATIC_DISTANCE_SEED)'
     )
 
     args = parser.parse_args()

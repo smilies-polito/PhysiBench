@@ -49,6 +49,8 @@ else
 fi
 # Log del worker subito nel .out (senza buffer).
 export PYTHONUNBUFFERED=1
+# Solo i pacchetti Python del container, mai quelli di ~/.local (change interface-mutation-selection, D10).
+export PYTHONNOUSERSITE=1
 # Se container.sif cambia, la sandbox va ricostruita (rm -rf container_sandbox e
 # di nuovo apptainer build): altrimenti girerebbe il simulatore vecchio. Il log
 # del job stampa quale container e' stato usato.

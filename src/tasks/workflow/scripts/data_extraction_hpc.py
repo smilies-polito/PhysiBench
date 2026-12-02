@@ -919,7 +919,7 @@ if __name__ == "__main__":
     parser.add_argument("--remote-results", default="", help="HPC results dir (default: REMOTE_BASE/results)")
     parser.add_argument("--run-script", default="", help="HPC run script path (default: REMOTE_BASE/run_job.sh)")
     parser.add_argument("--grid-size", type=int, default=2000, help="Grid size combinations")
-    parser.add_argument("--grid-seed", type=int, default=46,
+    parser.add_argument("--grid-seed", type=int, required=True,
                         help="Seed UNICO condiviso da tutti i modelli per il covering array (R3.5.a rebuttal, reviewer 3): "
                              "stesso valore per ogni modello, cosi' i 2000 contesti sono identici su tutti e 60 (confronti appaiati)")
     parser.add_argument("--replicates", type=int, default=3,
