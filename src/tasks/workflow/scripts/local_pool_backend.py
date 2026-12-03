@@ -31,6 +31,8 @@ import concurrent.futures
 import os
 import shutil
 import subprocess
+import threading
+import time
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
 
@@ -77,13 +79,59 @@ def compute_workers(omp_threads: int = 1, workers_arg: Optional[int] = None, res
     return max(1, min(workers, max_safe))
 
 
+def run_timed(cmd, stdout_path: str, stderr_path: str, timeout_seconds: Optional[int] = None):
+    """Esegue cmd e ritorna (exit_code, cpu_s, wall_s) di QUEL processo.
+
+    Il tempo CPU (user + system) e' quello che os.wait4 riporta per il figlio e
+    i suoi discendenti gia' raccolti (il container): misurato processo per
+    processo, quindi giusto anche con molte simulazioni in parallelo nello
+    stesso worker (change offline-dataset-simulations, design D7). Prima il
+    backend local-pool non registrava nessun tempo. exit_code e' negativo se il
+    processo e' stato ucciso da un segnale (anche dal timeout)."""
+    t0 = time.monotonic()
+    with open(stdout_path, "w") as out, open(stderr_path, "w") as err:
+        proc = subprocess.Popen(cmd, stdout=out, stderr=err)
+        timer = threading.Timer(timeout_seconds, proc.kill) if timeout_seconds else None
+        if timer:
+            timer.start()
+        try:
+            _, status, usage = os.wait4(proc.pid, 0)
+        finally:
+            if timer:
+                timer.cancel()
+    code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -os.WTERMSIG(status)
+    proc.returncode = code   # gia' raccolto con wait4: Popen non deve riaspettarlo
+    return code, usage.ru_utime + usage.ru_stime, time.monotonic() - t0
+
+
+def write_cpu_time_csv(post_json_dir: str, suffix: str, timing: dict) -> str:
+    """CPU_time_<suffix>.csv nel formato di hpc_setup_helper/tools/postprocess_time.py
+    (source,metric,value,unit,notes), piu' le righe del tempo reale."""
+    import csv
+    sim_cpu, sim_wall = timing.get("sim", (0.0, 0.0))
+    post_cpu, post_wall = timing.get("post", (0.0, 0.0))
+    path = os.path.join(post_json_dir, f"CPU_time_{suffix}.csv")
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["source", "metric", "value", "unit", "notes"])
+        w.writerow(["timers", "StepUserSys_sim", f"{sim_cpu:.3f}", "s", "user+sys (os.wait4)"])
+        w.writerow(["timers", "StepUserSys_post", f"{post_cpu:.3f}", "s", "user+sys (os.wait4)"])
+        w.writerow(["timers", "StepUserSys_total", f"{sim_cpu + post_cpu:.3f}", "s", "sum of steps"])
+        w.writerow(["wall", "Wall_sim", f"{sim_wall:.3f}", "s", "elapsed"])
+        w.writerow(["wall", "Wall_post", f"{post_wall:.3f}", "s", "elapsed"])
+    return path
+
+
 def run_isolated_simulation(
     job_dir: str,
     container_sif: str,
     container_runtime: Optional[str] = None,
     timeout_seconds: Optional[int] = None,
+    timing: Optional[dict] = None,
 ) -> bool:
     """
+    timing: se dato, riceve timing["sim"] = (cpu_s, wall_s).
+
     Esegue UNA simulazione gia' preparata (config/ dentro job_dir, prodotta
     da prepare_isolated_job() in physiboss.py/data_extraction_physiboss.py)
     dentro un container isolato, con lo stesso comando gia' usato lato
@@ -107,18 +155,15 @@ def run_isolated_simulation(
         container_sif, "bash", "-lc", "cd /opt/PhysiCell && ./project",
     ]
     try:
-        with open(stdout_path, "w") as out, open(stderr_path, "w") as err:
-            result = subprocess.run(cmd, stdout=out, stderr=err, timeout=timeout_seconds)
-        if result.returncode == 0:
+        code, cpu, wall = run_timed(cmd, stdout_path, stderr_path, timeout_seconds)
+        if timing is not None:
+            timing["sim"] = (cpu, wall)
+        if code == 0:
             with open(ok_marker, "w") as f:
                 f.write("exit_code=0\n")
             return True
         with open(err_marker, "w") as f:
-            f.write(f"exit_code={result.returncode}\n")
-        return False
-    except subprocess.TimeoutExpired:
-        with open(err_marker, "w") as f:
-            f.write("exit_code=timeout\n")
+            f.write(f"exit_code={code}\n")
         return False
     except Exception as e:
         with open(err_marker, "w") as f:
@@ -192,7 +237,8 @@ def run_isolated_simulation_with_postprocess(
     va gia' pre-deployato sull'HPC a --python-tools-path, come per il
     backend remote-per-job esistente.
     """
-    ok = run_isolated_simulation(job_dir, container_sif, container_runtime, timeout_seconds)
+    timing: dict = {}
+    ok = run_isolated_simulation(job_dir, container_sif, container_runtime, timeout_seconds, timing=timing)
     if not ok:
         return False
     runtime = container_runtime or detect_container_runtime()
@@ -202,16 +248,16 @@ def run_isolated_simulation_with_postprocess(
         "--job-dir", "/mounted", "--suffix", suffix,
     ]
     try:
-        result = subprocess.run(
-            cmd,
-            stdout=open(os.path.join(job_dir, "postprocess_stdout.log"), "w"),
-            stderr=open(os.path.join(job_dir, "postprocess_stderr.log"), "w"),
-            timeout=timeout_seconds,
-        )
-        if result.returncode != 0:
+        code, cpu, wall = run_timed(cmd, os.path.join(job_dir, "postprocess_stdout.log"),
+                                    os.path.join(job_dir, "postprocess_stderr.log"), timeout_seconds)
+        timing["post"] = (cpu, wall)
+        if code != 0:
             with open(os.path.join(job_dir, "finished.err"), "w") as f:
-                f.write(f"postprocess exit_code={result.returncode}\n")
+                f.write(f"postprocess exit_code={code}\n")
             return False
+        # Tempi della simulazione e del postprocess accanto ai suoi file: tornano
+        # al client con il post_json (design D7).
+        write_cpu_time_csv(os.path.join(job_dir, "post_json"), suffix, timing)
         return True
     except Exception as e:
         with open(os.path.join(job_dir, "finished.err"), "w") as f:
@@ -295,3 +341,47 @@ def run_pool(
                       f"({len(result.failed)} falliti)")
 
     return result
+
+
+# ==================== CLIENT: recupero di un chunk ====================
+# Usati da offline_sampling.py e data_extraction_hpc.py (lato client), con lo
+# stesso schema della selezione online (design D7): un tar per chunk.
+
+def download_chunk_tar(scp_fn, remote_tar: str, local_tar: str, dest_dir: str,
+                       attempts: int = 4, wait_seconds: int = 5) -> bool:
+    """Scarica il tar di un chunk con scp_fn(remote, local) e lo scompatta in dest_dir.
+    False se il tar non arriva: il chiamante ricade sullo scp per-file."""
+    for attempt in range(attempts):
+        scp_fn(remote_tar, local_tar)
+        if os.path.isfile(local_tar) and os.path.getsize(local_tar) > 0:
+            break
+        if attempt < attempts - 1:
+            time.sleep(wait_seconds)
+    else:
+        return False
+    import tarfile
+    os.makedirs(dest_dir, exist_ok=True)
+    with tarfile.open(local_tar) as tf:
+        try:
+            tf.extractall(dest_dir, filter="data")
+        except TypeError:      # Python < 3.12
+            tf.extractall(dest_dir)
+    os.remove(local_tar)
+    return True
+
+
+def keep_chunk_records(local_jobs: str, records_dir: str) -> None:
+    """run.json e failed_logs/ di un chunk (arrivati nel tar) in records_dir, poi via
+    la cartella dei file scompattati: in locale restano solo i risultati."""
+    os.makedirs(records_dir, exist_ok=True)
+    for name in ("run.json", "failed_logs"):
+        src = os.path.join(local_jobs, name)
+        if os.path.exists(src):
+            dst = os.path.join(records_dir, name)
+            if os.path.isdir(dst):
+                shutil.rmtree(dst)
+            elif os.path.exists(dst):
+                os.remove(dst)
+            shutil.move(src, dst)
+    shutil.rmtree(local_jobs, ignore_errors=True)
+

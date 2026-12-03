@@ -69,32 +69,52 @@ export PHYSIBENCH_CONFIG_TEMPLATE="${base}/config_template"
 chunk_name="${1:?Usage: sampling_pool_job.sh <chunk_name>}"
 job_path="${base}/jobs/${chunk_name}"
 result_path="${base}/results/${chunk_name}"
+# Le simulazioni girano sul disco LOCALE del nodo, come nella selezione online
+# (selection_pool_job.sh; change offline-dataset-simulations, design D7): sul
+# disco condiviso tornano solo post_json/ (file per simulazione e tempi) e
+# finished.ok di ogni simulazione, piu' i log delle fallite. L'output grezzo
+# non lascia mai il nodo. PHYSIBENCH_NODE_TMP serve solo ai test (HPC finto).
+local_jobs="${PHYSIBENCH_NODE_TMP:-/tmp}/physibench_${SLURM_JOB_ID}"
+start_epoch=$(date +%s)
 
 echo "SLURM Job ID: $SLURM_JOB_ID"
 echo "Chunk: $chunk_name"
 echo "Container: $container_sif"
+echo "Local job dirs: $local_jobs"
 echo "Started at: $(date)"
 echo "SLURM_CPUS_PER_TASK: ${SLURM_CPUS_PER_TASK:-unset}"
 
 mkdir -p "$result_path"
+rm -f "$result_path"/finished.ok "$result_path"/finished.err
+
+cleanup_local() {
+    # Qualche tentativo: un processo appena ucciso puo' ancora chiudere file.
+    for _ in 1 2 3 4 5; do
+        rm -rf "$local_jobs" 2>/dev/null && break
+        sleep 2
+    done
+    if [ -e "$local_jobs" ]; then
+        echo "cleanup: ATTENZIONE, $local_jobs non rimossa" >&2
+    else
+        echo "cleanup: $local_jobs rimossa"
+    fi
+}
 
 # --------------------------------------------------------------------------
-# Sopravvivenza al walltime (caso critico: SLURM uccide il job a tempo scaduto).
+# Sopravvivenza al walltime (SLURM uccide il job a tempo scaduto).
 #
 # --signal=B:TERM@300 fa arrivare un SIGTERM alla shell di batch 300 s prima
-# del limite. Il worker gira quindi in background con `wait`: un comando in
-# foreground bloccherebbe il trap fino alla propria fine, cioe' fino al
-# SIGKILL, e il trap non servirebbe a niente.
+# del limite. Il worker gira in background con `wait`, cosi' il trap parte
+# subito; on_term ferma il worker prima di raccogliere.
 #
-# harvest() sposta sotto result_path i job gia' completati (ognuno ha il suo
-# finished.ok per-task, indipendente dall'esito del chunk) e scrive il marker
-# di chunk. La invoca ogni via d'uscita -- fine normale, errore, SIGTERM da
-# walltime -- ed e' idempotente, cosi' il client trova sempre il lavoro fatto
-# e risottomette solo cio' che manca davvero.
+# harvest() sposta sotto result_path i job completati (ognuno ha il suo
+# finished.ok), scrive run.json (nodo, inizio, fine, esito), impacchetta in UN
+# tar post_json, marker, log delle fallite e run.json, e cancella la cartella
+# locale del nodo. La invoca ogni via d'uscita ed e' idempotente.
 #
-# Resta il caso senza rimedio locale: SIGKILL secco, crash del nodo, OOM.
-# Li' non gira nessun trap; a coprirlo e' il client, che rileva il chunk morto
-# via squeue e recupera anche da job_path/jobs.
+# Resta il caso senza rimedio locale: SIGKILL secco, crash del nodo, OOM. Li'
+# non gira nessun trap; il client rileva il chunk morto via squeue e recupera
+# da job_path/jobs, dove ci sono gia' solo i file da trattenere.
 # --------------------------------------------------------------------------
 harvested=0
 harvest() {
@@ -102,21 +122,19 @@ harvest() {
     local code="$2"
     if [ "$harvested" -eq 1 ]; then return 0; fi
     harvested=1
+    printf '{"job": "%s", "node": "%s", "start": %s, "end": %s, "reason": "%s", "exit_code": %s}\n' \
+        "${SLURM_JOB_ID:-}" "${SLURMD_NODENAME:-$(hostname)}" "$start_epoch" "$(date +%s)" "$reason" "$code" \
+        > "$job_path/run.json" || echo "harvest: ATTENZIONE, run.json non scritto" >&2
     mkdir -p "$result_path/jobs"
     mv "$job_path"/jobs/* "$result_path/jobs/" 2>/dev/null || true
-    # Un archivio con il SOLO post_json (piu' i marker per-simulazione), che e'
-    # tutto cio' che il client deve riportarsi a casa: ~2 KB per simulazione
-    # contro ~6 MB di MultiCellDS grezzo. Il grezzo resta qui, dove lo spazio
-    # c'e', e serve solo se un giorno si volesse rilasciare piu' dei quattro
-    # campi che il dataset espone.
-    #
-    # Il guadagno vero e' che e' UN file invece di ~25.000: con lo scp
-    # per-file il trasferimento costava 18 volte il calcolo, perche' ogni file
-    # paga un round-trip SSH.
-    # Niente 2>/dev/null: se il tar fallisce il client ricade sullo scp
-    # per-file, che funziona ma costa 18 volte tanto -- e senza messaggio non
-    # si capirebbe perche'. L'esito finisce nel log del job.
-    if ( cd "$result_path/jobs" && tar -cf "$result_path/post_json.tar" */post_json */finished.ok ); then
+    # UN file invece di migliaia: con lo scp per-file il trasferimento costava
+    # 18 volte il calcolo, perche' ogni file paga un round-trip SSH. Niente
+    # 2>/dev/null: se il tar fallisce il client ricade sullo scp per-file, e
+    # senza messaggio non si capirebbe perche'.
+    if ( done_jobs=$(cd "$result_path/jobs" && ls -d */post_json */finished.ok 2>/dev/null || true)
+         extra=$(cd "$job_path" && ls -d failed_logs run.json 2>/dev/null || true)
+         tar -cf "$result_path/post_json.tar.tmp" -C "$result_path/jobs" $done_jobs -C "$job_path" $extra ) \
+        && mv "$result_path/post_json.tar.tmp" "$result_path/post_json.tar"; then
         echo "harvest: post_json.tar creato ($(du -h "$result_path/post_json.tar" | cut -f1))"
     else
         echo "harvest: ATTENZIONE, tar fallito (exit $?) -- il client scarichera' file per file" >&2
@@ -127,10 +145,21 @@ harvest() {
         echo "reason=${reason} exit_code=${code}" > "$result_path/finished.err"
     fi
     echo "Chunk $chunk_name harvested (${reason}, exit_code=${code}) at $(date)"
+    cleanup_local
 }
 
+worker_pid=""
 on_term() {
-    echo "SIGTERM ricevuto (walltime imminente): raccolgo i job completati ed esco." >&2
+    echo "SIGTERM ricevuto (walltime imminente): fermo il worker, raccolgo i job completati ed esco." >&2
+    if [ -n "$worker_pid" ]; then
+        # Tutto il gruppo di processi del worker (setsid sotto), non solo il
+        # worker: altrimenti le simulazioni in corso gli sopravvivono e
+        # continuano a scrivere nella cartella locale mentre la si cancella.
+        kill -TERM -- "-$worker_pid" 2>/dev/null || kill -TERM "$worker_pid" 2>/dev/null || true
+        wait "$worker_pid" 2>/dev/null || true
+        sleep 2
+        kill -KILL -- "-$worker_pid" 2>/dev/null || true
+    fi
     harvest "walltime" 143
     exit 143
 }
@@ -146,23 +175,19 @@ else
     exit 127
 fi
 
-# I job (subject,context) gia' completati hanno il proprio finished.ok dentro
-# job_path/jobs/<job_name>/ indipendentemente dall'esito del worker nel suo
-# complesso -- harvest() li sposta comunque sotto result_path e il client
-# risottomette solo cio' che manca.
-#
 # `set -e` e' disattivato attorno al wait: un worker fallito deve passare da
 # harvest(), non far uscire la shell saltando il trap.
 # Il worker gira SUL NODO, non dentro il container: dentro l'immagine non
 # esiste nessun runtime container, e il worker ne lancia uno per ogni
-# simulazione (run_isolated_simulation). Annidare apptainer non e'
-# possibile. Dipende solo dalla stdlib proprio per poter girare con il
-# python3 di sistema del nodo -- nessun numpy/scipy richiesto.
-python3 "${python_tools_path}/local_pool_chunk_worker.py" \
+# simulazione. Dipende solo dalla stdlib, per girare con il python3 del nodo.
+# setsid: il worker e le simulazioni che lancia stanno in un gruppo di processi
+# proprio (pgid = worker_pid), che on_term ferma per intero.
+setsid python3 "${python_tools_path}/local_pool_chunk_worker.py" \
         --chunk-dir "$job_path" \
         --pipeline sampling \
         --container-sif "$container_sif" \
-        --python-tools-path "$python_tools_path" &
+        --python-tools-path "$python_tools_path" \
+        --jobs-root "$local_jobs" &
 worker_pid=$!
 set +e
 wait "$worker_pid"

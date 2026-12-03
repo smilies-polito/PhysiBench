@@ -29,6 +29,23 @@ def _scp(local: str, remote_subdir: str, remote_user: str, remote_host: str, rem
     )
 
 @dataclass
+class SimParams:
+    max_time: int
+    domain_size: int
+    dt_diffusion: float
+    dt_mechanics: float
+    dt_phenotype: float
+    diffusion_coefficient: float
+    speed: float
+    intracellular_dt: float
+    scaling: float  # minuti fisici per 1 unita' di tempo MaBoSS
+    num_threads: int = 3
+    save_time: int = 60  # used by Physiboss to write XML -- NON leggere qui il default a SAVE_TIME
+    # (il global viene risolto al momento dell'IMPORT del modulo, quando SAVE_TIME e' ancora
+    # None: passare sempre save_time=SAVE_TIME esplicitamente).
+
+
+@dataclass
 class ModelParameters:
     boolean_family: str
     boolean_model: str
@@ -156,8 +173,8 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
     # meta' rumore uniforme -- verificato: 24 posizioni condivise su 48 fra
     # due repliche, il resto diverso perche' dipende dal random_seed di
     # PhysiCell, cioe' dall'indice di replica. La popolazione iniziale deve
-    # dipendere solo da InitialPosition, che e' cio' che rilasciamo in
-    # initial_positions.json.
+    # dipendere solo da InitialPosition, cioe' dalla ricetta della condizione
+    # iniziale che rilasciamo in initial_conditions.json.
     root.find('.//number_of_cells').text = "0"
     root.find('.//random_seed').text = str(int(random_seed))
 

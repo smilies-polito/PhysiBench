@@ -9,6 +9,11 @@ rule all:
 
 
 
+# Shared definitions: initial conditions, context numbering
+# -----------------------------------------------------
+include: "rules/simulation_definitions.smk"
+
+
 # Model selection rules (interface, mutation, pool)
 # -----------------------------------------------------
 include: "rules/model_selection.smk"

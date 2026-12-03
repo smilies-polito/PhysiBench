@@ -120,8 +120,8 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
         # meta' rumore uniforme -- verificato: 24 posizioni condivise su 48 fra
         # due repliche, il resto diverso perche' dipende dal random_seed di
         # PhysiCell, cioe' dall'indice di replica. La popolazione iniziale deve
-        # dipendere solo da InitialPosition, che e' cio' che rilasciamo in
-        # initial_positions.json.
+        # dipendere solo da InitialPosition, cioe' dalla ricetta della condizione
+        # iniziale che rilasciamo in initial_conditions.json.
         root.find('.//number_of_cells').text = "0"
         # Difesa in profondita' oltre al clamp in initial_positions.py: se
         # per qualunque motivo (nuove modalita' future, geometrie limite)

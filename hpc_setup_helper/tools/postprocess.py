@@ -131,8 +131,20 @@ def _cell_data_to_json_gz(out_basename_no_ext: str, sim_output_folder: str,
         for code, label in known.items():
             df.loc[df.current_phase == code, "current_phase"] = label
 
+        # ID della cellula del simulatore (change offline-dataset-simulations,
+        # design D6): permette di seguire una cellula da un frame all'altro. Il
+        # .mat lo salva come float, qui e' un intero. pctk lo espone come
+        # INDICE del DataFrame (index.name == "ID"), non come colonna. Senza ID
+        # ci si ferma: un dataset senza ID non e' quello promesso.
+        if df.index.name == "ID":
+            ids = df.index.tolist()
+        elif "ID" in df.columns:
+            ids = df["ID"].tolist()
+        else:
+            raise KeyError(f"MultiCellDS frame at t={t} has no ID (index or column)")
         key = _format_time_key(float(t))
         data_dict[key] = {
+            "ID":           [int(v) for v in ids],
             "x_position":   df["x_position"].tolist(),
             "y_position":   df["y_position"].tolist(),
             "z_position":   df["z_position"].tolist(),

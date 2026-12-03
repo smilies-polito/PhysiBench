@@ -252,7 +252,7 @@ def plot_within_between(vector_of_distances, titles, family_boundaries, path):
 
     for ax, distances, title in zip(axes, vector_of_distances, titles):
         within, between = within_between_distances(distances, family_boundaries)
-        ax.boxplot([within, between], labels=["within-family", "between-family"])
+        ax.boxplot([within, between], tick_labels=["within-family", "between-family"])
         mean_within = float(np.mean(within)) if within else float("nan")
         mean_between = float(np.mean(between)) if between else float("nan")
         ratio = mean_within / mean_between if mean_between else float("nan")
@@ -351,7 +351,7 @@ def plot_violin_boxplot(vector_of_distances, titles, violin_path, boxplot_path):
     plt.close()
 
     fig, ax = plt.subplots(figsize=(8, 6))
-    ax.boxplot(data, labels=titles)
+    ax.boxplot(data, tick_labels=titles)
     ax.set_ylabel("Pairwise distance")
     ax.set_title("Distribution of pairwise structural distances")
     plt.tight_layout()

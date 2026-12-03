@@ -8,11 +8,15 @@
 rule sampling:
     input:
         pool = config["selected_pool_dir"],
+        initial_conditions = config["initial_conditions_file"],
+        extraction_contexts = config["extraction_contexts_file"],
     output:
         sampling = directory(config["sampling_dir"]),
     params:
         n_contexts = config["sampling_number_of_contexts"],
-        n_subjects = config["sampling_number_of_subjects"],
+        # Il numero di modelli viene dal pool e si controlla contro
+        # interfacce x MUTATION.N (change offline-dataset-simulations, D8).
+        mutants_per_interface = config["MUTATION"]["N"],
         use_remote = "--use-remote" if config.get("use_remote", False) else "",
         # Fix: Added single quotes around the config values
         remote_url = lambda wildcards: f"--remote-url '{config['remote_url']}'" if config.get("remote_url") else "",
@@ -39,13 +43,21 @@ rule sampling:
             + (f"--subject-end {config['sampling_subject_end']} "
                if config.get("sampling_subject_end") is not None else "")
         ),
+        # SOLO TEST (task 8.1), spenti di default (chiavi assenti o null).
+        test_options = (
+            (f"--test-subjects {config['test_offline_subjects']} "
+             if config.get("test_offline_subjects") else "")
+            + (f"--test-contexts {config['test_offline_contexts']} "
+               if config.get("test_offline_contexts") else "")
+        ),
     shell:
         """
         python workflow/scripts/offline_sampling.py \
             {params.n_contexts} \
-            {params.n_subjects} \
             "{input.pool}" \
             "{output.sampling}" \
+            --initial-conditions "{input.initial_conditions}" \
+            --mutants-per-interface {params.mutants_per_interface} \
             {params.use_remote} \
             {params.remote_url} \
             {params.remote_results} \
@@ -61,7 +73,7 @@ rule sampling:
             --sampling-seed "{params.sampling_seed}" \
             --extraction-grid-seed "{params.extraction_grid_seed}" \
             --replicates "{params.replicates}" \
-            {params.subject_range}
+            {params.subject_range} {params.test_options}
         """
 
 rule filtering:
@@ -77,7 +89,6 @@ rule filtering:
         output_dir = config["filtering_output_dir"],
         filtered_output_dir = config["filtered_output_dir"],
         mutated_models_pool = config["selected_pool_dir"],
-        extraction_init_pos_json = config.get("extraction_init_pos_json", ""),
     shell:
         """
         export OUTPUT_DIR="{params.output_dir}" && \
@@ -87,7 +98,6 @@ rule filtering:
         export NORM_STD_THRESHOLD="{params.norm_std_threshold}" && \
         export FILTERED_OUTPUT_DIR="{params.filtered_output_dir}" && \
         export MUTATED_BOOLEAN_MODELS_DIR="{params.mutated_models_pool}" && \
-        export EXTRACTION_INIT_POS_JSON="{params.extraction_init_pos_json}" && \
         jupyter nbconvert --to notebook --execute \
         --allow-errors \
         --ExecutePreprocessor.timeout=-1 \
@@ -118,9 +128,9 @@ rule resource_characterization:
 
 rule filtered_flattened:
     input:
-        filtered_models = directory(config["filtered_output_dir"])
+        filtered_models = config["filtered_output_dir"]
     output:
-        filtered_models_flattened = config["filtered_output_dir_flattened"]
+        filtered_models_flattened = directory(config["filtered_output_dir_flattened"])
     shell:
         """
         python workflow/scripts/make_benchmark_suite_flat.py {input.filtered_models} {output.filtered_models_flattened}

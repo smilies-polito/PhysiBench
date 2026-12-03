@@ -22,6 +22,15 @@ def parse_args() -> argparse.Namespace:
         default=str(here / "multiscale_simulations_manifest.json"),
         help="Output manifest path.",
     )
+    parser.add_argument("--selected-models", required=True,
+                        help="model_selection.json: the models of the dataset (the same list "
+                             "conversion and extraction use).")
+    parser.add_argument("--number-of-contexts", type=int, required=True,
+                        help="Released block: contexts 1..N of the shared numbering.")
+    parser.add_argument("--replicates", type=int, default=3)
+    parser.add_argument("--n-conditions", type=int, default=5)
+    parser.add_argument("--test-contexts", default=None,
+                        help="TEST ONLY (task 8.1): comma-separated context numbers instead of 1..N.")
     return parser.parse_args()
 
 
@@ -31,27 +40,24 @@ def load_json(path: Path) -> Any:
 
 
 def simulation_id_from_path(path: Path):
-    """(simulation_ID, replicate) dal nome del file.
+    """(initial_condition, simulation_ID, replicate) dal nome del file.
 
-    simulation_ID identifica il CONTESTO (1..grid size), replicate quale delle
-    ripetizioni stocastiche di quel contesto e' (1..n). La forma del dataset e'
-    "N contesti ripetuti r volte", non un elenco piatto di simulazioni scorrelate,
-    e l'indirizzamento lo rispecchia: le ripetizioni di un contesto si trovano
-    fissando simulation_ID e variando replicate. Chi aggrega su repliche non deve
-    decodificare niente, e chi vuole isolare la variabilita' stocastica nemmeno.
+    initial_condition e' una delle 5 popolazioni iniziali condivise,
+    simulation_ID il CONTESTO della numerazione unica, replicate quale delle
+    ripetizioni stocastiche e'. Le ripetizioni di una condizione e di un
+    contesto si trovano fissando i primi due e variando replicate.
     """
     prefix = "input_parameters_"
     suffix = ".json"
     name = path.name
     if not name.startswith(prefix) or not name.endswith(suffix):
         raise ValueError(f"Unexpected input parameters filename: {name}")
-    stem = name[len(prefix):-len(suffix)]
-    parts = stem.split("_")
-    if len(parts) != 2:
+    parts = name[len(prefix):-len(suffix)].split("_")
+    if len(parts) != 3:
         raise ValueError(
             f"Unexpected input parameters filename: {name}. Expected "
-            f"input_parameters_<simulation_ID>_<replicate>.json")
-    return int(parts[0]), int(parts[1])
+            f"input_parameters_<initial_condition>_<simulation_ID>_<replicate>.json")
+    return int(parts[0]), int(parts[1]), int(parts[2])
 
 
 def parse_model_key(model_key: str) -> Tuple[str, str, Optional[str]]:
@@ -90,23 +96,43 @@ def read_seed(input_parameters: Dict[str, Any], input_path: Path) -> int:
     return int(float(value))
 
 
+# Cartelle della radice del dataset che non sono modelli: i tempi di calcolo
+# dell'estrazione (config extraction_times_dir).
+NON_MODEL_DIRS = {"times"}
+
+
+def model_dir_name(reference_model: str, variant_id: str, model_id: Optional[str]) -> str:
+    return f"{reference_model}_{variant_id}" if model_id is None else f"{reference_model}_{variant_id}_{model_id}"
+
+
+def load_selected_models(selection_path: Path) -> List[Tuple[str, str, Optional[str]]]:
+    records = load_json(selection_path)
+    return [(r["reference_model"], r["variant_ID"], None if r.get("model_ID") is None else str(r["model_ID"]))
+            for r in records]
+
+
 def build_manifest(
     mnt_root: Path,
+    selected_models: List[Tuple[str, str, Optional[str]]],
+    context_numbers: List[int],
+    n_replicates: int = 3,
+    n_conditions: int = 5,
     manifest_dir: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
-    """One entry per simulation, with ten fields.
+    """One entry per simulation of the released dataset, with twelve fields.
 
-    R3.1.b rebuttal (reviewer 3): the paper says the trajectory manifest links
-    each simulation to its model, context, stochastic seed, input-parameter
-    file and output file. On top of the seven earlier fields (model
-    identifiers, simulation_ID, replicate, bnd_file, cfg_file) each entry now
-    records seed, input_parameters_file and cell_data_file. replicate and seed
-    are distinct fields: seed is READ from the simulation's input-parameter
-    file, not derived from replicate, and checked against expected_seed.
+    R3.1.b rebuttal (reviewer 3) + change offline-dataset-simulations: model
+    identifiers, initial_condition, simulation_ID, replicate, seed, origin,
+    input_parameters_file, cell_data_file, bnd_file, cfg_file. seed is READ from
+    the simulation's input-parameter file and checked against replicate - 1.
+    origin is "offline" for the simulations listed in the model's converted.json
+    (written by convert_sampling_to_dataset.py), "extraction" otherwise.
 
-    All paths are relative to manifest_dir (the directory the manifest is
-    written to; default mnt_root). Any missing file or inconsistent seed is an
-    error naming the simulation: a manifest is complete or not written at all.
+    The manifest covers exactly the dataset: the selected models only, each with
+    every (initial_condition, simulation_ID, replicate) of the block. A model
+    directory or model-file directory that is not selected, a missing selected
+    model, a missing or extra simulation: each is an error naming the cause. A
+    manifest is complete or not written at all.
     """
     if not mnt_root.exists():
         raise FileNotFoundError(f"Mount root does not exist: {mnt_root}")
@@ -116,68 +142,83 @@ def build_manifest(
     def rel(path: Path) -> str:
         return os.path.relpath(path, manifest_dir)
 
+    selected = {model_dir_name(*m): m for m in selected_models}
+    families = {m[0] for m in selected_models}
+    variants_by_family: Dict[str, set] = {}
+    for family, variant, _ in selected_models:
+        variants_by_family.setdefault(family, set()).add(variant)
+
+    # 1. Nothing in the dataset root that is not a selected model.
+    for path in sorted(p for p in mnt_root.iterdir() if p.is_dir()):
+        name = path.name
+        if name in selected or name in NON_MODEL_DIRS:
+            continue
+        if name in families:
+            for f in sorted(path.iterdir()):
+                variant = f.name.rsplit(".", 1)[0]
+                if f.suffix not in (".bnd", ".cfg") or variant not in variants_by_family[name]:
+                    raise ValueError(f"{f}: model file of a model that is not selected for the dataset")
+            continue
+        raise ValueError(f"{path}: directory of a model that is not selected for the dataset")
+
+    expected = {(k, c, r) for k in range(1, n_conditions + 1) for c in context_numbers
+                for r in range(1, n_replicates + 1)}
     manifest: List[Dict[str, Any]] = []
 
-    for model_dir in sorted(path for path in mnt_root.iterdir() if path.is_dir()):
+    for model_key in sorted(selected):
+        reference_model, variant_id, model_id = selected[model_key]
+        model_dir = mnt_root / model_key
         input_dir = model_dir / "data" / "input_parameters"
         if not input_dir.is_dir():
-            continue
-
-        reference_model, variant_id, model_id = parse_model_key(model_dir.name)
-
-        # Il .bnd/.cfg del modello Boolean -- NON le posizioni iniziali, che
-        # restano solo in initial_positions.json (una per modello, elencata li'
-        # e non ripetuta per ogni simulazione). data_extraction_hpc.py
-        # (load_initial_positions) copia il .bnd/.cfg in
-        # mnt_root/<reference_model>/<variant_ID>.bnd|.cfg: stesso file per ogni
-        # model_ID/simulation_ID di quella (reference_model, variant_ID).
+            raise FileNotFoundError(f"Selected model {model_key}: no {input_dir}")
         bnd_path = mnt_root / reference_model / f"{variant_id}.bnd"
         cfg_path = mnt_root / reference_model / f"{variant_id}.cfg"
+        missing_files = [str(p) for p in (bnd_path, cfg_path) if not p.is_file()]
+        if missing_files:
+            raise FileNotFoundError(f"{model_key}: missing model file(s) {missing_files}")
         cell_dir = model_dir / "data" / "cell_data"
 
-        for input_path in sorted(input_dir.glob("input_parameters_*.json")):
-            simulation_id, replicate = simulation_id_from_path(input_path)
-            sim_name = (f"{model_dir.name} simulation_ID={simulation_id} "
+        converted_path = model_dir / "converted.json"
+        converted = set(load_json(converted_path)["simulations"]) if converted_path.is_file() else set()
+
+        found = {simulation_id_from_path(p): p for p in input_dir.glob("input_parameters_*.json")}
+        absent = sorted(expected - set(found))
+        if absent:
+            raise FileNotFoundError(f"{model_key}: {len(absent)} simulation(s) of the block missing, e.g. "
+                                    f"(initial_condition, simulation_ID, replicate) = {absent[0]}")
+        extra = sorted(set(found) - expected)
+        if extra:
+            raise ValueError(f"{model_key}: {len(extra)} simulation(s) outside the block, e.g. {extra[0]}")
+
+        for (condition, simulation_id, replicate) in sorted(expected):
+            input_path = found[(condition, simulation_id, replicate)]
+            stem = f"{condition}_{simulation_id}_{replicate}"
+            sim_name = (f"{model_key} initial_condition={condition} simulation_ID={simulation_id} "
                         f"replicate={replicate}")
-
-            missing = [str(p) for p in (bnd_path, cfg_path) if not p.is_file()]
-            if missing:
-                raise FileNotFoundError(f"{sim_name}: missing model file(s) {missing}")
-
-            cell_path = cell_dir / f"cell_data_{simulation_id}_{replicate}.json.gz"
+            cell_path = cell_dir / f"cell_data_{stem}.json.gz"
             if not cell_path.is_file():
                 raise FileNotFoundError(f"{sim_name}: missing output file {cell_path}")
-
             seed = read_seed(load_json(input_path), input_path)
             if seed != expected_seed(replicate):
                 raise ValueError(
                     f"{sim_name}: seed {seed} in {input_path} differs from "
                     f"replicate - 1 = {expected_seed(replicate)}")
-
             manifest.append(
                 {
                     "reference_model": reference_model,
                     "variant_ID": variant_id,
                     "model_ID": model_id,
+                    "initial_condition": condition,
                     "simulation_ID": simulation_id,
                     "replicate": replicate,
                     "seed": seed,
+                    "origin": "offline" if stem in converted else "extraction",
                     "input_parameters_file": rel(input_path),
                     "cell_data_file": rel(cell_path),
                     "bnd_file": rel(bnd_path),
                     "cfg_file": rel(cfg_path),
                 }
             )
-
-    manifest.sort(
-        key=lambda entry: (
-            entry["reference_model"],
-            entry["variant_ID"],
-            "" if entry["model_ID"] is None else entry["model_ID"],
-            entry["simulation_ID"],
-            entry["replicate"],
-        )
-    )
     return manifest
 
 
@@ -185,8 +226,14 @@ def main() -> int:
     args = parse_args()
 
     output_path = Path(args.output).resolve()
+    context_numbers = (list(range(1, args.number_of_contexts + 1)) if args.test_contexts is None
+                       else [int(x) for x in args.test_contexts.split(",")])
     manifest = build_manifest(
         mnt_root=Path(args.mnt_root).resolve(),
+        selected_models=load_selected_models(Path(args.selected_models)),
+        context_numbers=context_numbers,
+        n_replicates=args.replicates,
+        n_conditions=args.n_conditions,
         manifest_dir=output_path.parent,
     )
 

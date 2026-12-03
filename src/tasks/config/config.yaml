@@ -56,6 +56,11 @@ EXTRACTION_GRID_SEED: 46   # R3.5.a rebuttal: UNICO seed condiviso da tutti i 60
                            # Intervalli e convenzione dei 48 protocolli online (change
                            # unify-context-ranges): periodo 0.05-0.50 di max_time, durata 0.1-1.0
                            # del periodo, bordi 0-10, 10 livelli equispaziati.
+INITIAL_CONDITIONS_SEED: 49  # le 5 condizioni iniziali condivise da offline e dataset (change
+                             # offline-dataset-simulations): rule initial_conditions le estrae una
+                             # volta e le scrive in initial_conditions_file. Letto senza default.
+                             # 49 = primo numero libero dopo i seed 41-48. Se le 5 condizioni
+                             # vengono rifiutate si cambia questo seed e si annota quello scartato.
 
 # R3.5.a rebuttal (reviewer 3): repliche stocastiche per contesto (random_seed
 # diverso, stessa combo/context), per stimare la variabilita' dovuta al
@@ -243,13 +248,13 @@ sampling_number_of_contexts: 215
 # l'indice del subject e' la posizione nell'elenco ordinato, quindi entrambi i
 # lati ripartirebbero da zero e i nomi dei job si sovrapporrebbero nel merge.
 # Entrambi i siti enumerano TUTTO il pool e sottomettono solo il proprio range.
-# Prima di unire i risultati: confrontare i digest delle posizioni iniziali
+# Prima di unire i risultati: confrontare i digest (per modello: condizione
+# iniziale assegnata e sua ricetta, da initial_conditions.json)
 #   python3 workflow/scripts/offline_sampling.py ... --initial-positions-digest sito.json
 #   python3 workflow/scripts/offline_sampling.py ... --compare-digests a.json b.json
 # Dopo il merge: --check-merged, poi --scores-only.
 sampling_subject_start: null
 sampling_subject_end: null
-sampling_number_of_subjects: 2122
 
 # Remote execution settings (set use_remote to true to enable)
 use_remote: false
@@ -338,13 +343,23 @@ STATIC_DISTANCE_MEASURES:
 #--------------------------------------------------#
 # Data extraction                                  #
 #--------------------------------------------------#
-extraction_grid_size: 2000
+extraction_grid_size: 2000            # righe della griglia (numerazione unica 1-2000)
+extraction_number_of_contexts: 500    # blocco del dataset: 500, 1000, 1500 o 2000 (i primi N contesti)
 extraction_max_concurrent: 90
 extraction_save_time: 60
 extraction_max_retries: 1
 extraction_stale_minutes: 1500
 extraction_results_dir: "../../data/simulation_dataset"
-extraction_init_pos_json: "../../data/simulation_dataset/initial_positions.json"
+# File rilasciati che definiscono il dataset (change offline-dataset-simulations):
+# le 5 condizioni iniziali (ricetta: geometria + seed di riempimento) e la
+# numerazione unica dei contesti (1-215 offline, 216-2000 il resto del pool).
+initial_conditions_file: "../../data/simulation_dataset/initial_conditions.json"
+extraction_contexts_file: "../../data/simulation_dataset/extraction_contexts.json"
+# Test di riuso (14 run offline rifatte con il codice dell'estrazione) e marker
+# della conversione delle run offline nel dataset. Fuori dal dataset rilasciato.
+reuse_test_file: "../../output/reuse_test/reuse_test.json"
+reuse_test_scratch_dir: "../../output/reuse_test/runs"
+conversion_done_file: "../../output/conversion/conversion_done.json"
 extraction_times_dir: "../../data/simulation_dataset/times"
 
 # Extra HPC settings

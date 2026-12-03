@@ -29,6 +29,7 @@ the HPC").
 import argparse
 import os
 import pickle
+import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -36,47 +37,96 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import local_pool_backend as lpb
 
 
-def _run_sampling_task(chunk_dir: str, pool_path: str, container_sif: str,
-                        python_tools_path: str):
-    """Simula E post-processa, come il ramo di estrazione.
+FAILED_LOG_BYTES = 64 * 1024
+FAILED_LOGS = ("container_stdout.log", "container_stderr.log",
+               "postprocess_stdout.log", "postprocess_stderr.log", "finished.err")
 
-    Il post-processing qui non serve al filtraggio (che legge i .mat con
-    scipy) ma al DATASET: le run di filtraggio dei 60 modelli selezionati
-    vengono riusate come simulazioni 1-215, e convert_sampling_to_dataset.py
-    non fa altro che invocare postprocess su di esse. Produrlo subito, sul
-    nodo che ha appena scritto l'output, evita di dover riportare a casa il
-    MultiCellDS grezzo: 2.252 byte di json.gz contro ~6 MB di .mat, ~2000
-    volte meno, per la stessa informazione rilasciata.
-    """
+
+def keep_failed_logs(chunk_dir: str, job_dir: str, job_name: str) -> None:
+    """Gli ultimi 64 KB dei log di una simulazione fallita in chunk_dir/failed_logs/,
+    prima che la sua cartella sul disco del nodo venga cancellata (come
+    selection_chunk_worker.keep_failed_logs nella selezione online)."""
+    out_dir = os.path.join(chunk_dir, "failed_logs")
+    os.makedirs(out_dir, exist_ok=True)
+    for src in FAILED_LOGS:
+        try:
+            with open(os.path.join(job_dir, src), "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - FAILED_LOG_BYTES))
+                data = f.read()
+        except OSError:
+            continue
+        with open(os.path.join(out_dir, f"{job_name}.{src}"), "wb") as f:
+            f.write(data)
+
+
+def run_on_node(chunk_dir: str, jobs_root: str, job_name: str, prepare, run) -> bool:
+    """Una simulazione sul disco locale del nodo, come la selezione online
+    (change offline-dataset-simulations, design D7).
+
+    La simulazione e il postprocess girano in jobs_root/<job>; sul disco
+    condiviso, in chunk_dir/jobs/<job>/, si copiano solo post_json/ (file per
+    simulazione e tempi) e, per ultimo, finished.ok. Una simulazione fallita
+    lascia solo la coda dei suoi log. La cartella sul nodo, con l'output grezzo,
+    si cancella subito, riuscita o no."""
+    local = os.path.join(jobs_root, job_name)
+    shutil.rmtree(local, ignore_errors=True)
+    try:
+        try:
+            prepare(local)
+            ok = run(local)
+        except Exception:
+            # Un'eccezione (es. nella preparazione) e' una simulazione fallita, non
+            # la caduta del worker: il traceback finisce fra i log trattenuti.
+            import traceback
+            os.makedirs(local, exist_ok=True)
+            with open(os.path.join(local, "finished.err"), "a") as f:
+                f.write(traceback.format_exc())
+            ok = False
+        if ok:
+            dst = os.path.join(chunk_dir, "jobs", job_name)
+            shutil.rmtree(dst, ignore_errors=True)
+            os.makedirs(dst)
+            shutil.copytree(os.path.join(local, "post_json"), os.path.join(dst, "post_json"))
+            shutil.copy2(os.path.join(local, "finished.ok"), os.path.join(dst, "finished.ok"))
+        else:
+            keep_failed_logs(chunk_dir, local, job_name)
+        return ok
+    finally:
+        shutil.rmtree(local, ignore_errors=True)
+
+
+def _run_sampling_task(chunk_dir: str, pool_path: str, container_sif: str,
+                        python_tools_path: str, jobs_root: str):
+    """Simula E post-processa, come il ramo di estrazione: gli score del
+    filtraggio e il dataset leggono entrambi il cell_data del post_json."""
     import physiboss
 
     def run_one(task: "lpb.PoolTask") -> bool:
         job_name, model, protocol, sim_params, random_seed = task.payload
-        job_dir = os.path.join(chunk_dir, "jobs", job_name)
-        # prepare_isolated_job e' uno @staticmethod di LocalPhysiboss, non una
-        # funzione di modulo: chiamarlo come physiboss.prepare_isolated_job dava
-        # AttributeError su OGNI task di sampling. Il ramo di estrazione qui
-        # sotto usava gia' la forma corretta (dep.Physiboss.prepare_isolated_job).
-        physiboss.LocalPhysiboss.prepare_isolated_job(
-            job_dir, model, protocol, sim_params, pool_path, random_seed=random_seed)
-        return lpb.run_isolated_simulation_with_postprocess(
-            job_dir, container_sif, python_tools_path, suffix=job_name,
-        )
+        return run_on_node(
+            chunk_dir, jobs_root, job_name,
+            lambda d: physiboss.LocalPhysiboss.prepare_isolated_job(
+                d, model, protocol, sim_params, pool_path, random_seed=random_seed),
+            lambda d: lpb.run_isolated_simulation_with_postprocess(
+                d, container_sif, python_tools_path, suffix=job_name))
 
     return run_one
 
 
-def _run_extraction_task(chunk_dir: str, pool_path: str, container_sif: str, python_tools_path: str):
+def _run_extraction_task(chunk_dir: str, pool_path: str, container_sif: str, python_tools_path: str,
+                          jobs_root: str):
     import data_extraction_physiboss as dep
 
     def run_one(task: "lpb.PoolTask") -> bool:
         job_name, model, protocol, sim_params, random_seed = task.payload
         base_path = os.path.join(pool_path, model.boolean_family, model.boolean_model)
-        job_dir = os.path.join(chunk_dir, "jobs", job_name)
-        dep.Physiboss.prepare_isolated_job(job_dir, model, protocol, sim_params, base_path, random_seed=random_seed)
-        return lpb.run_isolated_simulation_with_postprocess(
-            job_dir, container_sif, python_tools_path, suffix=job_name,
-        )
+        return run_on_node(
+            chunk_dir, jobs_root, job_name,
+            lambda d: dep.Physiboss.prepare_isolated_job(
+                d, model, protocol, sim_params, base_path, random_seed=random_seed),
+            lambda d: lpb.run_isolated_simulation_with_postprocess(
+                d, container_sif, python_tools_path, suffix=job_name))
 
     return run_one
 
@@ -90,6 +140,9 @@ def main():
                          help="Richiesto da entrambe le pipeline: postprocess.py gira sul nodo, "
                               "sia per l'estrazione sia per il sampling (le run riusate come "
                               "simulazioni 1-215 del dataset)")
+    parser.add_argument("--jobs-root", required=True,
+                        help="Cartella sul disco LOCALE del nodo dove girano le simulazioni "
+                             "(design D7); il pool script la cancella a fine chunk")
     parser.add_argument("--workers", type=int, default=None, help="Override esplicito; default: calcolato da SLURM_CPUS_PER_TASK")
     parser.add_argument("--max-retries", type=int, default=1)
     args = parser.parse_args()
@@ -105,9 +158,11 @@ def main():
 
     if args.pipeline == "sampling":
         run_one = _run_sampling_task(args.chunk_dir, pool_path, args.container_sif,
-                                      args.python_tools_path)
+                                      args.python_tools_path, args.jobs_root)
     else:
-        run_one = _run_extraction_task(args.chunk_dir, pool_path, args.container_sif, args.python_tools_path)
+        run_one = _run_extraction_task(args.chunk_dir, pool_path, args.container_sif, args.python_tools_path,
+                                        args.jobs_root)
+    os.makedirs(args.jobs_root, exist_ok=True)
 
     # Forza omp_num_threads=1 per simulazione (i sim_params gia' pickled dal
     # client dovrebbero averlo, ma non ci si affida solo a quello): il

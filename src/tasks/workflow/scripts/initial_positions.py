@@ -1,9 +1,10 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 import hashlib
+import json
 import math
 import os
 import random
-from typing import List, Tuple, Optional
+from typing import Dict, List, Tuple, Optional
 
 
 #############################################################
@@ -444,3 +445,86 @@ def fill_square(
         raise ValueError("Mode must be 'dense', 'sparse', or 'contour'."  + mode)
 
     return cells
+
+
+# ==================== CONDIZIONI INIZIALI CONDIVISE ====================
+# Change offline-dataset-simulations: cinque popolazioni iniziali condivise da
+# tutti i modelli (una per modello nell'offline, tutte e cinque nel dataset),
+# estratte UNA volta da INITIAL_CONDITIONS_SEED e rilasciate in
+# initial_conditions.json. Il file contiene la ricetta di ogni condizione
+# (geometria + seed di riempimento accettato), non l'elenco delle cellule: la
+# ricetta le determina per intero, e get_cells() le ricostruisce.
+#
+# Cambiando la forma del file va incrementato INITIAL_CONDITIONS_FORMAT_VERSION.
+INITIAL_CONDITIONS_FORMAT_VERSION = 1
+N_INITIAL_CONDITIONS = 5
+
+
+def draw_initial_conditions(seed: int, n: int = N_INITIAL_CONDITIONS) -> List[InitialPosition]:
+    """Le n condizioni iniziali, estratte da UN generatore inizializzato con seed.
+
+    Per k = 1..n: seed di riempimento = rng.randint(...), poi get_random(seed, rng),
+    cioe' il regime di default (sparse + vincolo di copertura dei settori), la
+    stessa procedura dei 48 protocolli online. Gli altri regimi (PHYSIBENCH_LEGACY,
+    PHYSIBENCH_GEOMETRY=regions) cambierebbero in silenzio la distribuzione:
+    se sono attivi ci si ferma.
+    """
+    if os.environ.get("PHYSIBENCH_LEGACY") == "1" or os.environ.get("PHYSIBENCH_GEOMETRY"):
+        raise RuntimeError(
+            "draw_initial_conditions: PHYSIBENCH_LEGACY or PHYSIBENCH_GEOMETRY is set. The shared "
+            "initial conditions are drawn only in the default regime; unset them.")
+    rng = random.Random(int(seed))
+    return [InitialPosition.get_random(seed=rng.randint(0, 2**31 - 1), rng=rng) for _ in range(n)]
+
+
+def save_initial_conditions(path: str, conditions: List[InitialPosition], seed: int) -> None:
+    """Scrive initial_conditions.json: seed, parametri di copertura e, per ogni
+    condizione (numerata da 1), la ricetta: geometria e seed di riempimento."""
+    payload = {
+        "format_version": INITIAL_CONDITIONS_FORMAT_VERSION,
+        "initial_conditions_seed": int(seed),
+        "n_conditions": len(conditions),
+        "coverage": coverage_parameters(),
+        "conditions": [{"number": k, **asdict(ip)} for k, ip in enumerate(conditions, start=1)],
+    }
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w") as f:
+        json.dump(payload, f, indent=2)
+        f.write("\n")
+    os.replace(tmp_path, path)
+
+
+def load_initial_conditions(path: str) -> Dict[int, InitialPosition]:
+    """Legge initial_conditions.json: {numero: InitialPosition}, numeri 1..5.
+
+    Un file di un'altra forma o con un numero diverso di condizioni e' un errore,
+    non un file da usare comunque."""
+    with open(path, "r") as f:
+        payload = json.load(f)
+    version = payload.get("format_version")
+    if version != INITIAL_CONDITIONS_FORMAT_VERSION:
+        raise ValueError(f"{path}: format_version is {version!r}, expected "
+                         f"{INITIAL_CONDITIONS_FORMAT_VERSION}")
+    conditions: Dict[int, InitialPosition] = {}
+    for entry in payload["conditions"]:
+        entry = dict(entry)
+        number = int(entry.pop("number"))
+        ip = InitialPosition(**entry)
+        ip.center = tuple(ip.center)  # JSON rende le tuple liste
+        conditions[number] = ip
+    expected = list(range(1, N_INITIAL_CONDITIONS + 1))
+    if sorted(conditions) != expected or payload.get("n_conditions") != N_INITIAL_CONDITIONS:
+        raise ValueError(f"{path}: conditions {sorted(conditions)} (n_conditions="
+                         f"{payload.get('n_conditions')!r}), expected {expected}")
+    return conditions
+
+
+def get_initial_condition(conditions: Dict[int, InitialPosition], number: int) -> InitialPosition:
+    """La condizione `number`. Mai un ripiego: una condizione assente e' un errore."""
+    try:
+        return conditions[int(number)]
+    except KeyError:
+        raise KeyError(f"Initial condition {number} is not in the released file "
+                       f"(available: {sorted(conditions)}); no condition is drawn in its place.") from None

@@ -3,7 +3,12 @@
 container.sif
 output/*
 data/*
-!data/simulation_dataset/initial_positions.json
+# Released definition of the dataset (change offline-dataset-simulations): the
+# directory must be re-included first, or git cannot re-include its files.
+!data/simulation_dataset/
+data/simulation_dataset/*
+!data/simulation_dataset/initial_conditions.json
+!data/simulation_dataset/extraction_contexts.json
 src/bin/physiboss/
 remote_container.sif
 

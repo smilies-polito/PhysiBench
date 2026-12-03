@@ -13,14 +13,16 @@ import pickle
 import random
 import time
 import argparse
+import csv
 import re
 import concurrent.futures
 from simulation_model_protocol import SimulationParameters
 import evaluation_functions as ef
 from evaluation_functions import AliveCellsFunction, CircularEvaluationFunction, SpatialEvaluationFunctionType, SquaredEvaluationFunction
-from initial_positions import InitialPosition, model_stream, log_coverage_parameters
+from initial_positions import (InitialPosition, model_stream, log_coverage_parameters, N_INITIAL_CONDITIONS,
+                               get_initial_condition, load_initial_conditions)
 from physiboss import ModelParameters, Protocols, RemotePhysiboss, LocalPhysiboss, SSH_MULTIPLEX_ARGS_STRINGIFIED, run_command
-from doe_covering_array import build_combinations_topN, subsample_pairwise_from_pool
+from doe_covering_array import numbered_contexts
 import local_pool_backend as lpb
 import subprocess
 import numpy as np
@@ -29,109 +31,120 @@ import time
 MAX_REMOTE_JOBS_STOPS_AT = 160*3
 MAX_REMOTE_JOBS_RESUME_AT = 70*3
 
-# Sampling Subject - Model + Initial Positions to be tested
+# Sampling Subject - Model + Initial condition to be tested
+# Change offline-dataset-simulations (design D2): un subject per modello del
+# selected_pool, con UNA delle 5 condizioni iniziali condivise. L'assegnazione e'
+# bilanciata dentro ogni interfaccia (7 mutanti per condizione su 35), con un
+# rimescolamento seedato da (SAMPLING_SEED, interfaccia): non dipende dalle altre
+# interfacce ne' dall'ordine di enumerazione. La geometria non e' piu' per
+# modello: sta in initial_conditions.json, e il subject porta solo il numero.
+SUBJECTS_HEADER = ["index", "family", "model", "interface", "initial_condition"]
+
+
 @dataclass
 class Subjects:
     initial_positions: InitialPosition
     model: ModelParameters
-    @staticmethod
-    def get_random_vector(pool_path, stage_seed: int):
-        """
-        Un subject per modello -- UNA sola InitialPosition campionata a
-        caso per (family, model), non una per ogni "N_SUBJECT" come faceva
-        prima (bug: sampling_number_of_subjects=2122 in config.yaml era
-        inteso come "totale posizioni iniziali, una per ciascuno dei ~2122
-        modelli del pool", non come moltiplicatore PER modello -- con la
-        vecchia implementazione avrebbe generato 2122 posizioni diverse per
-        OGNI modello, ~2122x troppe).
+    interface: str = ""
+    initial_condition: int = 0
 
-        Questa e' la stessa posizione iniziale che, una volta creato lo
-        script (ancora mancante) di selezione dei 60 modelli finali, si
-        propaga in initial_positions.json e viene quindi riusata anche
-        nella fase di estrazione (data_extraction_hpc.py) per quello
-        stesso modello.
-        """
-        log_coverage_parameters()
-        subjects = []
-        families = sorted([x for x in os.listdir(pool_path) if os.path.isdir(f"{pool_path}/{x}")])
-        for boolean_family in families:
-            all_choices = sorted([x for x in os.listdir(f"{pool_path}/{boolean_family}") if x.endswith(".bnd")])
-            for boolean_model in all_choices:
-                boolean_model = boolean_model.replace(".bnd", "")
-                model = ModelParameters(
-                    boolean_family=boolean_family,
-                    boolean_model=boolean_model,
-                )
-                # Un generatore per modello, derivato da (stage_seed, famiglia,
-                # nome): geometria e seed di riempimento escono entrambi da li'.
-                # Prima uscivano dal generatore globale nell'ordine di
-                # enumerazione della cartella, quindi la posizione di un modello
-                # dipendeva da quanti modelli lo precedevano -- dividere il pool
-                # fra due cluster, o aggiungerne uno, spostava tutte le altre.
-                rng = model_stream(stage_seed, boolean_family, boolean_model)
-                initial_positions_type = InitialPosition.get_random(
-                    seed=rng.randint(0, 2**31 - 1), rng=rng)
-                subject = Subjects(
-                    initial_positions=initial_positions_type,
-                    model=model
-                )
-                subjects.append(subject)
-        return subjects
+    def csv_row(self, index):
+        return [index, self.model.boolean_family, self.model.boolean_model, self.interface, self.initial_condition]
 
-    @staticmethod
-    def get_random():
-        initial_positions_type = InitialPosition.get_random(seed=random.randint(0, 2**31 - 1))
-        boolean_family = random.choice([
-            "EGFTNF", "drosophila","prostate_cancer", "tnf_cell_fate", "cell_cycle", "gastric_cancer", "macrophage"
-        ])
-        all_choices = sorted([x for x in os.listdir(f"../protocols/v1/pool/{boolean_family}") if x.endswith(".bnd")])
-        boolean_model = random.choice(all_choices).replace(".bnd", "")
-        model = ModelParameters(
-            boolean_family=boolean_family,
-            boolean_model=boolean_model,
-        )
-        return Subjects(
-            initial_positions=initial_positions_type,
-            model=model
-        )
-    
-    @staticmethod
-    def fromCSV(parts):
-        parts = parts[1:]
-        seed = int(parts[9]) if len(parts) > 9 and parts[9] not in ("None", "") else None
-        initial_positions = InitialPosition(
-            type=parts[0],
-            center=(float(parts[1]), float(parts[2])),
-            density=float(parts[3]),
-            cell_type=parts[4],
-            mode=parts[5],
-            length=float(parts[6]),
-            seed=seed
-        )
-        model = ModelParameters(
-            boolean_family=parts[7],
-            boolean_model=parts[8]
-        )
-        return Subjects(
-            initial_positions=initial_positions,
-            model=model
-        )
 
-    def toCSV(self):
-        x = [
-            self.initial_positions.type,
-            self.initial_positions.center[0],
-            self.initial_positions.center[1],
-            self.initial_positions.density,
-            self.initial_positions.cell_type,
-            self.initial_positions.mode,
-            self.initial_positions.length,
-            self.model.boolean_family,
-            self.model.boolean_model,
-            self.initial_positions.seed,
-        ]
-        return ",".join(map(str, x))
-        
+def _v_index(model):
+    """V12 -> 12: i mutanti di un'interfaccia in ordine V, numerico."""
+    return int(model[1:]) if model[:1] == "V" and model[1:].isdigit() else model
+
+
+def pool_models(pool_path):
+    """(famiglia, modello, interfaccia) per ogni .bnd del pool, famiglie e modelli
+    in ordine di nome (la stessa enumerazione di prima: l'indice del subject e'
+    la posizione in questo elenco). L'interfaccia viene da pool_index.json."""
+    models = []
+    families = sorted(x for x in os.listdir(pool_path) if os.path.isdir(os.path.join(pool_path, x)))
+    for family in families:
+        index_path = os.path.join(pool_path, family, "pool_index.json")
+        with open(index_path) as f:
+            pool_index = json.load(f)
+        for name in sorted(x for x in os.listdir(os.path.join(pool_path, family)) if x.endswith(".bnd")):
+            model = name[:-len(".bnd")]
+            if model not in pool_index:
+                raise SystemExit(f"{index_path}: model {model} has a .bnd file but no entry")
+            models.append((family, model, pool_index[model]["interface"]))
+    return models
+
+
+def check_pool_count(pool_path, n_models, mutants_per_interface):
+    """Numero di modelli = interfacce x mutanti per interfaccia (design D8): il
+    conteggio viene dal pool, non dal config, e si confronta con la selezione."""
+    with open(os.path.join(pool_path, "interface_assignment.jsonl")) as f:
+        n_interfaces = sum(1 for line in f if line.strip())
+    expected = n_interfaces * int(mutants_per_interface)
+    if n_models != expected:
+        raise SystemExit(
+            f"Selected pool {pool_path}: {n_models} models (.bnd files), expected {expected} = "
+            f"{n_interfaces} interfaces x {mutants_per_interface} mutants. Fix the pool before sampling.")
+    return expected
+
+
+def assign_initial_conditions(models, sampling_seed, n_conditions=N_INITIAL_CONDITIONS):
+    """{(famiglia, modello): condizione 1..n}, bilanciata dentro ogni interfaccia.
+
+    Per interfaccia: mutanti in ordine V, la lista [1]*m + [2]*m + ... + [n]*m
+    rimescolata con model_stream(sampling_seed, interfaccia, "initial_condition");
+    l'elemento j va al j-esimo mutante. Un numero di mutanti non divisibile per n
+    e' un errore: le condizioni non si potrebbero bilanciare."""
+    by_interface = {}
+    for family, model, interface in models:
+        by_interface.setdefault(interface, []).append((family, model))
+    assignment = {}
+    for interface in sorted(by_interface):
+        mutants = sorted(by_interface[interface], key=lambda fm: _v_index(fm[1]))
+        if len(mutants) % n_conditions:
+            raise SystemExit(f"Interface {interface}: {len(mutants)} mutants, not divisible by "
+                             f"{n_conditions} initial conditions; the assignment cannot be balanced.")
+        labels = [k for k in range(1, n_conditions + 1) for _ in range(len(mutants) // n_conditions)]
+        model_stream(sampling_seed, interface, "initial_condition").shuffle(labels)
+        for key, k in zip(mutants, labels):
+            assignment[key] = k
+    return assignment
+
+
+def build_subjects(pool_path, sampling_seed, conditions, mutants_per_interface):
+    """Un subject per modello del pool, con la sua condizione e la sua InitialPosition
+    presa da initial_conditions.json (mai estratta qui)."""
+    log_coverage_parameters()
+    models = pool_models(pool_path)
+    check_pool_count(pool_path, len(models), mutants_per_interface)
+    assignment = assign_initial_conditions(models, sampling_seed)
+    return [Subjects(initial_positions=get_initial_condition(conditions, assignment[(family, model)]),
+                     model=ModelParameters(boolean_family=family, boolean_model=model),
+                     interface=interface, initial_condition=assignment[(family, model)])
+            for family, model, interface in models]
+
+
+def write_subjects_csv(path, subjects):
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(SUBJECTS_HEADER)
+        for i, subject in enumerate(subjects):
+            writer.writerow(subject.csv_row(i))
+    os.replace(tmp, path)
+
+
+def read_subjects_csv(path):
+    """Le righe di subjects.csv come dict. Un file senza l'intestazione nuova (il
+    formato vecchio, con la geometria per modello) e' un errore."""
+    with open(path, newline="") as f:
+        reader = csv.reader(f)
+        header = next(reader, None)
+        if header != SUBJECTS_HEADER:
+            raise SystemExit(f"{path}: header {header}, expected {SUBJECTS_HEADER}. It is the old format "
+                             f"or another file; it is not read.")
+        return [dict(zip(SUBJECTS_HEADER, row)) for row in reader if row]
+
 
 # Sampling Context - Protocol to be tested with the Subject
 @dataclass
@@ -139,39 +152,21 @@ class Context:
     #protocol.initial position is ignored and replaced by the one in the Subject
     protocol: Protocols
 
+    number: int = 0   # numero del contesto nella numerazione unica (index c -> c + 1)
+
     @staticmethod
     def get_covering_vector(N, extraction_grid_seed, subsample_seed, extraction_grid_size=2000):
-        """
-        Costruisce N contesti come sottocampione LETTERALE (nessun valore
-        nuovo generato) della stessa griglia usata per l'estrazione
-        (data_extraction_hpc.py, build_combinations_topN(extraction_grid_size,
-        seed=extraction_grid_seed)) -- stesso spazio parametri e stessa
-        convenzione dei 48 protocolli online (change unify-context-ranges):
-        treatment_period frazione di max_time in (0, 0.5], treatment_duration
-        frazione del periodo in (0, 1], xmin/xmax/ymin/ymax 0-10; stesso seed ->
-        stesso identico array di partenza in entrambe le pipeline. Il sottoinsieme copre tutte le
-        coppie di parametri (2-way covering, subsample_pairwise_from_pool),
-        poi viene completato fino a N pescando altre righe dallo STESSO pool
-        -- mai contesti generati ex novo, mai un covering array t=2
-        costruito separatamente (vedi doe_covering_array.py).
-        """
-        pool = build_combinations_topN(extraction_grid_size, seed=extraction_grid_seed)
-        rows = subsample_pairwise_from_pool(pool, target_n=N, seed=subsample_seed, t=2)
-        contexts = []
-        for (tp, td, xmin, xmax, ymin, ymax) in rows:
-            contexts.append(Context(
-                protocol=Protocols(
-                    treatment_duration=td,
-                    treatment_period=tp,
-                    xmin=xmin,
-                    xmax=xmax,
-                    ymin=ymin,
-                    ymax=ymax,
-                    initial_positions=None,
-                    absolute=False,     # frazioni, come i 48: stessa conversione in minuti
-                )
-            ))
-        return contexts
+        """I contesti 1..N della numerazione unica (doe_covering_array.numbered_contexts,
+        change offline-dataset-simulations, design D3): l'indice c dell'offline e' il
+        contesto numero c + 1, lo stesso per conversione ed estrazione. Frazioni, come
+        i 48 protocolli online (absolute=False): i minuti li calcola stimulation_minutes."""
+        numbered = numbered_contexts(extraction_grid_seed, subsample_seed, n_offline=N,
+                                     grid_size=extraction_grid_size)
+        return [Context(protocol=Protocols(treatment_duration=c["td"], treatment_period=c["tp"],
+                                           xmin=c["xmin"], xmax=c["xmax"], ymin=c["ymin"], ymax=c["ymax"],
+                                           initial_positions=None, absolute=False),
+                        number=c["number"])
+                for c in numbered[:N]]
 
 
 
@@ -288,58 +283,65 @@ class LocalPhysibossInterface:
     def retrieve_job_results(self, destination_folder: str):
         concurrent.futures.wait(self._futures)
 
-def _load_or_generate_subjects_contexts(work_path, pool_path, N_SUBJECT, N_CONTEXT, extraction_grid_seed, subsample_seed):
-    """
-    Carica subjects/contexts da subjects.csv/contexts.pickle se gia'
-    presenti (resume), altrimenti li genera e li salva atomicamente. Estratta da
-    run_sampling (era inline li') cosi' e' condivisa anche da
-    run_sampling_local_pool -- entrambi i backend devono enumerare
-    esattamente lo stesso spazio subject x context, a parita' di
-    N_SUBJECT/N_CONTEXT/pool_path/work_path.
-    """
-    output_dir = work_path
-    subjects_file = os.path.join(output_dir, "subjects.csv")
-    contexts_file = os.path.join(output_dir, "contexts.pickle")
+@dataclass
+class PoolSpec:
+    """Cio' che serve, oltre al pool, per costruire i subject (prima era il solo
+    N_SUBJECT del config): il file delle condizioni iniziali e i mutanti per
+    interfaccia (config MUTATION.N), con cui si controlla il numero di modelli."""
+    initial_conditions_path: str
+    mutants_per_interface: int
 
-    if (os.path.exists(subjects_file) and os.path.exists(contexts_file) and
-            os.path.getsize(subjects_file) > 0 and os.path.getsize(contexts_file) > 0):
-        try:
-            with open(contexts_file, "rb") as f:
-                contexts = pickle.load(f)
-            subjects = []
-            with open(subjects_file, "r") as f:
-                for line in f:
-                    parts = line.strip().split(",")
-                    if parts and len(parts) > 1:
-                        subjects.append(Subjects.fromCSV(parts))
-            if len(subjects) != N_SUBJECT or len(contexts) != N_CONTEXT:
-                exit("The number of subjects or contexts in the existing files does not match the requested number. Please delete the existing files to regenerate them.")
-            return subjects, contexts
-        except Exception as e:
-            print(f"Warning: Existing subjects/contexts files could not be loaded cleanly ({e}). Regenerating...")
 
-    subjects = Subjects.get_random_vector(pool_path, stage_seed=subsample_seed)
-    if len(subjects) != N_SUBJECT:
-        print(f"⚠️ Generati {len(subjects)} subject (uno per modello nel pool), "
-              f"diverso da N_SUBJECT={N_SUBJECT} atteso -- controlla sampling_number_of_subjects "
-              f"in config.yaml (deve combaciare col numero di modelli nel pool mutato).")
+def _contexts_rows(contexts):
+    return [(c.number, c.protocol.treatment_period, c.protocol.treatment_duration, c.protocol.xmin,
+             c.protocol.xmax, c.protocol.ymin, c.protocol.ymax) for c in contexts]
+
+
+def _load_or_generate_subjects_contexts(work_path, pool_path, spec, N_CONTEXT, extraction_grid_seed, subsample_seed):
+    """
+    Subjects e contesti del sampling, condivisi da tutti i backend.
+
+    Si ricostruiscono sempre dal pool, dalle condizioni rilasciate e dai seed
+    (costa poco ed e' deterministico). Se subjects.csv/contexts.pickle esistono
+    gia' (ripresa) devono coincidere con la ricostruzione: un piano registrato
+    diverso dal pool attuale ferma il run invece di essere rigenerato in silenzio,
+    perche' cambierebbe l'assegnazione delle condizioni a meta' campagna.
+    """
+    subjects_file = os.path.join(work_path, "subjects.csv")
+    contexts_file = os.path.join(work_path, "contexts.pickle")
+    conditions = load_initial_conditions(spec.initial_conditions_path)
+    subjects = build_subjects(pool_path, subsample_seed, conditions, spec.mutants_per_interface)
     contexts = Context.get_covering_vector(N_CONTEXT, extraction_grid_seed, subsample_seed)
 
-    # Atomic writes to prevent corrupt files upon interruption
-    tmp_subj = os.path.join(output_dir, "subjects.csv.tmp")
-    tmp_ctx = os.path.join(output_dir, "contexts.pickle.tmp")
-    with open(tmp_subj, "w") as f:
-        for i, subject in enumerate(subjects):
-            f.write(f"{i},{subject.toCSV()}\n")
-    with open(tmp_ctx, "wb") as f:
-        pickle.dump(contexts, f)
-    os.replace(tmp_subj, subjects_file)
-    os.replace(tmp_ctx, contexts_file)
+    if os.path.exists(subjects_file):
+        recorded = read_subjects_csv(subjects_file)
+        expected = [dict(zip(SUBJECTS_HEADER, map(str, sub.csv_row(i)))) for i, sub in enumerate(subjects)]
+        if recorded != expected:
+            diff = next((i for i, (a, b) in enumerate(zip(recorded, expected)) if a != b),
+                        min(len(recorded), len(expected)))
+            raise SystemExit(
+                f"{subjects_file} does not match the current pool and seeds: {len(recorded)} recorded "
+                f"subjects, {len(expected)} expected; first difference at index {diff} "
+                f"(recorded {recorded[diff] if diff < len(recorded) else None}, expected "
+                f"{expected[diff] if diff < len(expected) else None}). Not regenerated.")
+    if os.path.exists(contexts_file):
+        with open(contexts_file, "rb") as f:
+            recorded_contexts = pickle.load(f)
+        if _contexts_rows(recorded_contexts) != _contexts_rows(contexts):
+            raise SystemExit(f"{contexts_file} does not match the shared context numbering "
+                             f"(contexts 1-{N_CONTEXT}). Not regenerated.")
 
+    if not os.path.exists(subjects_file):
+        write_subjects_csv(subjects_file, subjects)
+    if not os.path.exists(contexts_file):
+        tmp_ctx = f"{contexts_file}.tmp"
+        with open(tmp_ctx, "wb") as f:
+            pickle.dump(contexts, f)
+        os.replace(tmp_ctx, contexts_file)
     return subjects, contexts
 
 
-def run_sampling(N_CONTEXT, N_SUBJECT, work_path, pool_path, physiboss, max_jobs_stop=None, max_jobs_resume=None,
+def run_sampling(N_CONTEXT, spec, work_path, pool_path, physiboss, max_jobs_stop=None, max_jobs_resume=None,
                   n_replicates=1, *, extraction_grid_seed, subsample_seed):
     """
     Run the sampling process.
@@ -363,39 +365,13 @@ def run_sampling(N_CONTEXT, N_SUBJECT, work_path, pool_path, physiboss, max_jobs
     evaluation_functions = EVALUATION_FUNCTIONS
     evaluation_functions_names = EVALUATION_FUNCTIONS_NAMES
 
-    # Load or generate subjects and contexts
-    if (os.path.exists(f"{output_dir}/subjects.csv") and os.path.exists(f"{output_dir}/contexts.pickle")):
-        with open(f"{output_dir}/contexts.pickle", "rb") as f:
-            contexts = pickle.load(f)
-        subjects = []
-        with open(f"{output_dir}/subjects.csv", "r") as f:
-            for line in f:
-                parts = line.strip().split(",")
-                subjects.append(Subjects.fromCSV(parts))
-        num_sent = len(os.listdir(result_dir))
-        results = physiboss.get_job_list()
-        num_received = len(results)
-        if len(subjects) != N_SUBJECT or len(contexts) != N_CONTEXT:
-            exit("The number of subjects or contexts in the existing files does not match the requested number. Please delete the existing files to regenerate them.")
-        print(f"Restoring sampling procedure. Sent {num_sent} jobs, received {num_received} results.")
-
-    else:
-        subjects = Subjects.get_random_vector(pool_path, stage_seed=subsample_seed)
-        if len(subjects) != N_SUBJECT:
-            print(f"⚠️ Generati {len(subjects)} subject (uno per modello nel pool), "
-                  f"diverso da N_SUBJECT={N_SUBJECT} atteso -- controlla sampling_number_of_subjects "
-                  f"in config.yaml (deve combaciare col numero di modelli nel pool mutato).")
-        contexts = Context.get_covering_vector(N_CONTEXT, extraction_grid_seed, subsample_seed)
-        # Save the subject
-        with open(f"{output_dir}/subjects.csv", "w") as f:
-            for i, subject in enumerate(subjects):
-                f.write(f"{i},{subject.toCSV()}\n")
-        # Save the context
-        with open(f"{output_dir}/contexts.pickle", "wb") as f:
-            pickle.dump(contexts, f)
-        num_sent = 0
-        results = []
-        num_received = 0
+    # Load or generate subjects and contexts (stessa funzione del backend local-pool)
+    subjects, contexts = _load_or_generate_subjects_contexts(work_path, pool_path, spec, N_CONTEXT,
+                                                               extraction_grid_seed, subsample_seed)
+    num_sent = len(os.listdir(result_dir))
+    results = physiboss.get_job_list()
+    num_received = len(results)
+    print(f"Sampling: {len(subjects)} subjects x {len(contexts)} contexts; {num_received} results already present.")
 
 
     simulationParameters = SimulationParameters.get_defaults()
@@ -783,8 +759,14 @@ def _check_remote_chunk_status(chunk_remote_name, remote_results_path, remote_ur
         return "NONE"
 
 
+def _remote_rm(remote_url, paths):
+    """rm -rf dei path sull'HPC. Separata per poterla sostituire nei test."""
+    os.system(f"{SSH_ENV_PREFIX_STR} ssh {SSH_MULTIPLEX_ARGS_STRINGIFIED} {remote_url} "
+              f"rm -rf {' '.join(paths)} 2>/dev/null")
+
+
 def _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, chunk_dir_local, result_dir,
-                            remote_temp_path, keep_remote_output=True):
+                            remote_temp_path, expected_job_names=None, records_dir=None):
     """
     Recupera (best-effort: anche se il chunk e' finito in errore/walltime,
     tutto cio' che e' gia' stato completato ha comunque un finished.ok
@@ -803,31 +785,14 @@ def _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, c
     # simulazione invece dei ~6 MB del MultiCellDS. Un file solo invece di
     # ~25.000, il che conta piu' dei byte: con lo scp per-file il fetch costava
     # 18 volte il calcolo.
-    tar_remote = f"{remote_results_path}/{chunk_remote_name}/post_json.tar"
-    tar_local = os.path.join(chunk_dir_local, "post_json.tar")
-    # Qualche tentativo prima di arrendersi: harvest() scrive il tar PRIMA del
-    # marker, ma su filesystem di rete il marker puo' diventare visibile per
-    # primo, e uno scp immediato non troverebbe niente. Ricadere subito sul
-    # trasferimento per-file costerebbe 18 volte tanto per un ritardo di
-    # qualche secondo.
-    for tentativo in range(4):
+    # Qualche tentativo prima di arrendersi (download_chunk_tar): harvest() scrive
+    # il tar PRIMA del marker, ma su filesystem di rete il marker puo' diventare
+    # visibile per primo. Helper condiviso con l'estrazione (design D7).
+    def _scp(remote_path, local_path):
         os.system(f"{SSH_ENV_PREFIX_STR} scp {SSH_MULTIPLEX_ARGS_STRINGIFIED} "
-                  f"{remote_url}:{tar_remote} {tar_local} 2>/dev/null")
-        if os.path.isfile(tar_local) and os.path.getsize(tar_local) > 0:
-            break
-        if tentativo < 3:
-            time.sleep(5)
-    if os.path.isfile(tar_local) and os.path.getsize(tar_local) > 0:
-        with tarfile.open(tar_local) as tf:
-            # filter="data" e' il default dal 3.14 e silenzia il DeprecationWarning:
-            # rifiuta path assoluti e link fuori dalla destinazione. L'archivio lo
-            # produciamo noi, ma il default sicuro non costa niente.
-            try:
-                tf.extractall(local_jobs, filter="data")
-            except TypeError:      # Python < 3.12
-                tf.extractall(local_jobs)
-        os.remove(tar_local)
-    else:
+                  f"{remote_url}:{remote_path} {local_path} 2>/dev/null")
+    if not lpb.download_chunk_tar(_scp, f"{remote_results_path}/{chunk_remote_name}/post_json.tar",
+                                  os.path.join(chunk_dir_local, "post_json.tar"), local_jobs):
         # Nessun archivio: il chunk e' stato ucciso senza che harvest() girasse.
         # Si ricade sul trasferimento per-file, lento ma capace di recuperare da
         # entrambe le posizioni cio' che era stato completato.
@@ -849,28 +814,30 @@ def _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, c
             shutil.move(job_src, job_dst)
             merged += 1
     print(f"[local-pool] chunk {chunk_remote_name}: {merged} job uniti in {result_dir}")
+    lpb.keep_chunk_records(local_jobs, records_dir or os.path.join(os.path.dirname(result_dir), "chunk_logs",
+                                                               chunk_remote_name))
 
-    # Di default il grezzo NON si cancella: resta sull'HPC come fonte, e da li'
-    # si reimportera' solo cio' che serve alla fase successiva (i post_json dei
-    # 60 modelli selezionati). Cancellare appena scaricato significherebbe aver
-    # deciso in anticipo cosa servira', e qualunque cosa non prevista sarebbe
-    # persa. Si rimuove comunque la cartella di staging, che e' solo il payload
-    # spedito e non contiene risultati.
-    cleanup = f"{remote_temp_path}/{chunk_remote_name}"
-    if not keep_remote_output:
-        cleanup += f" {remote_results_path}/{chunk_remote_name}"
-    os.system(
-        f"{SSH_ENV_PREFIX_STR} ssh {SSH_MULTIPLEX_ARGS_STRINGIFIED} {remote_url} "
-        f"rm -rf {cleanup} 2>/dev/null"
-    )
+    # Il grezzo non lascia mai il nodo (design D7): sull'HPC restano solo le
+    # cartelle del chunk, con payload e tar. Si cancellano SOLO se tutti i
+    # cell_data attesi sono arrivati in locale; se ne manca anche uno restano
+    # (anche jobs/<chunk>/jobs, dove sono i job di un chunk ucciso).
+    expected = list(expected_job_names or [])
+    missing = [j for j in expected if not simulation_is_present(result_dir, j)]
+    if missing:
+        print(f"[local-pool] chunk {chunk_remote_name}: {len(missing)} cell_data attesi mancanti "
+              f"(es. {missing[:3]}): output remoto NON cancellato.")
+        return merged
+    _remote_rm(remote_url, [f"{remote_temp_path}/{chunk_remote_name}",
+                            f"{remote_results_path}/{chunk_remote_name}"])
+    return merged
 
 
-def run_sampling_local_pool(N_CONTEXT, N_SUBJECT, work_path, pool_path, chunk_total,
+def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
                              remote_url, remote_temp_path, remote_results_path,
                              pool_script_name, poll_interval_seconds=30, n_replicates=1,
                              *, extraction_grid_seed, subsample_seed,
                              subject_start=None, subject_end=None, compute_scores=True,
-                             keep_remote_output=True):
+                             test_subjects=None, test_n_contexts=None):
     """
     Backend local-pool: invece di un job SLURM per simulazione (run_sampling
     con RemotePhysibossInterface), divide subjects x contexts in
@@ -893,7 +860,7 @@ def run_sampling_local_pool(N_CONTEXT, N_SUBJECT, work_path, pool_path, chunk_to
     os.makedirs(output_dir, exist_ok=True)
     os.makedirs(result_dir, exist_ok=True)
 
-    subjects, contexts = _load_or_generate_subjects_contexts(work_path, pool_path, N_SUBJECT, N_CONTEXT,
+    subjects, contexts = _load_or_generate_subjects_contexts(work_path, pool_path, spec, N_CONTEXT,
                                                                extraction_grid_seed, subsample_seed)
     sim_params = SimulationParameters.get_defaults()
     # Forzato a 1: local_pool_backend.compute_workers() dimensiona il numero
@@ -909,6 +876,14 @@ def run_sampling_local_pool(N_CONTEXT, N_SUBJECT, work_path, pool_path, chunk_to
     if (lo, hi) != (0, len(subjects)):
         print(f"[local-pool] range di subject [{lo}, {hi}) su {len(subjects)}: "
               f"{len(work_units)} work unit di questa invocazione")
+    if test_subjects is not None or test_n_contexts is not None:
+        # SOLO TEST (task 8.1): pochi subject e i primi contesti, con gli indici
+        # globali di sempre (nomi dei job e conversione restano quelli veri).
+        keep_s = set(test_subjects) if test_subjects is not None else None
+        keep_c = test_n_contexts if test_n_contexts is not None else len(contexts)
+        work_units = [u for u in work_units if (keep_s is None or u[0] in keep_s) and u[1] < keep_c]
+        print(f"[local-pool] TEST: subject {sorted(keep_s) if keep_s else 'tutti'}, contesti 1-{keep_c}: "
+              f"{len(work_units)} work unit")
     ranges = _chunk_ranges(len(work_units), chunk_total)
     chunks_root = os.path.join(work_path, "chunks")
     os.makedirs(chunks_root, exist_ok=True)
@@ -937,6 +912,7 @@ def run_sampling_local_pool(N_CONTEXT, N_SUBJECT, work_path, pool_path, chunk_to
                                           remote_temp_path, pool_script_name)
             in_flight[chunk_id] = {
                 "remote_name": chunk_remote_name,
+                "job_names": [job_name for (job_name, _, _, _) in pending_jobs],
                 "slurm_job_id": slurm_job_id,
                 "submitted_at": time.time(),
             }
@@ -973,7 +949,9 @@ def run_sampling_local_pool(N_CONTEXT, N_SUBJECT, work_path, pool_path, chunk_to
             print(f"[local-pool] chunk {chunk_id} ({chunk_remote_name}) da recuperare: {reason}")
             chunk_dir_local = os.path.join(chunks_root, f"chunk_{chunk_id}")
             _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, chunk_dir_local,
-                                    result_dir, remote_temp_path, keep_remote_output)
+                                    result_dir, remote_temp_path,
+                                    expected_job_names=meta["job_names"],
+                                    records_dir=os.path.join(work_path, "chunk_logs", chunk_remote_name))
             del in_flight[chunk_id]
             # Se restano job mancanti in questa fetta, verra' risottomessa
             # al prossimo giro con un nuovo attempt id.
@@ -984,6 +962,13 @@ def run_sampling_local_pool(N_CONTEXT, N_SUBJECT, work_path, pool_path, chunk_to
     # parte non ha i dati per calcolarli, e un riassunto costruito in silenzio
     # su meta' dei risultati e' peggio di un riassunto assente. Su un run
     # partizionato si calcolano dopo il merge, con --scores-only.
+    if test_subjects is not None or test_n_contexts is not None:
+        test_contexts = contexts[:test_n_contexts] if test_n_contexts is not None else contexts
+        for i in sorted(test_subjects) if test_subjects is not None else range(lo, hi):
+            _compute_evaluation_scores(subjects, test_contexts, output_dir, result_dir, n_replicates,
+                                        subject_range=(i, i + 1))
+        print("TEST: score calcolati solo sui subject e i contesti del test.")
+        return
     if not compute_scores:
         print(f"Range di subject [{lo}, {hi}): score NON calcolati. "
               f"Uniti i risultati dei due siti, lanciare con --scores-only.")
@@ -997,21 +982,22 @@ def run_sampling_local_pool(N_CONTEXT, N_SUBJECT, work_path, pool_path, chunk_to
                                 subject_range=(lo, hi))
 
 
-def write_initial_positions_digest(pool_path, stage_seed, out_path):
-    """Digest per modello delle posizioni iniziali derivate.
+def write_initial_positions_digest(pool_path, stage_seed, spec, out_path):
+    """Digest per modello della popolazione iniziale assegnata.
 
-    Due siti che girano codice o configurazioni diverse derivano posizioni
-    diverse per gli stessi modelli, e una volta uniti i risultati la differenza
-    non e' piu' visibile: le simulazioni hanno lo stesso nome e sembrano
-    confrontabili. Il confronto va fatto PRIMA del merge, ed e' lo stesso
-    ragionamento del controllo di equivalenza del converter -- con la differenza
-    che qui si confronta cio' che viene DERIVATO, non cio' che un file dichiara.
+    Due siti che girano codice, pool o condizioni diverse assegnano popolazioni
+    diverse agli stessi modelli, e una volta uniti i risultati la differenza non
+    e' piu' visibile: le simulazioni hanno lo stesso nome e sembrano
+    confrontabili. Il confronto va fatto PRIMA del merge. Per ogni modello: la
+    condizione assegnata, la sua ricetta e il numero di cellule che ne risulta.
     """
-    subjects = Subjects.get_random_vector(pool_path, stage_seed=stage_seed)
+    conditions = load_initial_conditions(spec.initial_conditions_path)
+    subjects = build_subjects(pool_path, stage_seed, conditions, spec.mutants_per_interface)
     entries = {}
     for subject in subjects:
         ip = subject.initial_positions
         entries[f"{subject.model.boolean_family}/{subject.model.boolean_model}"] = {
+            "initial_condition": subject.initial_condition,
             "type": ip.type,
             "center": [float(ip.center[0]), float(ip.center[1])],
             "density": float(ip.density),
@@ -1049,13 +1035,13 @@ def compare_initial_positions_digests(path_a, path_b):
     return len(diversi) + len(solo_a) + len(solo_b)
 
 
-def check_merged_results(work_path, pool_path, N_SUBJECT, N_CONTEXT, n_replicates,
+def check_merged_results(work_path, pool_path, spec, N_CONTEXT, n_replicates,
                           extraction_grid_seed, subsample_seed):
     """Ogni (subject, contesto, replica) presente esattamente una volta nella
     result_dir unita. Un buco fra due range e' un dato mancante; una
     sovrapposizione e' innocua ma va comunque riportata."""
     result_dir = os.path.join(work_path, "results")
-    subjects, contexts = _load_or_generate_subjects_contexts(work_path, pool_path, N_SUBJECT, N_CONTEXT,
+    subjects, contexts = _load_or_generate_subjects_contexts(work_path, pool_path, spec, N_CONTEXT,
                                                                extraction_grid_seed, subsample_seed)
     attese = build_work_units(subjects, contexts, n_replicates)
     nomi_attesi = {_job_name(i, c, r) for (i, c, r) in attese}
@@ -1077,14 +1063,14 @@ def check_merged_results(work_path, pool_path, N_SUBJECT, N_CONTEXT, n_replicate
     return len(mancanti) + len(inattesi)
 
 
-def compute_scores_only(N_CONTEXT, N_SUBJECT, work_path, pool_path,
+def compute_scores_only(N_CONTEXT, spec, work_path, pool_path,
                          extraction_grid_seed, subsample_seed, n_replicates=1,
                          subject_start=None, subject_end=None):
     """Calcola gli score su una result_dir gia' completa -- il passo finale di un
     run partizionato, dopo che i risultati dei due siti sono stati uniti."""
     output_dir = work_path
     result_dir = os.path.join(work_path, "results")
-    subjects, contexts = _load_or_generate_subjects_contexts(work_path, pool_path, N_SUBJECT, N_CONTEXT,
+    subjects, contexts = _load_or_generate_subjects_contexts(work_path, pool_path, spec, N_CONTEXT,
                                                                extraction_grid_seed, subsample_seed)
     lo, hi = resolve_subject_range(len(subjects), subject_start, subject_end)
     missing = [(i, c, r)
@@ -1105,9 +1091,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Run sensitivity analysis for PhysiBoSS simulations')
     
     parser.add_argument('N_Context', type=int, help='Number of contexts to sample')
-    parser.add_argument('N_Subject', type=int, help='Number of subjects to sample')
     parser.add_argument('pool_path', type=str, help='Path to the pool of boolean models')
     parser.add_argument('work_path', type=str, help='Working directory path for output files')
+    parser.add_argument('--initial-conditions', type=str, required=True,
+                        help="initial_conditions.json (rule initial_conditions): le 5 condizioni "
+                             "iniziali condivise; ogni subject usa quella assegnata.")
+    parser.add_argument('--mutants-per-interface', type=int, required=True,
+                        help="config MUTATION.N: il numero di modelli atteso e' interfacce x questo "
+                             "valore, confrontato con i .bnd del pool.")
     parser.add_argument('--use-remote', action='store_true', help='Enable remote execution')
     parser.add_argument('--remote-url', type=str, default=None, 
                         help='Remote URL for job submission (required if --use-remote is set)')
@@ -1134,10 +1125,15 @@ if __name__ == "__main__":
                         help='Solo --backend local-pool: script sbatch remoto per un chunk (default: sampling_pool_job.sh)')
     parser.add_argument('--poll-interval', type=int, default=30,
                         help='Solo --backend local-pool: secondi fra un poll e l\'altro dei chunk in esecuzione (default: 30)')
+    parser.add_argument('--test-subjects', type=str, default=None,
+                        help='SOLO TEST (task 8.1): indici di subject separati da virgola. Spento di default.')
+    parser.add_argument('--test-contexts', type=int, default=None,
+                        help='SOLO TEST (task 8.1): simula solo i primi K contesti. Spento di default.')
     parser.add_argument('--sampling-seed', type=int, required=True,
                         help='Seed per la generazione di subjects/contexts (R3.4.a rebuttal, reviewer 3). '
                              'Usato anche per selezionare quali dei 2000 contesti di estrazione compongono '
-                             'i 215 del sampling (subsample_pairwise_from_pool).')
+                             'i 215 del sampling (numerazione unica, doe_covering_array.numbered_contexts) '
+                             'e per l\'assegnazione delle condizioni iniziali (per interfaccia).')
     parser.add_argument('--extraction-grid-seed', type=int, required=True,
                         help='Stesso seed di --grid-seed in data_extraction_hpc.py (config.yaml: '
                              'EXTRACTION_GRID_SEED): serve per ricostruire l\'IDENTICA griglia a 2000 contesti '
@@ -1155,11 +1151,6 @@ if __name__ == "__main__":
     parser.add_argument('--subject-end', type=int, default=None,
                         help='Ultimo subject di questa invocazione (ESCLUSO). Range mezzo-aperto, '
                              'cosi\' [0,N) e [N,M) sono complementari senza sovrapposizioni.')
-    parser.add_argument('--delete-remote-output', action='store_true',
-                        help="Cancella l'output grezzo sull'HPC dopo averne scaricato i post_json. "
-                             "Di default resta li': e' la fonte da cui si reimportera' solo cio' che "
-                             "serve alla fase successiva, e cancellarlo subito vorrebbe dire aver "
-                             "gia' deciso cosa servira'.")
     parser.add_argument('--scores-only', action='store_true',
                         help='Non simula niente: calcola gli score di valutazione su una result_dir '
                              'gia\' completa. E\' il passo finale di un run partizionato, dopo aver '
@@ -1189,17 +1180,20 @@ if __name__ == "__main__":
     if args.compare_digests:
         sys.exit(1 if compare_initial_positions_digests(*args.compare_digests) else 0)
 
+    spec = PoolSpec(initial_conditions_path=args.initial_conditions,
+                    mutants_per_interface=args.mutants_per_interface)
+
     if args.initial_positions_digest:
-        write_initial_positions_digest(args.pool_path, args.sampling_seed, args.initial_positions_digest)
+        write_initial_positions_digest(args.pool_path, args.sampling_seed, spec, args.initial_positions_digest)
         sys.exit(0)
 
     if args.check_merged:
-        sys.exit(1 if check_merged_results(args.work_path, args.pool_path, args.N_Subject,
+        sys.exit(1 if check_merged_results(args.work_path, args.pool_path, spec,
                                             args.N_Context, args.replicates,
                                             args.extraction_grid_seed, args.sampling_seed) else 0)
 
     if args.scores_only:
-        compute_scores_only(args.N_Context, args.N_Subject, args.work_path, args.pool_path,
+        compute_scores_only(args.N_Context, spec, args.work_path, args.pool_path,
                             extraction_grid_seed=args.extraction_grid_seed,
                             subsample_seed=args.sampling_seed, n_replicates=args.replicates,
                             subject_start=args.subject_start, subject_end=args.subject_end)
@@ -1220,13 +1214,14 @@ if __name__ == "__main__":
         print("==================================================")
 
         run_sampling_local_pool(
-            args.N_Context, args.N_Subject, args.work_path, args.pool_path, args.chunk_total,
+            args.N_Context, spec, args.work_path, args.pool_path, args.chunk_total,
             remote_url=args.remote_url, remote_temp_path=args.remote_temp_path,
             remote_results_path=args.remote_results_path, pool_script_name=args.pool_script_name,
             poll_interval_seconds=args.poll_interval, n_replicates=args.replicates,
             extraction_grid_seed=args.extraction_grid_seed, subsample_seed=args.sampling_seed,
             subject_start=args.subject_start, subject_end=args.subject_end,
-            keep_remote_output=not args.delete_remote_output,
+            test_subjects=(None if not args.test_subjects else [int(x) for x in args.test_subjects.split(",")]),
+            test_n_contexts=args.test_contexts,
         )
         sys.exit(0)
 
@@ -1266,6 +1261,6 @@ if __name__ == "__main__":
         print(f"  {arg}: {value}")
     print("==================================================")
 
-    run_sampling(args.N_Context, args.N_Subject, args.work_path, args.pool_path, physiboss, max_jobs_stop, max_jobs_resume,
+    run_sampling(args.N_Context, spec, args.work_path, args.pool_path, physiboss, max_jobs_stop, max_jobs_resume,
                  n_replicates=args.replicates, extraction_grid_seed=args.extraction_grid_seed, subsample_seed=args.sampling_seed)
 

@@ -254,3 +254,41 @@ def subsample_pairwise_from_pool(pool_rows, target_n: int, seed: int, t: int = 2
         )
 
     return selected
+
+
+# ==================== NUMERAZIONE UNICA DEI CONTESTI ====================
+# Change offline-dataset-simulations (design D3). Una sola numerazione, usata da
+# offline, conversione ed estrazione:
+#   1..n_offline         le righe del sottoinsieme offline, nell'ordine del sottoinsieme;
+#   n_offline+1..grid    le altre righe del pool, nell'ordine del pool.
+# Prima l'estrazione numerava 1..2000 in ordine di pool e la conversione 1..215
+# in ordine di sottoinsieme: 193 contesti doppi e 193 righe mai simulate.
+CONTEXT_FIELDS = ("tp", "td", "xmin", "xmax", "ymin", "ymax")
+
+
+def numbered_contexts(grid_seed: int, subsample_seed: int, n_offline: int = 215, grid_size: int = 2000):
+    """I grid_size contesti numerati da 1, come lista di dict
+    {number, pool_row, tp, td, xmin, xmax, ymin, ymax}; pool_row e' l'indice
+    (da 0) della riga in build_combinations_topN(grid_size, grid_seed).
+
+    Controlli, a ogni chiamata (si fermano con AssertionError):
+      - ogni riga del pool compare esattamente una volta;
+      - i contesti 1..n_offline coprono tutte le coppie (t=2);
+      - i contesti 1..grid_size coprono tutte le triple (t=3).
+    """
+    pool = build_combinations_topN(grid_size, seed=grid_seed)
+    index_of = {row: i for i, row in enumerate(pool)}
+    assert len(index_of) == len(pool) == grid_size, (
+        f"numbered_contexts: the pool has {len(pool)} rows, {len(index_of)} distinct, expected {grid_size}")
+    subset = subsample_pairwise_from_pool(pool, target_n=n_offline, seed=subsample_seed, t=2)
+    subset_idx = [index_of[row] for row in subset]
+    in_subset = set(subset_idx)
+    order = subset_idx + [i for i in range(len(pool)) if i not in in_subset]
+    assert sorted(order) == list(range(grid_size)), (
+        "numbered_contexts: the numbering does not hold every pool row exactly once")
+    assert verify_covering_array([pool[i] for i in order[:n_offline]], t=2), (
+        f"numbered_contexts: contexts 1-{n_offline} do not cover every pair of levels")
+    assert verify_covering_array([pool[i] for i in order], t=3), (
+        f"numbered_contexts: contexts 1-{grid_size} do not cover every triple of levels")
+    return [dict(number=n, pool_row=i, **dict(zip(CONTEXT_FIELDS, pool[i])))
+            for n, i in enumerate(order, start=1)]

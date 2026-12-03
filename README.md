@@ -464,8 +464,9 @@ sites and unaffected by what else the pool contains.
    ```
 
 Trajectory extraction needs none of this: it is split by handing each site a trimmed
-`initial_positions.json` (`--init-pos-json`) and merging the per-model directories,
-because nothing in it is positional.
+`model_selection.json` (`--selected-models`; each entry keeps its `model_ID`) and merging
+the per-model directories, because nothing in it is positional. The manifest is then
+generated once, on the merged dataset, with the full list.
 
 #### 4. Model Filtering (`rule filtering`)
 **Description**: Discards weakly informative models by analyzing their population-level responses to a set of evaluation functions across the sampled parameter space. Models are retained only if they demonstrate sufficient absolute and relative variability. The subset is thus filtered down to the final 612 structurally and dynamically diverse Boolean regulatory networks.
@@ -493,12 +494,13 @@ not evidence that the model is unresponsive.
 - `STATIC_DISTANCE_MEASURES`: DeltaCon, IpsenMikhailov, NetworkGW
 
 ## 6. Multiscale Simulation Extraction (`rule data_extraction_hpc`)
-**Description**: Executes the final, large-scale dataset generation across High-Performance Computing (HPC) resources on 60 representative models. It runs a massive grid of parameterizations to extract and save 120,000 precomputed, time-resolved simulation trajectories for downstream analysis.
-**Inputs**: Base initial configurations (e.g. `initial_positions.json`)
-**Outputs**: `data/multiscale_simulations`
+**Description**: Generates the dataset on the HPC for the 60 selected models: the first `extraction_number_of_contexts` contexts × 5 initial conditions × 3 replicates, i.e. 450,000 time-resolved trajectories with the block of 500. The chain is `reuse_test` (14 offline runs re-simulated through the extraction path, which must be identical) → `convert_sampling_to_dataset` (offline runs of the selected models, under their assigned condition, copied into the dataset) → `data_extraction_hpc` (simulates only what is missing) → `data_extraction_generate_manifest` (fails on missing or extra simulations).
+**Inputs**: `model_selection.json` (from `rule filtering`), `initial_conditions.json` (`rule initial_conditions`), `extraction_contexts.json` (`rule extraction_contexts`)
+**Outputs**: `data/simulation_dataset`: per model `data/cell_data` and `data/input_parameters`, named `<condition>_<context>_<replicate>`; per-simulation compute times in `times/`; `multiscale_simulations_manifest.json`
 **Config Hyperparameters**:
+- `extraction_number_of_contexts`: 500 (allowed: 500, 1000, 1500, 2000; raising it simulates only the new contexts)
 - `extraction_grid_size`: 2000
-- `extraction_max_concurrent`: 100
+- `extraction_max_concurrent`: 90
 - `extraction_save_time`: 60
 - `extraction_max_retries`: 1
 - `extraction_stale_minutes`: 1500

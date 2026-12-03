@@ -69,16 +69,11 @@ EVAL_FUNCTION_NAMES = [
 
 
 def load_subjects(sampling_dir: str):
-    """(subject_idx, family, variant_id) per ogni riga di subjects.csv -- stesso formato di Subjects.toCSV()/fromCSV() in offline_sampling.py: i,type,center0,center1,density,cell_type,mode,length,family,model."""
-    subjects = []
-    path = os.path.join(sampling_dir, "subjects.csv")
-    with open(path, "r") as f:
-        for line in f:
-            parts = line.strip().split(",")
-            if len(parts) < 10:
-                continue
-            subjects.append((int(parts[0]), parts[8], parts[9]))
-    return subjects
+    """(subject_idx, family, variant_id) per ogni riga di subjects.csv, letto per nome
+    di colonna (formato con intestazione: offline_sampling.write_subjects_csv)."""
+    from convert_sampling_to_dataset import read_subjects_csv
+    rows = read_subjects_csv(os.path.join(sampling_dir, "subjects.csv"))
+    return [(int(r["index"]), r["family"], r["model"]) for r in rows]
 
 
 def load_subject_evaluations(sampling_dir: str, subject_idx: int):
