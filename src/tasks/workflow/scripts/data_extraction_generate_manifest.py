@@ -119,7 +119,7 @@ def build_manifest(
     n_conditions: int = 5,
     manifest_dir: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
-    """One entry per simulation of the released dataset, with twelve fields.
+    """One entry per simulation of the released dataset, with fourteen fields.
 
     R3.1.b rebuttal (reviewer 3) + change offline-dataset-simulations: model
     identifiers, initial_condition, simulation_ID, replicate, seed, origin,
@@ -127,6 +127,9 @@ def build_manifest(
     the simulation's input-parameter file and checked against replicate - 1.
     origin is "offline" for the simulations listed in the model's converted.json
     (written by convert_sampling_to_dataset.py), "extraction" otherwise.
+    stop and n_frames come from the simulation's run_info file (change
+    offline-dataset-failures-cell-cap): "end" or "cell_cap", and the number of
+    frames in its cell file. A missing or malformed run_info is an error.
 
     The manifest covers exactly the dataset: the selected models only, each with
     every (initial_condition, simulation_ID, replicate) of the block. A model
@@ -177,6 +180,7 @@ def build_manifest(
         if missing_files:
             raise FileNotFoundError(f"{model_key}: missing model file(s) {missing_files}")
         cell_dir = model_dir / "data" / "cell_data"
+        run_info_dir = model_dir / "data" / "run_info"
 
         converted_path = model_dir / "converted.json"
         converted = set(load_json(converted_path)["simulations"]) if converted_path.is_file() else set()
@@ -198,6 +202,13 @@ def build_manifest(
             cell_path = cell_dir / f"cell_data_{stem}.json.gz"
             if not cell_path.is_file():
                 raise FileNotFoundError(f"{sim_name}: missing output file {cell_path}")
+            run_info_path = run_info_dir / f"run_info_{stem}.json"
+            if not run_info_path.is_file():
+                raise FileNotFoundError(f"{sim_name}: missing run record {run_info_path}")
+            run_info = load_json(run_info_path)
+            if run_info.get("stop") not in ("end", "cell_cap") or not isinstance(run_info.get("n_frames"), int) \
+                    or run_info["n_frames"] < 1:
+                raise ValueError(f"{sim_name}: malformed run record {run_info_path}: {run_info}")
             seed = read_seed(load_json(input_path), input_path)
             if seed != expected_seed(replicate):
                 raise ValueError(
@@ -217,6 +228,8 @@ def build_manifest(
                     "cell_data_file": rel(cell_path),
                     "bnd_file": rel(bnd_path),
                     "cfg_file": rel(cfg_path),
+                    "stop": run_info["stop"],
+                    "n_frames": run_info["n_frames"],
                 }
             )
     return manifest

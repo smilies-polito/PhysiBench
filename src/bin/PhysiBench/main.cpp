@@ -65,6 +65,9 @@
 ###############################################################################
 */
 
+// Tetto di cellule: valore usato se il config non da' user_parameters/max_live_cells
+// (change offline-dataset-failures-cell-cap): selezione e protocolli restano a 3500,
+// offline ed estrazione lo alzano (20000 vive) dal config.
 #define MAX_ALIVE_CELLS 3500
 
 #include <cstdio>
@@ -91,6 +94,12 @@ using namespace PhysiCell;
 static bool physibench_switch( const std::string& name )
 {
 	return parameters.bools.find_index( name ) != -1 && parameters.bools( name );
+}
+
+// Tetto di cellule dal config (user_parameters/max_live_cells), MAX_ALIVE_CELLS se assente.
+static int physibench_cell_cap( void )
+{
+	return parameters.ints.find_index( "max_live_cells" ) != -1 ? parameters.ints( "max_live_cells" ) : MAX_ALIVE_CELLS;
 }
 
 // Cellule vive = fase del ciclo con codice PhysiCell_constants::live (14), la
@@ -211,6 +220,7 @@ int main( int argc, char* argv[] )
 	const bool write_live_counts = physibench_switch( "write_live_counts" );
 	const bool stop_on_extinction = physibench_switch( "stop_on_extinction" );
 	const bool cell_cap_live_only = physibench_switch( "cell_cap_live_only" );
+	const int cell_cap = physibench_cell_cap();
 	std::ofstream live_counts_file;
 	if( write_live_counts )
 	{
@@ -294,7 +304,7 @@ int main( int argc, char* argv[] )
 			// cell_cap_live_only, solo le cellule vive. Il messaggio resta lo stesso:
 			// e' il marker che il worker riconosce (replicate_rule.CELL_CAP_MARKER).
 			int cap_count = cell_cap_live_only ? count_live_cells() : get_number_agents();
-			if (cap_count > MAX_ALIVE_CELLS)
+			if (cap_count > cell_cap)
 			{
 				std::cout << "Warning: The number of live cells exceeds the maximum allowed. Please check your model." << std::endl;
 				

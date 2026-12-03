@@ -27,6 +27,8 @@ the HPC").
 """
 
 import argparse
+import gzip
+import json
 import os
 import pickle
 import shutil
@@ -60,6 +62,33 @@ def keep_failed_logs(chunk_dir: str, job_dir: str, job_name: str) -> None:
             f.write(data)
 
 
+# Messaggio che main.cpp scrive quando ferma la simulazione al tetto di cellule
+# (lo stesso di replicate_rule.CELL_CAP_MARKER, ripetuto qui perche' il worker
+# importa solo moduli della libreria standard).
+CELL_CAP_MARKER = "The number of live cells exceeds the maximum allowed"
+
+
+def write_run_info(job_dir: str, job_name: str) -> None:
+    """post_json/run_info_<job>.json: come si e' fermata la simulazione e quanti frame
+    ha il suo cell_data (change offline-dataset-failures-cell-cap, D4).
+      stop      "cell_cap" se il simulatore ha scritto il messaggio del tetto, se no "end"
+      n_frames  frame nel cell_data, che contiene solo i frame scritti (niente padding)
+    Il numero di frame da solo non basta: allo stop il simulatore scrive un frame in
+    piu', quindi una simulazione fermata puo' averne 37 o 38."""
+    stop = "end"
+    try:
+        with open(os.path.join(job_dir, "container_stdout.log"), errors="replace") as f:
+            if any(CELL_CAP_MARKER in line for line in f):
+                stop = "cell_cap"
+    except OSError:
+        pass
+    post = os.path.join(job_dir, "post_json")
+    with gzip.open(os.path.join(post, f"cell_data_{job_name}.json.gz"), "rt", encoding="utf-8") as f:
+        n_frames = len(json.load(f))
+    with open(os.path.join(post, f"run_info_{job_name}.json"), "w") as f:
+        json.dump({"stop": stop, "n_frames": n_frames}, f)
+
+
 def run_on_node(chunk_dir: str, jobs_root: str, job_name: str, prepare, run) -> bool:
     """Una simulazione sul disco locale del nodo, come la selezione online
     (change offline-dataset-simulations, design D7).
@@ -75,6 +104,8 @@ def run_on_node(chunk_dir: str, jobs_root: str, job_name: str, prepare, run) -> 
         try:
             prepare(local)
             ok = run(local)
+            if ok:
+                write_run_info(local, job_name)
         except Exception:
             # Un'eccezione (es. nella preparazione) e' una simulazione fallita, non
             # la caduta del worker: il traceback finisce fra i log trattenuti.

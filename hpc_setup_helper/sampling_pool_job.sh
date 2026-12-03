@@ -109,7 +109,9 @@ cleanup_local() {
 #
 # harvest() sposta sotto result_path i job completati (ognuno ha il suo
 # finished.ok), scrive run.json (nodo, inizio, fine, esito), impacchetta in UN
-# tar post_json, marker, log delle fallite e run.json, e cancella la cartella
+# tar post_json, marker, log delle fallite, marker .err delle fallite dopo i retry
+# (il client li conta: change offline-dataset-failures-cell-cap, D1) e run.json,
+# e cancella la cartella
 # locale del nodo. La invoca ogni via d'uscita ed e' idempotente.
 #
 # Resta il caso senza rimedio locale: SIGKILL secco, crash del nodo, OOM. Li'
@@ -132,7 +134,7 @@ harvest() {
     # 2>/dev/null: se il tar fallisce il client ricade sullo scp per-file, e
     # senza messaggio non si capirebbe perche'.
     if ( done_jobs=$(cd "$result_path/jobs" && ls -d */post_json */finished.ok 2>/dev/null || true)
-         extra=$(cd "$job_path" && ls -d failed_logs run.json 2>/dev/null || true)
+         extra=$(cd "$job_path" && ls -d failed_logs run.json markers/*.err 2>/dev/null || true)
          tar -cf "$result_path/post_json.tar.tmp" -C "$result_path/jobs" $done_jobs -C "$job_path" $extra ) \
         && mv "$result_path/post_json.tar.tmp" "$result_path/post_json.tar"; then
         echo "harvest: post_json.tar creato ($(du -h "$result_path/post_json.tar" | cut -f1))"

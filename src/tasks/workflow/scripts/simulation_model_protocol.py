@@ -257,6 +257,11 @@ class SimulationParameters:
     write_live_counts: bool = False
     stop_on_extinction: bool = False
     cell_cap_live_only: bool = False
+    # Tetto di cellule (user_parameters/max_live_cells). None = non scritto: vale il
+    # valore del template / di main.cpp (3500), come per selezione e protocolli.
+    # Offline ed estrazione lo alzano a 20000 vive (change offline-dataset-failures-cell-cap).
+    # Fuori da to_hash() come gli interruttori.
+    max_live_cells: Optional[int] = None
     @staticmethod
     def get_defaults():
         return SimulationParameters(

@@ -170,6 +170,20 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
                 raise RuntimeError(f"{name} is on but the XML template has no <{name}>: redeploy config_template")
             continue
         node.text = "true" if value else "false"
+    # Tetto di cellule (change offline-dataset-failures-cell-cap): scritto solo se dato.
+    write_cell_cap(root, getattr(sim_params, "max_live_cells", None))
+
+
+def write_cell_cap(root, max_live_cells):
+    """user_parameters/max_live_cells, se dato. Un template senza il nodo con un tetto
+    richiesto e' un errore: main.cpp userebbe 3500 in silenzio."""
+    if max_live_cells is None:
+        return
+    node = root.find('.//user_parameters/max_live_cells')
+    if node is None:
+        raise RuntimeError("max_live_cells is set but the XML template has no <max_live_cells>: "
+                           "redeploy config_template")
+    node.text = str(int(max_live_cells))
 
 
 # I due container non hanno lo stesso layout, e physiboss.py li deve distinguere.

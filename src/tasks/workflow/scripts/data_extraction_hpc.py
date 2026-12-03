@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import sys
 import pickle
 import shutil
 import time
@@ -44,6 +45,10 @@ MAX_RETRIES     = None
 STALE_MINUTES   = None
 base_mount_path = None
 times_dir = None
+# Simulazioni abbandonate in questa invocazione, su tutti i modelli: (modello, job,
+# chunk falliti, motivo). Change offline-dataset-failures-cell-cap, D3.
+ABANDONED: List[Tuple[str, str, int, str]] = []
+MAX_LIVE_CELLS: Optional[int] = None   # --max-live-cells (OFFLINE_EXTRACTION_MAX_LIVE_CELLS)
 # Change offline-dataset-simulations: blocchi di contesti ammessi (design D4) e
 # numerazione unica (design D3). GRID_SIZE resta 2000 per costruire la griglia;
 # se ne pianificano solo i primi N_CONTEXTS.
@@ -139,7 +144,7 @@ SHARED_SIM_FIELDS = ("max_time", "domain_size", "dt_diffusion", "dt_mechanics", 
 from data_extraction_physiboss import SimParams
 
 
-def extraction_sim_params(save_time):
+def extraction_sim_params(save_time, max_live_cells=None):
     """SimParams dell'estrazione: i campi condivisi da SimulationParameters.get_defaults().
 
     L'import e' qui dentro, non in cima al modulo: questa funzione gira solo sul
@@ -148,7 +153,12 @@ def extraction_sim_params(save_time):
     d = SimulationParameters.get_defaults()
     # SimParams viene da data_extraction_physiboss, quindi il pickle la registra
     # con quel modulo anche quando questo file gira come __main__.
-    return SimParams(**{f: getattr(d, f) for f in SHARED_SIM_FIELDS}, save_time=save_time)
+    # Tetto sulle sole vive al valore del config, come l'offline (change
+    # offline-dataset-failures-cell-cap): stesso XML, lo richiede il test di riuso.
+    if max_live_cells is None:
+        raise SystemExit("max_live_cells mancante: --max-live-cells (OFFLINE_EXTRACTION_MAX_LIVE_CELLS)")
+    return SimParams(**{f: getattr(d, f) for f in SHARED_SIM_FIELDS}, save_time=save_time,
+                     cell_cap_live_only=True, max_live_cells=int(max_live_cells))
 
 
 # ==================== GRID ====================
@@ -424,11 +434,14 @@ def _process_local_post_json(local_post_json_dir: str, job_name: str, sim_id: Tu
     data_dir = os.path.join(base_model_dir, "data")
     cell_dir = os.path.join(data_dir, "cell_data")
     ip_dir   = os.path.join(data_dir, "input_parameters")
+    ri_dir   = os.path.join(data_dir, "run_info")
     os.makedirs(cell_dir, exist_ok=True)
     os.makedirs(ip_dir,   exist_ok=True)
+    os.makedirs(ri_dir,   exist_ok=True)
 
     cell_src = None
     ip_src = None
+    ri_src = None
     cpu_files: List[str] = []
 
     if os.path.isdir(local_post_json_dir):
@@ -438,16 +451,22 @@ def _process_local_post_json(local_post_json_dir: str, job_name: str, sim_id: Tu
                 cell_src = p
             elif fname.endswith(".json") and "input_parameters" in fname:
                 ip_src = p
+            elif fname.endswith(".json") and fname.startswith("run_info_"):
+                ri_src = p   # change offline-dataset-failures-cell-cap, D4
             elif fname.endswith(".csv") and fname.startswith("CPU_time_"):
                 cpu_files.append(p)
+
+    # cell_data per ultimo: e' il file che dice "simulazione presente" (check_if_featched).
+    if ip_src and os.path.isfile(ip_src):
+        dst = os.path.join(ip_dir, f"input_parameters_{stem}.json")
+        os.replace(ip_src, dst)
+
+    if ri_src and os.path.isfile(ri_src):
+        os.replace(ri_src, os.path.join(ri_dir, f"run_info_{stem}.json"))
 
     if cell_src and os.path.isfile(cell_src):
         dst = os.path.join(cell_dir, f"cell_data_{stem}.json.gz")
         os.replace(cell_src, dst)
-
-    if ip_src and os.path.isfile(ip_src):
-        dst = os.path.join(ip_dir, f"input_parameters_{stem}.json")
-        os.replace(ip_src, dst)
 
     times_csv_path = _times_csv_path(base_model_dir)
     for cpu_csv in cpu_files:
@@ -540,7 +559,7 @@ def run_for_one_model(boolean_family: str, boolean_model: str, model_id: Optiona
     global WORK_UNITS
     WORK_UNITS = build_work_units(planned_contexts(GRID_SEED, SUBSAMPLE_SEED, N_OFFLINE, GRID_SIZE, CONTEXT_NUMBERS),
                                   N_REPLICATES)
-    sim_params = extraction_sim_params(SAVE_TIME)
+    sim_params = extraction_sim_params(SAVE_TIME, MAX_LIVE_CELLS)
 
     submitted = 0
     completed = 0
@@ -678,11 +697,26 @@ def _chunk_ranges(n_tasks: int, chunk_total: int):
     return ranges
 
 
-def _pending_extraction_sim_indices(base_model_dir: str, task_range) -> List[int]:
+def _pending_extraction_sim_indices(base_model_dir: str, task_range, model_tag: Optional[str] = None,
+                                     abandoned=None) -> List[int]:
     """Le unita' di lavoro del range ancora senza cell_data: estendere il blocco
-    da 500 a 1000 pianifica solo i contesti nuovi, il resto e' gia' presente."""
-    return [sim_idx for sim_idx in range(*task_range)
-            if not check_if_featched(*WORK_UNITS[sim_idx][:3], base_model_dir)]
+    da 500 a 1000 pianifica solo i contesti nuovi, il resto e' gia' presente.
+    Con model_tag e abandoned esclude le simulazioni abbandonate (D2)."""
+    out = []
+    for sim_idx in range(*task_range):
+        condition, context_id, replicate, combo = WORK_UNITS[sim_idx]
+        if check_if_featched(condition, context_id, replicate, base_model_dir):
+            continue
+        if abandoned and _extraction_job_name(model_tag, condition, context_id, combo, replicate) in abandoned:
+            continue
+        out.append(sim_idx)
+    return out
+
+
+def _records_root() -> str:
+    """Record dei chunk sul client (run.json, failed_logs/, markers/*.err), da cui si
+    contano i fallimenti di ogni simulazione (D2). I nomi dei job portano il modello."""
+    return os.path.join(times_dir, "chunk_logs")
 
 
 def _prepare_extraction_chunk_payload(chunk_dir_local: str, sim_indices: List[int],
@@ -812,6 +846,16 @@ def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, chunk_dir_local: s
                 [*SSH_ENV_PREFIX, "scp", "-r", *SSH_OPTS, f"{remote_user}@{remote_host}:{remote_jobs}/*", local_jobs],
                 check=False, stderr=subprocess.DEVNULL,
             )
+        # Anche i marker .err e i log delle fallite (D1): senza, una simulazione
+        # fallita in un chunk ucciso sembrerebbe solo "non partita".
+        os.makedirs(os.path.join(local_jobs, "markers"), exist_ok=True)
+        remote_job_path = f"{remote_base}/jobs/{chunk_remote_name}"
+        subprocess.run([*SSH_ENV_PREFIX, "scp", *SSH_OPTS,
+                        f"{remote_user}@{remote_host}:{remote_job_path}/markers/*.err",
+                        os.path.join(local_jobs, "markers") + "/"], check=False, stderr=subprocess.DEVNULL)
+        subprocess.run([*SSH_ENV_PREFIX, "scp", "-r", *SSH_OPTS,
+                        f"{remote_user}@{remote_host}:{remote_job_path}/failed_logs", local_jobs + "/"],
+                       check=False, stderr=subprocess.DEVNULL)
 
     merged = 0
     for job_name in sorted(os.listdir(local_jobs)):
@@ -825,7 +869,7 @@ def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, chunk_dir_local: s
         merged += 1
     print(f"[local-pool] chunk {chunk_remote_name}: {merged} simulazioni unite in {base_model_dir}/data")
 
-    lpb.keep_chunk_records(local_jobs, os.path.join(times_dir, "chunk_logs", chunk_remote_name))
+    lpb.keep_chunk_records(local_jobs, os.path.join(_records_root(), chunk_remote_name))
     shutil.rmtree(chunk_dir_local, ignore_errors=True)
 
     missing = [sim_id for sim_id in sim_id_by_job_name.values()
@@ -857,13 +901,14 @@ def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_
     WORK_UNITS = (list(work_units) if work_units is not None else
                   build_work_units(planned_contexts(GRID_SEED, SUBSAMPLE_SEED, N_OFFLINE, GRID_SIZE, CONTEXT_NUMBERS),
                                    N_REPLICATES))
-    sim_params = extraction_sim_params(SAVE_TIME)
+    sim_params = extraction_sim_params(SAVE_TIME, MAX_LIVE_CELLS)
     # Forzato a 1: local_pool_backend.compute_workers() dimensiona i worker
     # assumendo 1 thread OpenMP per simulazione (vedi local_pool_backend.py).
     sim_params.num_threads = 1
 
     ranges = _chunk_ranges(len(WORK_UNITS), chunk_total)
-    if not any(_pending_extraction_sim_indices(base_model_dir, r) for r in ranges):
+    abandoned = lpb.abandoned_simulations(_records_root())
+    if not any(_pending_extraction_sim_indices(base_model_dir, r, model_tag, abandoned) for r in ranges):
         # Niente da simulare: non si crea ne' si riscrive niente (nemmeno la riga
         # dei totali dei tempi, che Snakemake protegge in sola lettura).
         print(f"✅ {boolean_family}/{boolean_model}: tutte le {len(WORK_UNITS)} simulazioni gia' presenti.")
@@ -872,12 +917,13 @@ def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_
     os.makedirs(chunks_root, exist_ok=True)
 
     pending_chunks = set(range(len(ranges)))
-    attempt = {c: 0 for c in pending_chunks}
     in_flight: Dict[int, str] = {}
 
     while pending_chunks or in_flight:
+        abandoned = lpb.abandoned_simulations(_records_root())
         for chunk_id in list(pending_chunks):
-            pending_sim_indices = _pending_extraction_sim_indices(base_model_dir, ranges[chunk_id])
+            pending_sim_indices = _pending_extraction_sim_indices(base_model_dir, ranges[chunk_id],
+                                                                  model_tag, abandoned)
             if not pending_sim_indices:
                 pending_chunks.discard(chunk_id)
                 continue
@@ -893,7 +939,9 @@ def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_
                 sim_id_by_job_name[job_name] = (condition, context_id, replicate)
             with open(os.path.join(chunk_dir_local, "job_index.pickle"), "wb") as f:
                 pickle.dump(sim_id_by_job_name, f)
-            chunk_remote_name = f"{model_tag}_extract_chunk_{chunk_id}_a{attempt[chunk_id]}"
+            # Tentativo dal contatore su disco: mai lo stesso nome dopo un riavvio.
+            prefix = f"{model_tag}_extract_chunk_{chunk_id}"
+            chunk_remote_name = f"{prefix}_a{lpb.claim_chunk_attempt(_records_root(), prefix)}"
             print(f"➡️ submitting chunk {chunk_id} ({len(pending_sim_indices)} sim) as {chunk_remote_name}")
             slurm_job_id = _submit_extraction_chunk(chunk_dir_local, chunk_remote_name, pool_script_name)
             in_flight[chunk_id] = {
@@ -937,12 +985,19 @@ def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_
                 sim_id_by_job_name = pickle.load(f)
             _fetch_and_merge_extraction_chunk(chunk_remote_name, chunk_dir_local, base_model_dir, sim_id_by_job_name)
             del in_flight[chunk_id]
-            attempt[chunk_id] += 1
             # Rimesso fra i pending: al giro dopo _pending_extraction_sim_indices
             # ricalcola cosa manca davvero e risottomette solo quello. Se non
             # manca niente, il chunk viene semplicemente scartato.
             pending_chunks.add(chunk_id)
 
+    # Le abbandonate di questo modello (D3): si va avanti con gli altri modelli,
+    # l'elenco e l'errore arrivano alla fine dell'invocazione.
+    abandoned = lpb.abandoned_simulations(_records_root())
+    for sim_idx in range(len(WORK_UNITS)):
+        condition, context_id, replicate, combo = WORK_UNITS[sim_idx]
+        job = _extraction_job_name(model_tag, condition, context_id, combo, replicate)
+        if job in abandoned and not check_if_featched(condition, context_id, replicate, base_model_dir):
+            ABANDONED.append((model_tag, job, abandoned[job]["attempts"], abandoned[job]["reason"]))
     _update_total_row(_times_csv_path(base_model_dir))
     try:
         os.rmdir(chunks_root)   # vuota se ogni chunk e' stato unito: nel modello restano solo i dati
@@ -994,6 +1049,9 @@ if __name__ == "__main__":
                              "di contesti distinti: il totale per modello e' 5 condizioni x number-of-contexts x replicates.")
     parser.add_argument("--max-concurrent", type=int, default=100, help="Max parallel jobs")
     parser.add_argument("--save-time", type=int, default=60, help="Save interval (min) written in XML")
+    parser.add_argument("--max-live-cells", type=int, required=True,
+                        help="Tetto di cellule VIVE (OFFLINE_EXTRACTION_MAX_LIVE_CELLS, 20000): "
+                             "change offline-dataset-failures-cell-cap")
     parser.add_argument("--max-retries", type=int, default=1, help="Max retries for failed job")
     parser.add_argument("--stale-minutes", type=int, default=1500, help="Minutes without marker -> stale")
     parser.add_argument("--base-mount-path", default="/mnt", help="Local mount path for results")
@@ -1010,6 +1068,10 @@ if __name__ == "__main__":
                         help="Solo --backend local-pool: script sbatch remoto per un chunk")
     parser.add_argument("--poll-interval", type=int, default=30,
                         help="Solo --backend local-pool: secondi fra un poll e l'altro dei chunk in esecuzione")
+    parser.add_argument("--done-file", default=None,
+                        help="Marker di completamento (unico output Snakemake della regola, change "
+                             "offline-dataset-failures-cell-cap D7): scritto per ultimo, solo se non "
+                             "resta nessuna simulazione mancante o abbandonata")
 
     args = parser.parse_args()
 
@@ -1025,6 +1087,7 @@ if __name__ == "__main__":
     N_REPLICATES = args.replicates
     MAX_CONCURRENT = args.max_concurrent
     SAVE_TIME = args.save_time
+    MAX_LIVE_CELLS = args.max_live_cells
     MAX_RETRIES = args.max_retries
     STALE_MINUTES = args.stale_minutes
     base_mount_path = args.base_mount_path
@@ -1086,3 +1149,18 @@ if __name__ == "__main__":
         os.makedirs(times_dir, exist_ok=True)
         with open(os.path.join(times_dir, "data_extraction_effective_time.txt"), "w", encoding="utf-8") as f:
             f.write(f"Total wall time: {total:.2f} seconds\n")
+
+    # Fine (D3, D7): con simulazioni abbandonate, elenco ed errore, nessun marker.
+    abandoned_csv = os.path.join(times_dir, "abandoned_simulations.csv")
+    if ABANDONED:
+        lpb.write_abandoned_csv(abandoned_csv, ABANDONED)
+        print(f"ERRORE: {len(ABANDONED)} simulazioni abbandonate dopo {lpb.MAX_CHUNK_FAILURES} chunk falliti "
+              f"(elenco in {abandoned_csv}):")
+        for model_tag, job, n, reason in ABANDONED[:50]:
+            print(f"  {job}: {reason}")
+        sys.exit(1)
+    if os.path.exists(abandoned_csv):
+        os.remove(abandoned_csv)     # elenco di una run precedente, ormai superato
+    if args.done_file:
+        lpb.write_done_file(args.done_file, {"stage": "extraction", "n_contexts": len(CONTEXT_NUMBERS),
+                                             "models": len(MODELS), "time": time.strftime("%Y-%m-%d %H:%M:%S")})

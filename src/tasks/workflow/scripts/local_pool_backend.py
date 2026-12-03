@@ -28,6 +28,7 @@ backend esistenti (local seriale, remote-per-job).
 """
 
 import concurrent.futures
+import json
 import os
 import shutil
 import subprocess
@@ -371,10 +372,11 @@ def download_chunk_tar(scp_fn, remote_tar: str, local_tar: str, dest_dir: str,
 
 
 def keep_chunk_records(local_jobs: str, records_dir: str) -> None:
-    """run.json e failed_logs/ di un chunk (arrivati nel tar) in records_dir, poi via
-    la cartella dei file scompattati: in locale restano solo i risultati."""
+    """run.json, failed_logs/ e markers/ (solo i .err: le simulazioni fallite dopo i
+    retry del chunk) di un chunk, arrivati nel tar, in records_dir; poi via la cartella
+    dei file scompattati: in locale restano solo i risultati."""
     os.makedirs(records_dir, exist_ok=True)
-    for name in ("run.json", "failed_logs"):
+    for name in ("run.json", "failed_logs", "markers"):
         src = os.path.join(local_jobs, name)
         if os.path.exists(src):
             dst = os.path.join(records_dir, name)
@@ -385,3 +387,101 @@ def keep_chunk_records(local_jobs: str, records_dir: str) -> None:
             shutil.move(src, dst)
     shutil.rmtree(local_jobs, ignore_errors=True)
 
+
+
+def claim_chunk_attempt(records_root: str, prefix: str) -> int:
+    """Numero del prossimo tentativo del chunk `prefix` (nome remoto `<prefix>_a<n>`).
+
+    Il contatore e' salvato in <records_root>/chunk_attempts.json PRIMA della
+    sottomissione, cosi' un client riavviato non riusa mai un nome gia' dato: prima
+    ripartiva da a0 e il nuovo chunk sovrascriveva i record del vecchio (perdendo i
+    .err, quindi il conteggio dei fallimenti) e finiva nelle cartelle remote rimaste
+    del vecchio. Conta anche i record gia' presenti (work dir di prima del contatore)."""
+    os.makedirs(records_root, exist_ok=True)
+    path = os.path.join(records_root, "chunk_attempts.json")
+    try:
+        with open(path) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        state = {}
+    seen = [state.get(prefix, -1)]
+    for name in os.listdir(records_root):
+        if name.startswith(prefix + "_a") and name[len(prefix) + 2:].isdigit():
+            seen.append(int(name[len(prefix) + 2:]))
+    n = max(seen) + 1
+    state[prefix] = n
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+    return n
+
+
+# Fallimenti in offline ed estrazione (change offline-dataset-failures-cell-cap, D2).
+# Una simulazione e' fallita in un chunk se quel chunk ha il suo marker finale .err
+# (scritto da run_pool dopo i retry interni). Una simulazione senza risultato e senza
+# .err non e' partita (walltime, job ucciso) e non conta. Con MAX_CHUNK_FAILURES
+# chunk falliti la simulazione si abbandona: la prima volta piu' UNA ripetizione.
+MAX_CHUNK_FAILURES = 2
+
+
+def _last_line(path: str) -> str:
+    try:
+        with open(path, errors="replace") as f:
+            lines = [ln.strip() for ln in f if ln.strip()]
+    except OSError:
+        return ""
+    return lines[-1][:300] if lines else ""
+
+
+def chunk_failures(records_root: str) -> dict:
+    """{job: {"attempts": n, "reason": str}} dai record dei chunk tenuti sul client,
+    records_root/<chunk>/markers/<job>.err. Derivato dal disco: un client fatto
+    ripartire ritrova gli stessi conteggi (spec chunk-fault-tolerance). Il motivo e'
+    l'ultima riga di finished.err nel record piu' recente in cui la simulazione e'
+    fallita (exit code, oppure l'ultima riga del traceback)."""
+    out = {}
+    if not os.path.isdir(records_root):
+        return out
+    records = []
+    for rec in os.listdir(records_root):
+        mdir = os.path.join(records_root, rec, "markers")
+        if os.path.isdir(mdir):
+            records.append((os.path.getmtime(mdir), rec, mdir))
+    for _, rec, mdir in sorted(records):
+        for fname in os.listdir(mdir):
+            if not fname.endswith(".err"):
+                continue
+            job = fname[:-len(".err")]
+            entry = out.setdefault(job, {"attempts": 0, "reason": ""})
+            entry["attempts"] += 1
+            reason = _last_line(os.path.join(records_root, rec, "failed_logs", f"{job}.finished.err"))
+            entry["reason"] = reason or entry["reason"] or "fallita (finished.err assente)"
+    return out
+
+
+def abandoned_simulations(records_root: str, max_chunk_failures: int = MAX_CHUNK_FAILURES) -> dict:
+    """Le simulazioni fallite in almeno max_chunk_failures chunk: non si risottomettono."""
+    return {job: e for job, e in chunk_failures(records_root).items() if e["attempts"] >= max_chunk_failures}
+
+
+def write_abandoned_csv(path: str, rows) -> None:
+    """rows: (model, simulation, attempts, reason). Riscritto a ogni fine run."""
+    import csv
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["model", "simulation", "chunk_attempts", "reason"])
+        for row in rows:
+            w.writerow(row)
+
+
+def write_done_file(path: str, info: dict) -> None:
+    """Marker di completamento di uno stadio (D7): unico output Snakemake della regola,
+    scritto per ultimo e solo a piano completo."""
+    import json
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(info, f, indent=1)
+    os.replace(tmp, path)

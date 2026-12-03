@@ -4,7 +4,7 @@ import time
 from dataclasses import dataclass
 import subprocess
 import xml.etree.ElementTree as ET
-from typing import Tuple, List
+from typing import Tuple, List, Optional
 
 from initial_positions import InitialPosition
 
@@ -43,6 +43,10 @@ class SimParams:
     save_time: int = 60  # used by Physiboss to write XML -- NON leggere qui il default a SAVE_TIME
     # (il global viene risolto al momento dell'IMPORT del modulo, quando SAVE_TIME e' ancora
     # None: passare sempre save_time=SAVE_TIME esplicitamente).
+    # Tetto di cellule (change offline-dataset-failures-cell-cap): come l'offline, sulle
+    # sole vive e al valore del config (20000). None = non scritto (3500 del template).
+    cell_cap_live_only: bool = False
+    max_live_cells: Optional[int] = None
 
 
 @dataclass
@@ -184,6 +188,22 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
         interval_node = root.find('.//full_data/interval')
     if interval_node is not None and getattr(sim_params, "save_time", None) is not None:
         interval_node.text = str(sim_params.save_time)
+
+    # Tetto di cellule, come physiboss.py per l'offline (stesso XML, stessa simulazione:
+    # lo richiede il test di riuso). Template senza i nodi + valore richiesto = errore.
+    if getattr(sim_params, "cell_cap_live_only", False):
+        node = root.find('.//user_parameters/cell_cap_live_only')
+        if node is None:
+            raise RuntimeError("cell_cap_live_only is on but the XML template has no <cell_cap_live_only>: "
+                               "redeploy config_template")
+        node.text = "true"
+    max_live_cells = getattr(sim_params, "max_live_cells", None)
+    if max_live_cells is not None:
+        node = root.find('.//user_parameters/max_live_cells')
+        if node is None:
+            raise RuntimeError("max_live_cells is set but the XML template has no <max_live_cells>: "
+                               "redeploy config_template")
+        node.text = str(int(max_live_cells))
 
 
 # I due container non hanno lo stesso layout, e physiboss.py li deve distinguere.

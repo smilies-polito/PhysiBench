@@ -11,8 +11,12 @@ rule sampling:
         initial_conditions = config["initial_conditions_file"],
         extraction_contexts = config["extraction_contexts_file"],
     output:
-        sampling = directory(config["sampling_dir"]),
+        # Solo il marker: la cartella dei risultati non e' un output, cosi' Snakemake
+        # non la cancella mai (fallimento, --rerun-incomplete). Change
+        # offline-dataset-failures-cell-cap, D7.
+        done = config["sampling_done_file"],
     params:
+        sampling_dir = config["sampling_dir"],
         n_contexts = config["sampling_number_of_contexts"],
         # Il numero di modelli viene dal pool e si controlla contro
         # interfacce x MUTATION.N (change offline-dataset-simulations, D8).
@@ -33,6 +37,7 @@ rule sampling:
         sampling_seed = config["SAMPLING_SEED"],
         extraction_grid_seed = config["EXTRACTION_GRID_SEED"],
         replicates = config.get("REPLICATES", 3),
+        max_live_cells = config["OFFLINE_EXTRACTION_MAX_LIVE_CELLS"],
         # Range di subject di QUESTO sito. Con entrambi a null il run copre tutto,
         # esattamente come prima. Servono a dividere il filtraggio fra due cluster
         # SENZA dividere la cartella del pool: entrambi enumerano tutti i subject
@@ -55,7 +60,8 @@ rule sampling:
         python workflow/scripts/offline_sampling.py \
             {params.n_contexts} \
             "{input.pool}" \
-            "{output.sampling}" \
+            "{params.sampling_dir}" \
+            --done-file "{output.done}" \
             --initial-conditions "{input.initial_conditions}" \
             --mutants-per-interface {params.mutants_per_interface} \
             {params.use_remote} \
@@ -73,12 +79,13 @@ rule sampling:
             --sampling-seed "{params.sampling_seed}" \
             --extraction-grid-seed "{params.extraction_grid_seed}" \
             --replicates "{params.replicates}" \
+            --max-live-cells {params.max_live_cells} \
             {params.subject_range} {params.test_options}
         """
 
 rule filtering:
     input:
-        sampling = config["sampling_dir"],
+        sampling_done = config["sampling_done_file"],
     output:
         filtering = directory(config["filtering_output_dir"]),
         filtered_models = directory(config["filtered_output_dir"]),
@@ -89,10 +96,11 @@ rule filtering:
         output_dir = config["filtering_output_dir"],
         filtered_output_dir = config["filtered_output_dir"],
         mutated_models_pool = config["selected_pool_dir"],
+        sampling_dir = config["sampling_dir"],
     shell:
         """
         export OUTPUT_DIR="{params.output_dir}" && \
-        export MAIN_DIR="{input.sampling}" && \
+        export MAIN_DIR="{params.sampling_dir}" && \
         export MEAN_THRESHOLD="{params.mean_threshold}" && \
         export ABS_STD_THRESHOLD="{params.abs_std_threshold}" && \
         export NORM_STD_THRESHOLD="{params.norm_std_threshold}" && \
@@ -114,15 +122,17 @@ rule resource_characterization:
     input:
         mutated_pool = config["selected_pool_dir"],
         filtered_pool = config["filtered_output_dir"],
-        sampling_dir = config["sampling_dir"],
+        sampling_done = config["sampling_done_file"],
     output:
         csv = config["resource_characterization_csv"],
+    params:
+        sampling_dir = config["sampling_dir"],
     shell:
         """
         python workflow/scripts/resource_characterization.py \
             --mutated-pool "{input.mutated_pool}" \
             --filtered-pool "{input.filtered_pool}" \
-            --sampling-dir "{input.sampling_dir}" \
+            --sampling-dir "{params.sampling_dir}" \
             --output-csv "{output.csv}"
         """
 

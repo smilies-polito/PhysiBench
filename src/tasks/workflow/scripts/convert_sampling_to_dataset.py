@@ -89,9 +89,11 @@ def convert_model(subject_idx, condition, model_key, n_offline, result_dir, data
     data_dir = os.path.join(dataset_root, model_key, "data")
     cell_dir = os.path.join(data_dir, "cell_data")
     ip_dir = os.path.join(data_dir, "input_parameters")
+    ri_dir = os.path.join(data_dir, "run_info")
     if not dry_run:
         os.makedirs(cell_dir, exist_ok=True)
         os.makedirs(ip_dir, exist_ok=True)
+        os.makedirs(ri_dir, exist_ok=True)
 
     copied, missing = [], []
     # Indice offline c = contesto c + 1 della numerazione unica (i primi n_offline).
@@ -104,13 +106,17 @@ def convert_model(subject_idx, condition, model_key, n_offline, result_dir, data
             post = os.path.join(result_dir, job, "post_json")
             cell_src = os.path.join(post, f"cell_data_{job}.json.gz")
             ip_src = os.path.join(post, f"input_parameters_{job}.json")
+            # Come si e' fermata e quanti frame ha (change offline-dataset-failures-cell-cap, D4).
+            ri_src = os.path.join(post, f"run_info_{job}.json")
             stem = f"{condition}_{context_id}_{rep_idx + 1}"
-            if not (os.path.isfile(cell_src) and os.path.isfile(ip_src)):
+            if not (os.path.isfile(cell_src) and os.path.isfile(ip_src) and os.path.isfile(ri_src)):
                 missing.append(stem)
                 continue
             if not dry_run:
-                shutil.copyfile(cell_src, os.path.join(cell_dir, f"cell_data_{stem}.json.gz"))
+                # cell_data per ultimo: e' il file che dice "simulazione presente".
                 shutil.copyfile(ip_src, os.path.join(ip_dir, f"input_parameters_{stem}.json"))
+                shutil.copyfile(ri_src, os.path.join(ri_dir, f"run_info_{stem}.json"))
+                shutil.copyfile(cell_src, os.path.join(cell_dir, f"cell_data_{stem}.json.gz"))
             copied.append(stem)
 
     if not dry_run:

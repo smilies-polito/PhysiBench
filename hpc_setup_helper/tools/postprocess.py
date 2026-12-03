@@ -85,7 +85,8 @@ def _parse_settings(settings_xml: str) -> Tuple[Optional[float], Optional[float]
 def _cell_data_to_json_gz(out_basename_no_ext: str, sim_output_folder: str,
                           max_time: Optional[float], interval: Optional[float]) -> bool:
     """
-    Converte l'output MultiCellDS in JSON compresso, con eventuale padding.
+    Converte l'output MultiCellDS in JSON compresso, un frame per ogni frame scritto
+    dal simulatore (max_time e interval non servono piu': niente padding, D4b).
     Scrive <out_basename_no_ext>.json.gz
     """
     if not os.path.isdir(sim_output_folder):
@@ -155,23 +156,11 @@ def _cell_data_to_json_gz(out_basename_no_ext: str, sim_output_folder: str,
     ordered_keys = sorted(data_dict.keys(), key=lambda s: float(s))
     ordered = {k: data_dict[k] for k in ordered_keys}
 
-    # padding se possibile
-    if ordered_keys and max_time is not None and interval is not None and interval > 0:
-        expected = []
-        t = 0.0
-        while t <= max_time + 1e-9:
-            expected.append(t)
-            t += interval
-
-        if len(ordered) < len(expected):
-            last_key = ordered_keys[-1]
-            last_frame = ordered[last_key]
-            for tt in expected[len(ordered):]:
-                k = _format_time_key(tt)
-                if k not in ordered:
-                    ordered[k] = last_frame
-            ordered = {k: ordered[k] for k in sorted(ordered.keys(), key=lambda s: float(s))}
-
+    # Niente padding (change offline-dataset-failures-cell-cap, D4b): prima i frame
+    # mancanti dopo uno stop anticipato (tetto di cellule) venivano riempiti con
+    # copie dell'ultimo fino a max_time, e la simulazione sembrava completa. Ora il
+    # file contiene solo i frame scritti dal simulatore; come si e' fermata la
+    # simulazione lo dice run_info_<job>.json (local_pool_chunk_worker.py).
     gz_path = out_basename_no_ext + ".json.gz"
     with gzip.open(gz_path, "wt", encoding="utf-8") as f:
         json.dump(ordered, f, separators=(",", ":"))

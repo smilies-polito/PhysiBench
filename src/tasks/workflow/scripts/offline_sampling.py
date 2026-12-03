@@ -342,7 +342,7 @@ def _load_or_generate_subjects_contexts(work_path, pool_path, spec, N_CONTEXT, e
 
 
 def run_sampling(N_CONTEXT, spec, work_path, pool_path, physiboss, max_jobs_stop=None, max_jobs_resume=None,
-                  n_replicates=1, *, extraction_grid_seed, subsample_seed):
+                  n_replicates=1, *, extraction_grid_seed, subsample_seed, max_live_cells=None):
     """
     Run the sampling process.
 
@@ -374,7 +374,7 @@ def run_sampling(N_CONTEXT, spec, work_path, pool_path, physiboss, max_jobs_stop
     print(f"Sampling: {len(subjects)} subjects x {len(contexts)} contexts; {num_received} results already present.")
 
 
-    simulationParameters = SimulationParameters.get_defaults()
+    simulationParameters = offline_sim_params(max_live_cells)
 
     # Compute the raw simulation outputs
     for i, subject in enumerate(subjects):
@@ -471,6 +471,11 @@ def _compute_evaluation_scores(subjects, contexts, output_dir, result_dir, n_rep
     # frame, quindi 36. Se le impostazioni cambiassero, cambierebbe il nome, e
     # i consumatori prendono comunque l'indice piu' alto presente.
     lo, hi = (0, len(subjects)) if subject_range is None else subject_range
+    # Indice dell'ultimo frame dalle impostazioni (max_time / intervallo di salvataggio,
+    # 2160 / 60 = 36), non dalla prima simulazione letta: quella potrebbe essersi fermata
+    # al tetto e avere un numero diverso di frame (D5b).
+    _defaults = SimulationParameters.get_defaults()
+    expected_last_index = int(round(_defaults.max_time / _defaults.save_interval))
     for i in range(lo, hi):
         n_fn = len(evaluation_functions)
         scores = [[None] * n_replicates for _ in range(len(contexts))]
@@ -486,7 +491,12 @@ def _compute_evaluation_scores(subjects, contexts, output_dir, result_dir, n_rep
                     scores[context_index][replicate_idx] = [np.nan] * n_fn
                     continue
                 if last_index is None:
-                    last_index = len(frames) - 1
+                    last_index = expected_last_index
+                if stopped_at_cell_cap(result_dir, job_dir_name):
+                    # Fermata al tetto: il suo ultimo frame non e' la fine del tempo
+                    # simulato. Valore mancante, contato in cell_cap_report.csv (D5b).
+                    scores[context_index][replicate_idx] = [np.nan] * n_fn
+                    continue
                 fr = frames[-1]
                 try:
                     scores[context_index][replicate_idx] = ef.evaluate_frame(
@@ -579,6 +589,44 @@ def simulation_is_present(result_dir, job_name):
     risottomettere, la pipeline rifarebbe tutto ogni volta.
     """
     return os.path.isfile(cell_data_path(result_dir, job_name))
+
+
+def run_info_path(result_dir, job_name):
+    return os.path.join(result_dir, job_name, "post_json", f"run_info_{job_name}.json")
+
+
+def stopped_at_cell_cap(result_dir, job_name):
+    """True se la simulazione si e' fermata al tetto di cellule (run_info scritto dal
+    worker, change offline-dataset-failures-cell-cap D4). Senza run_info: False."""
+    try:
+        with open(run_info_path(result_dir, job_name)) as f:
+            return json.load(f).get("stop") == "cell_cap"
+    except (OSError, ValueError):
+        return False
+
+
+def write_cell_cap_report(subjects, work_units, result_dir, path):
+    """cell_cap_report.csv (D6): per modello, simulazioni completate e quante si sono
+    fermate al tetto di cellule. Ricostruito dal disco a ogni fine run, cosi' e' giusto
+    anche dopo una ripresa. Lo legge il filtro: un modello che tocca il tetto sempre."""
+    counts = {}
+    for (i, c, r) in work_units:
+        job = _job_name(i, c, r)
+        if not simulation_is_present(result_dir, job):
+            continue
+        done, capped = counts.get(i, (0, 0))
+        counts[i] = (done + 1, capped + int(stopped_at_cell_cap(result_dir, job)))
+    tmp = path + ".tmp"
+    with open(tmp, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["subject", "family", "model", "completed", "cell_cap"])
+        for i in sorted(counts):
+            m = subjects[i].model
+            w.writerow([i, m.boolean_family, m.boolean_model, counts[i][0], counts[i][1]])
+    os.replace(tmp, path)
+    n_capped = sum(v[1] for v in counts.values())
+    print(f"cell_cap_report: {n_capped} simulazioni fermate al tetto su {sum(v[0] for v in counts.values())}, "
+          f"{sum(1 for v in counts.values() if v[1])} modelli ({path})")
 
 
 def load_cell_data(result_dir, job_name):
@@ -801,6 +849,14 @@ def _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, c
                             f"{remote_temp_path}/{chunk_remote_name}/jobs"):
             os.system(f"{SSH_ENV_PREFIX_STR} scp {SSH_MULTIPLEX_ARGS_STRINGIFIED} -r "
                       f"{remote_url}:{remote_jobs}/* {local_jobs} 2>/dev/null")
+        # Anche i marker .err e i log delle fallite (D1): senza, una simulazione
+        # fallita in un chunk ucciso sembrerebbe solo "non partita".
+        os.makedirs(os.path.join(local_jobs, "markers"), exist_ok=True)
+        os.system(f"{SSH_ENV_PREFIX_STR} scp {SSH_MULTIPLEX_ARGS_STRINGIFIED} "
+                  f"{remote_url}:{remote_temp_path}/{chunk_remote_name}/markers/*.err "
+                  f"{os.path.join(local_jobs, 'markers')}/ 2>/dev/null")
+        os.system(f"{SSH_ENV_PREFIX_STR} scp {SSH_MULTIPLEX_ARGS_STRINGIFIED} -r "
+                  f"{remote_url}:{remote_temp_path}/{chunk_remote_name}/failed_logs {local_jobs}/ 2>/dev/null")
 
     merged = 0
     if os.path.isdir(local_jobs):
@@ -832,12 +888,24 @@ def _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, c
     return merged
 
 
+def offline_sim_params(max_live_cells):
+    """SimulationParameters dell'offline: tetto sulle sole cellule vive, al valore del
+    config (change offline-dataset-failures-cell-cap). L'estrazione usa gli stessi
+    (data_extraction_hpc.extraction_sim_params): lo richiede il test di riuso."""
+    sim_params = SimulationParameters.get_defaults()
+    if max_live_cells is None:
+        raise SystemExit("max_live_cells mancante: --max-live-cells (OFFLINE_EXTRACTION_MAX_LIVE_CELLS)")
+    sim_params.cell_cap_live_only = True
+    sim_params.max_live_cells = int(max_live_cells)
+    return sim_params
+
+
 def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
                              remote_url, remote_temp_path, remote_results_path,
                              pool_script_name, poll_interval_seconds=30, n_replicates=1,
                              *, extraction_grid_seed, subsample_seed,
                              subject_start=None, subject_end=None, compute_scores=True,
-                             test_subjects=None, test_n_contexts=None):
+                             test_subjects=None, test_n_contexts=None, max_live_cells=None):
     """
     Backend local-pool: invece di un job SLURM per simulazione (run_sampling
     con RemotePhysibossInterface), divide subjects x contexts in
@@ -862,7 +930,7 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
 
     subjects, contexts = _load_or_generate_subjects_contexts(work_path, pool_path, spec, N_CONTEXT,
                                                                extraction_grid_seed, subsample_seed)
-    sim_params = SimulationParameters.get_defaults()
+    sim_params = offline_sim_params(max_live_cells)
     # Forzato a 1: local_pool_backend.compute_workers() dimensiona il numero
     # di worker assumendo 1 thread OpenMP per simulazione (vedi
     # local_pool_backend.py), per non sovra-sottoscrivere i core del nodo.
@@ -889,13 +957,17 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
     os.makedirs(chunks_root, exist_ok=True)
 
     pending_chunks = set(range(len(ranges)))
-    attempt = {c: 0 for c in pending_chunks}
     in_flight = {}  # chunk_id -> chunk_remote_name
+    # Record dei chunk sul client (run.json, failed_logs/, markers/*.err): da qui si
+    # contano i fallimenti di ogni simulazione (change offline-dataset-failures-cell-cap, D2).
+    records_root = os.path.join(work_path, "chunk_logs")
 
     while pending_chunks or in_flight:
         # Submit any pending chunk that still has missing job output.
+        abandoned = lpb.abandoned_simulations(records_root)
         for chunk_id in list(pending_chunks):
-            pending_jobs = _pending_job_names(work_units[slice(*ranges[chunk_id])], result_dir)
+            pending_jobs = [p for p in _pending_job_names(work_units[slice(*ranges[chunk_id])], result_dir)
+                            if p[0] not in abandoned]
             if not pending_jobs:
                 pending_chunks.discard(chunk_id)
                 continue
@@ -906,7 +978,9 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
             # ora che l'output non si cancella piu' vi si accumulavano -- 644
             # job dir per un chunk da 322, con il tar che impacchettava anche
             # le simulazioni della run precedente.
-            chunk_remote_name = f"sampling_s{lo}_{hi}_chunk_{chunk_id}_a{attempt[chunk_id]}"
+            # Tentativo dal contatore su disco: mai lo stesso nome dopo un riavvio.
+            prefix = f"sampling_s{lo}_{hi}_chunk_{chunk_id}"
+            chunk_remote_name = f"{prefix}_a{lpb.claim_chunk_attempt(records_root, prefix)}"
             print(f"[local-pool] submitting chunk {chunk_id} ({len(pending_jobs)} task) as {chunk_remote_name}")
             slurm_job_id = _submit_chunk(chunk_dir_local, chunk_remote_name, remote_url,
                                           remote_temp_path, pool_script_name)
@@ -951,12 +1025,35 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
             _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, chunk_dir_local,
                                     result_dir, remote_temp_path,
                                     expected_job_names=meta["job_names"],
-                                    records_dir=os.path.join(work_path, "chunk_logs", chunk_remote_name))
+                                    records_dir=os.path.join(records_root, chunk_remote_name))
             del in_flight[chunk_id]
             # Se restano job mancanti in questa fetta, verra' risottomessa
             # al prossimo giro con un nuovo attempt id.
-            attempt[chunk_id] += 1
             pending_chunks.add(chunk_id)
+
+    # Simulazioni abbandonate (D3): fallite in MAX_CHUNK_FAILURES chunk. Il resto e'
+    # completo; si scrive l'elenco e ci si ferma senza score e senza marker di
+    # completamento: gli score aggregano su tutte le simulazioni.
+    pending_left = [p[0] for p in _pending_job_names(work_units, result_dir)]
+    abandoned = lpb.abandoned_simulations(records_root)
+    gave_up = [j for j in pending_left if j in abandoned]
+    csv_path = os.path.join(work_path, "abandoned_simulations.csv")
+    if gave_up:
+        lpb.write_abandoned_csv(csv_path, [(f"{subjects[int(j.split('_')[1])].model.boolean_family}/"
+                                             f"{subjects[int(j.split('_')[1])].model.boolean_model}", j,
+                                            abandoned[j]["attempts"], abandoned[j]["reason"])
+                                           for j in gave_up])
+        print(f"ERRORE: {len(gave_up)} simulazioni abbandonate dopo {lpb.MAX_CHUNK_FAILURES} chunk falliti "
+              f"(elenco in {csv_path}):")
+        for j in gave_up[:50]:
+            print(f"  {j}: {abandoned[j]['reason']}")
+        return {"complete": False, "abandoned": gave_up}
+    if os.path.exists(csv_path):
+        os.remove(csv_path)      # elenco di una run precedente, ormai superato
+    if pending_left:
+        # Non dovrebbe succedere (il ciclo finisce solo senza pending): meglio dirlo.
+        print(f"ERRORE: {len(pending_left)} simulazioni ancora senza risultato (es. {pending_left[:3]})")
+        return {"complete": False, "abandoned": []}
 
     # Gli score aggregano su TUTTI i subject: un'invocazione che ne copre una
     # parte non ha i dati per calcolarli, e un riassunto costruito in silenzio
@@ -968,11 +1065,13 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
             _compute_evaluation_scores(subjects, test_contexts, output_dir, result_dir, n_replicates,
                                         subject_range=(i, i + 1))
         print("TEST: score calcolati solo sui subject e i contesti del test.")
-        return
+        write_cell_cap_report(subjects, work_units, result_dir, os.path.join(work_path, "cell_cap_report.csv"))
+        return {"complete": True, "abandoned": [], "full": True, "n_simulations": len(work_units)}
     if not compute_scores:
         print(f"Range di subject [{lo}, {hi}): score NON calcolati. "
               f"Uniti i risultati dei due siti, lanciare con --scores-only.")
-        return
+        write_cell_cap_report(subjects, work_units, result_dir, os.path.join(work_path, "cell_cap_report.csv"))
+        return {"complete": True, "abandoned": [], "full": False, "n_simulations": len(work_units)}
     if (lo, hi) != (0, len(subjects)):
         print(f"Computing evaluation scores per i subject [{lo}, {hi}) di questa invocazione. "
               f"Gli aggregati su TUTTI i subject vanno rifatti dopo il merge, con --scores-only.")
@@ -980,6 +1079,9 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
         print("Computing evaluation scores...")
     _compute_evaluation_scores(subjects, contexts, output_dir, result_dir, n_replicates,
                                 subject_range=(lo, hi))
+    write_cell_cap_report(subjects, work_units, result_dir, os.path.join(work_path, "cell_cap_report.csv"))
+    return {"complete": True, "abandoned": [], "full": (lo, hi) == (0, len(subjects)),
+            "n_simulations": len(work_units)}
 
 
 def write_initial_positions_digest(pool_path, stage_seed, spec, out_path):
@@ -1085,6 +1187,8 @@ def compute_scores_only(N_CONTEXT, spec, work_path, pool_path,
           f"contesti x {n_replicates} repliche...")
     _compute_evaluation_scores(subjects, contexts, output_dir, result_dir, n_replicates,
                                 subject_range=(lo, hi))
+    write_cell_cap_report(subjects, build_work_units(subjects, contexts, n_replicates, (lo, hi)), result_dir,
+                          os.path.join(work_path, "cell_cap_report.csv"))
 
 
 if __name__ == "__main__":
@@ -1151,6 +1255,13 @@ if __name__ == "__main__":
     parser.add_argument('--subject-end', type=int, default=None,
                         help='Ultimo subject di questa invocazione (ESCLUSO). Range mezzo-aperto, '
                              'cosi\' [0,N) e [N,M) sono complementari senza sovrapposizioni.')
+    parser.add_argument('--max-live-cells', type=int, required=True,
+                        help="Tetto di cellule VIVE (OFFLINE_EXTRACTION_MAX_LIVE_CELLS, 20000): "
+                             "change offline-dataset-failures-cell-cap")
+    parser.add_argument('--done-file', type=str, default=None,
+                        help="Marker di completamento (unico output Snakemake della regola sampling, "
+                             "change offline-dataset-failures-cell-cap D7): scritto per ultimo, solo "
+                             "con tutte le simulazioni del piano presenti, mai su un range parziale")
     parser.add_argument('--scores-only', action='store_true',
                         help='Non simula niente: calcola gli score di valutazione su una result_dir '
                              'gia\' completa. E\' il passo finale di un run partizionato, dopo aver '
@@ -1197,6 +1308,9 @@ if __name__ == "__main__":
                             extraction_grid_seed=args.extraction_grid_seed,
                             subsample_seed=args.sampling_seed, n_replicates=args.replicates,
                             subject_start=args.subject_start, subject_end=args.subject_end)
+        if args.done_file and args.subject_start is None and args.subject_end is None:
+            lpb.write_done_file(args.done_file, {"stage": "sampling", "via": "scores-only",
+                                                 "time": time.strftime("%Y-%m-%d %H:%M:%S")})
         sys.exit(0)
 
     if args.backend == 'local-pool':
@@ -1213,7 +1327,7 @@ if __name__ == "__main__":
             print(f"  {arg}: {value}")
         print("==================================================")
 
-        run_sampling_local_pool(
+        status = run_sampling_local_pool(
             args.N_Context, spec, args.work_path, args.pool_path, args.chunk_total,
             remote_url=args.remote_url, remote_temp_path=args.remote_temp_path,
             remote_results_path=args.remote_results_path, pool_script_name=args.pool_script_name,
@@ -1221,8 +1335,14 @@ if __name__ == "__main__":
             extraction_grid_seed=args.extraction_grid_seed, subsample_seed=args.sampling_seed,
             subject_start=args.subject_start, subject_end=args.subject_end,
             test_subjects=(None if not args.test_subjects else [int(x) for x in args.test_subjects.split(",")]),
-            test_n_contexts=args.test_contexts,
+            test_n_contexts=args.test_contexts, max_live_cells=args.max_live_cells,
         )
+        if not status["complete"]:
+            sys.exit(1)      # abbandonate: elenco gia' scritto, nessun marker
+        if args.done_file and status.get("full"):
+            lpb.write_done_file(args.done_file, {"stage": "sampling", "n_simulations": status["n_simulations"],
+                                                 "test": bool(args.test_subjects or args.test_contexts),
+                                                 "time": time.strftime("%Y-%m-%d %H:%M:%S")})
         sys.exit(0)
 
     # Validate that all remote parameters are provided if use_remote is True
@@ -1262,5 +1382,11 @@ if __name__ == "__main__":
     print("==================================================")
 
     run_sampling(args.N_Context, spec, args.work_path, args.pool_path, physiboss, max_jobs_stop, max_jobs_resume,
-                 n_replicates=args.replicates, extraction_grid_seed=args.extraction_grid_seed, subsample_seed=args.sampling_seed)
+                 n_replicates=args.replicates, extraction_grid_seed=args.extraction_grid_seed, subsample_seed=args.sampling_seed,
+                 max_live_cells=args.max_live_cells)
+    # Backend storici (un job per simulazione / locale): niente conteggio dei fallimenti;
+    # il marker si scrive come prima valeva l'uscita a 0 della regola.
+    if args.done_file:
+        lpb.write_done_file(args.done_file, {"stage": "sampling", "backend": args.backend,
+                                             "time": time.strftime("%Y-%m-%d %H:%M:%S")})
 

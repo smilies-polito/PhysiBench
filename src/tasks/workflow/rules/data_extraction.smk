@@ -25,13 +25,14 @@ TEST_EXTRACTION = (f"--test-contexts {config['test_extraction_contexts']}"
 # si lancia appena esistono le run del campione.
 rule reuse_test:
     input:
-        sampling = config["sampling_dir"],
+        sampling_done = config["sampling_done_file"],
         pool = config["selected_pool_dir"],
         initial_conditions = config["initial_conditions_file"],
         extraction_contexts = config["extraction_contexts_file"],
     output:
         result = config["reuse_test_file"],
     params:
+        sampling_dir = config["sampling_dir"],
         scratch = config["reuse_test_scratch_dir"],
         sampling_seed = config["SAMPLING_SEED"],
         grid_seed = config["EXTRACTION_GRID_SEED"],
@@ -39,6 +40,7 @@ rule reuse_test:
         grid_size = config["extraction_grid_size"],
         replicates = config.get("REPLICATES", 3),
         save_time = config["extraction_save_time"],
+        max_live_cells = config["OFFLINE_EXTRACTION_MAX_LIVE_CELLS"],
         remote_user = config["remote_user"],
         remote_host = config["remote_host"],
         remote_base = config["extraction_remote_base"],
@@ -49,7 +51,7 @@ rule reuse_test:
     shell:
         """
         python workflow/scripts/reuse_test.py \\
-            --sampling-dir "{input.sampling}" \\
+            --sampling-dir "{params.sampling_dir}" \\
             --pool "{input.pool}" \\
             --initial-conditions "{input.initial_conditions}" \\
             --sampling-seed {params.sampling_seed} \\
@@ -58,6 +60,7 @@ rule reuse_test:
             --grid-size {params.grid_size} \\
             --replicates {params.replicates} \\
             --save-time {params.save_time} \\
+            --max-live-cells {params.max_live_cells} \\
             --scratch-dir "{params.scratch}" \\
             --output "{output.result}" \\
             --remote-user '{params.remote_user}' \\
@@ -76,20 +79,21 @@ rule convert_sampling_to_dataset:
     input:
         reuse_test = config["reuse_test_file"],
         filtering = config["filtering_output_dir"],
-        sampling = config["sampling_dir"],
+        sampling_done = config["sampling_done_file"],
         initial_conditions = config["initial_conditions_file"],
         extraction_contexts = config["extraction_contexts_file"],
     output:
         done = config["conversion_done_file"],
     params:
         selected_models = SELECTED_MODELS,
+        sampling_dir = config["sampling_dir"],
         dataset_root = config["extraction_results_dir"],
         replicates = config.get("REPLICATES", 3),
         n_offline = config["sampling_number_of_contexts"],
     shell:
         """
         python workflow/scripts/convert_sampling_to_dataset.py \\
-            --sampling-dir "{input.sampling}" \\
+            --sampling-dir "{params.sampling_dir}" \\
             --n-offline {params.n_offline} \\
             --selected-models "{params.selected_models}" \\
             --initial-conditions "{input.initial_conditions}" \\
@@ -110,7 +114,9 @@ rule data_extraction_hpc:
         initial_conditions = config["initial_conditions_file"],
         extraction_contexts = config["extraction_contexts_file"],
     output:
-        extraction_dir = protected(directory(config["extraction_times_dir"]))
+        # Solo il marker (change offline-dataset-failures-cell-cap, D7): dati e tempi
+        # non sono output, cosi' Snakemake non li cancella mai (fallimento, ripresa).
+        done = config["extraction_done_file"],
     params:
         remote_user = config["remote_user"],
         remote_host = config["remote_host"],
@@ -126,6 +132,7 @@ rule data_extraction_hpc:
         replicates = config.get("REPLICATES", 3),
         max_concurrent = config["extraction_max_concurrent"],
         save_time = config["extraction_save_time"],
+        max_live_cells = config["OFFLINE_EXTRACTION_MAX_LIVE_CELLS"],
         max_retries = config["extraction_max_retries"],
         stale_minutes = config["extraction_stale_minutes"],
         times_dir = config["extraction_times_dir"],
@@ -157,6 +164,7 @@ rule data_extraction_hpc:
             --replicates {params.replicates} \\
             --max-concurrent {params.max_concurrent} \\
             --save-time {params.save_time} \\
+            --max-live-cells {params.max_live_cells} \\
             --max-retries {params.max_retries} \\
             --stale-minutes {params.stale_minutes} \\
             --base-mount-path '{params.base_output_dir}' \\
@@ -165,12 +173,13 @@ rule data_extraction_hpc:
             --backend '{params.backend}' \\
             --chunk-total {params.chunk_total} \\
             --pool-script-name '{params.pool_script_name}' \\
-            --poll-interval {params.poll_interval} {params.test}
+            --poll-interval {params.poll_interval} \\
+            --done-file '{output.done}' {params.test}
         """
 
 rule data_extraction_generate_manifest:
     input:
-        times = rules.data_extraction_hpc.output.extraction_dir,
+        extraction_done = rules.data_extraction_hpc.output.done,
         # model_selection.json sta dentro l'output-directory del filtering:
         # dipendenza dalla directory, il file passa come parametro.
         filtering = config["filtering_output_dir"],

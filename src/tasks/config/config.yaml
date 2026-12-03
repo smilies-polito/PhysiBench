@@ -241,7 +241,18 @@ MUTATION:
 #--------------------------------------------------#
 
 sampling_dir: "../../output/sampling"
+# Marker di completamento dell'offline (change offline-dataset-failures-cell-cap, D7):
+# e' l'UNICO output della regola sampling. La cartella dei risultati non e' un output
+# di Snakemake, che altrimenti la cancellerebbe se la regola fallisce o viene ripresa
+# con --rerun-incomplete. Lo scrive il client solo a piano completo.
+sampling_done_file: "../../output/sampling.done"
 sampling_number_of_contexts: 215
+# Tetto di cellule di offline ed estrazione (change offline-dataset-failures-cell-cap,
+# decisione utente 2026-12-03): 20000 cellule VIVE, invece delle 3500 di selezione e
+# protocolli. Misurato: le 36 simulazioni della prova che toccavano 3500 arrivano tutte
+# alla fine, al massimo 4462 vive (tmp_tests/cell_cap_nocap). Una simulazione che tocca
+# comunque il tetto si tiene, marcata (run_info: stop = cell_cap).
+OFFLINE_EXTRACTION_MAX_LIVE_CELLS: 20000
 
 # Divisione del filtraggio fra due cluster (Polito / Unito). Con entrambi a null
 # il run copre tutti i subject, come sempre. NON dividere la cartella del pool:
@@ -361,6 +372,8 @@ reuse_test_file: "../../output/reuse_test/reuse_test.json"
 reuse_test_scratch_dir: "../../output/reuse_test/runs"
 conversion_done_file: "../../output/conversion/conversion_done.json"
 extraction_times_dir: "../../data/simulation_dataset/times"
+# Marker di completamento dell'estrazione: unico output di data_extraction_hpc (D7).
+extraction_done_file: "../../data/simulation_dataset/extraction.done"
 
 # Extra HPC settings
 extraction_remote_base: "/home/(user)/(some_path)" # Base directory on the HPC

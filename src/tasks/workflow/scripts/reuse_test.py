@@ -13,7 +13,8 @@ Le 14 run si rifanno con il codice dell'estrazione (payload di
 data_extraction_hpc, worker local_pool_chunk_worker, postprocess) e si
 confrontano con quelle offline:
   - cell_data: identico in ogni campo e valore, senza tolleranza;
-  - input_parameters: identico in ogni campo, nessuna chiave esclusa.
+  - input_parameters: identico in ogni campo, nessuna chiave esclusa;
+  - run_info (come si e' fermata, quanti frame: change offline-dataset-failures-cell-cap): identico.
 Scrive reuse_test.json con l'esito per run; status "passed" solo se tutte e 14
 coincidono. Va rifatto se cambiano il codice di simulazione o il container.
 
@@ -53,7 +54,8 @@ def choose_sample(subjects_rows, seed, candidate_contexts):
 def offline_files(sampling_dir, subject_index, context_number, replicate):
     job = f"subject_{subject_index}_context_{context_number - 1}_rep_{replicate - 1}"
     post = os.path.join(sampling_dir, "results", job, "post_json")
-    return (os.path.join(post, f"cell_data_{job}.json.gz"), os.path.join(post, f"input_parameters_{job}.json"))
+    return (os.path.join(post, f"cell_data_{job}.json.gz"), os.path.join(post, f"input_parameters_{job}.json"),
+            os.path.join(post, f"run_info_{job}.json"))
 
 
 def first_difference(a, b, path=""):
@@ -86,6 +88,7 @@ def run_extraction_path(sample, args, conditions):
     d.CONDITIONS = conditions
     d.GRID_SEED, d.SUBSAMPLE_SEED, d.N_OFFLINE, d.GRID_SIZE = args.grid_seed, args.sampling_seed, args.n_offline, args.grid_size
     d.N_REPLICATES, d.SAVE_TIME = args.replicates, args.save_time
+    d.MAX_LIVE_CELLS = args.max_live_cells
     # Una cartella nuova per ogni esecuzione: con run gia' presenti l'estrazione
     # le salterebbe e il test passerebbe senza rifare niente.
     import time
@@ -115,7 +118,8 @@ def run_extraction_path(sample, args, conditions):
             stem = d.dataset_file_stem(cond, ctx, rep)
             out[(family, model, cond, ctx, rep)] = (
                 os.path.join(base_model_dir, "data", "cell_data", f"cell_data_{stem}.json.gz"),
-                os.path.join(base_model_dir, "data", "input_parameters", f"input_parameters_{stem}.json"))
+                os.path.join(base_model_dir, "data", "input_parameters", f"input_parameters_{stem}.json"),
+                os.path.join(base_model_dir, "data", "run_info", f"run_info_{stem}.json"))
     return out
 
 
@@ -130,6 +134,8 @@ def main():
     ap.add_argument("--grid-size", type=int, required=True)
     ap.add_argument("--replicates", type=int, default=3)
     ap.add_argument("--save-time", type=int, default=60)
+    ap.add_argument("--max-live-cells", type=int, required=True,
+                    help="OFFLINE_EXTRACTION_MAX_LIVE_CELLS: lo stesso tetto dell'offline")
     ap.add_argument("--scratch-dir", required=True,
                     help="Dove scrivere le run rifatte (fuori dal dataset), in una sottocartella nuova per esecuzione")
     ap.add_argument("--output", required=True, help="reuse_test.json")
@@ -164,21 +170,27 @@ def main():
     redone = run_extraction_path(sample, args, conditions)
     runs, passed = [], True
     for family, model, subject_index, cond, ctx, rep in sample:
-        off_cell, off_ip = offline_files(args.sampling_dir, subject_index, ctx, rep)
-        ext_cell, ext_ip = redone[(family, model, cond, ctx, rep)]
+        off_cell, off_ip, off_ri = offline_files(args.sampling_dir, subject_index, ctx, rep)
+        ext_cell, ext_ip, ext_ri = redone[(family, model, cond, ctx, rep)]
         entry = {"family": family, "model": model, "subject_index": subject_index, "initial_condition": cond,
                  "context": ctx, "replicate": rep}
-        if not (os.path.isfile(ext_cell) and os.path.isfile(ext_ip)):
-            entry.update(cell_data_equal=False, input_parameters_equal=False,
+        if not (os.path.isfile(ext_cell) and os.path.isfile(ext_ip) and os.path.isfile(ext_ri)):
+            entry.update(cell_data_equal=False, input_parameters_equal=False, run_info_equal=False,
                          difference="extraction run produced no files")
+        elif not os.path.isfile(off_ri):
+            entry.update(cell_data_equal=False, input_parameters_equal=False, run_info_equal=False,
+                         difference="offline run has no run_info (made before change offline-dataset-failures-cell-cap)")
         else:
             with gzip.open(off_cell, "rt") as f1, gzip.open(ext_cell, "rt") as f2:
                 cd = first_difference(json.load(f1), json.load(f2))
             with open(off_ip) as f1, open(ext_ip) as f2:
                 ipd = first_difference(json.load(f1), json.load(f2))
-            entry.update(cell_data_equal=cd is None, input_parameters_equal=ipd is None,
-                         difference=("cell_data " + cd) if cd else (("input_parameters " + ipd) if ipd else None))
-        passed &= entry["cell_data_equal"] and entry["input_parameters_equal"]
+            with open(off_ri) as f1, open(ext_ri) as f2:
+                rid = first_difference(json.load(f1), json.load(f2))
+            entry.update(cell_data_equal=cd is None, input_parameters_equal=ipd is None, run_info_equal=rid is None,
+                         difference=("cell_data " + cd) if cd else (("input_parameters " + ipd) if ipd else
+                                                                    (("run_info " + rid) if rid else None)))
+        passed &= entry["cell_data_equal"] and entry["input_parameters_equal"] and entry["run_info_equal"]
         runs.append(entry)
         print(f"  {family}/{model} cond {cond} ctx {ctx} rep {rep}: "
               f"{'identical' if entry['difference'] is None else 'DIFFERENT -- ' + entry['difference']}")

@@ -315,7 +315,7 @@ One driver, `selection_driver.py`, runs both phases. The **interface** phase wor
   - The precision `e` (`SELECTION_HOAD_E`) is 0.20, chosen with a pilot run (15 replicates for 30 candidates of cell_cycle and EGFTNF): 91–96 % of the candidates stop before the cap, against 64–81 % with 0.15.
   - Each replicate has its own seed, derived from `REPLICATE_SEED`, the candidate and the replicate number, and kept in `[0, 2³¹ − 1]`: PhysiCell reads `random_seed` as a signed 32-bit integer and saturates larger values.
 - **Zero-signature filter.** After the first block, a candidate whose mean signature has 0 live cells in at least 70 % of its 1,728 entries (`SELECTION_ZERO_FRACTION`) is removed, with reason `zero_signature`. Such a model does not respond to the protocols. It costs no further replicate and is not selected, but its counts are kept.
-- **Failures.** A candidate is discarded if any of its simulations fails after one retry with the same seed: simulator error, early termination, or the cell cap `MAX_ALIVE_CELLS = 3500` in `main.cpp`, reported separately as `cell_cap`. In the selection the cap counts live cells only.
+- **Failures.** A candidate is discarded if any of its simulations fails after one retry with the same seed: simulator error, early termination, or the cell cap of 3,500 (`user_parameters/max_live_cells`; `MAX_ALIVE_CELLS` in `main.cpp` when the node is absent), reported separately as `cell_cap`. In the selection the cap counts live cells only.
 - **Simulator switches (selection only).** The selection turns on three switches of the simulator (`write_live_counts`, `stop_on_extinction`, `cell_cap_live_only`, in `<user_parameters>`). No other stage turns them on: they are off in the XML template, and absent means off.
   - PhysiCell writes the live-cell count of each saved frame (cycle phase code 14, the rule `postprocess.py` uses for "alive") to `output/live_counts.txt`. The node worker reads the counts from there and does not run `postprocess.py`, so each selection simulation starts the container once.
   - When a saved frame has no live cell, PhysiCell prints an extinction marker and stops. The worker fills the remaining frames with 0. This is exact: dead cells do not revert and nothing adds cells, so the count cannot leave 0. A run that ends early without the marker is still an early termination.
@@ -496,7 +496,7 @@ not evidence that the model is unresponsive.
 ## 6. Multiscale Simulation Extraction (`rule data_extraction_hpc`)
 **Description**: Generates the dataset on the HPC for the 60 selected models: the first `extraction_number_of_contexts` contexts × 5 initial conditions × 3 replicates, i.e. 450,000 time-resolved trajectories with the block of 500. The chain is `reuse_test` (14 offline runs re-simulated through the extraction path, which must be identical) → `convert_sampling_to_dataset` (offline runs of the selected models, under their assigned condition, copied into the dataset) → `data_extraction_hpc` (simulates only what is missing) → `data_extraction_generate_manifest` (fails on missing or extra simulations).
 **Inputs**: `model_selection.json` (from `rule filtering`), `initial_conditions.json` (`rule initial_conditions`), `extraction_contexts.json` (`rule extraction_contexts`)
-**Outputs**: `data/simulation_dataset`: per model `data/cell_data` and `data/input_parameters`, named `<condition>_<context>_<replicate>`; per-simulation compute times in `times/`; `multiscale_simulations_manifest.json`
+**Outputs**: `data/simulation_dataset`: per model `data/cell_data`, `data/input_parameters` and `data/run_info`, named `<condition>_<context>_<replicate>`; per-simulation compute times in `times/`; `multiscale_simulations_manifest.json`
 **Config Hyperparameters**:
 - `extraction_number_of_contexts`: 500 (allowed: 500, 1000, 1500, 2000; raising it simulates only the new contexts)
 - `extraction_grid_size`: 2000
@@ -504,3 +504,12 @@ not evidence that the model is unresponsive.
 - `extraction_save_time`: 60
 - `extraction_max_retries`: 1
 - `extraction_stale_minutes`: 1500
+
+#### Failed simulations, cell cap and completion files
+
+These rules apply to offline filtering (`rule sampling`) and to the extraction (`rule data_extraction_hpc`).
+
+- **Failures.** A simulation fails in a chunk when its final `.err` marker is written, after the retries inside the chunk. A failed simulation is resubmitted in one more chunk; if it fails there too, it is abandoned. A chunk stopped at the walltime, or a simulation that never ran, is not a failure. The client finishes every other chunk and model, writes `abandoned_simulations.csv` (model, simulation, chunk attempts, reason) and exits 1. Offline then computes no scores, and neither stage writes its completion file. The csv is in the offline work directory or in `times/`.
+- **Retrying an abandoned simulation.** Failures are counted from the chunk records kept on the client, `chunk_logs/<chunk>/markers/<simulation>.err`. To retry, move the records that hold its `.err` marker out of `chunk_logs/` and run the rule again. Keep `chunk_logs/chunk_attempts.json`: it numbers the chunks (`_a<n>`), so a new chunk never reuses an old name.
+- **Cell cap.** Offline and extraction stop a simulation above `OFFLINE_EXTRACTION_MAX_LIVE_CELLS` (20,000) live cells. A stopped simulation is kept. Its `run_info` (`data/run_info/run_info_<condition>_<context>_<replicate>.json`, and `stop` and `n_frames` in the manifest) records `stop: cell_cap` and the number of frames written, which is fewer than 37; missing frames are not padded. In offline its scores are NaN, and `output/sampling/cell_cap_report.csv` counts, per model, completed and stopped simulations.
+- **Completion files.** The two rules declare only `output/sampling.done` and `data/simulation_dataset/extraction.done` as outputs; the result directories are parameters. Snakemake therefore never removes results, after a failed rule or with `--rerun-incomplete`. A completion file is written last, only when nothing is missing or abandoned.
