@@ -24,6 +24,7 @@ from initial_positions import (InitialPosition, model_stream, log_coverage_param
 from physiboss import ModelParameters, Protocols, RemotePhysiboss, LocalPhysiboss, SSH_MULTIPLEX_ARGS_STRINGIFIED, run_command
 from doe_covering_array import numbered_contexts
 import local_pool_backend as lpb
+import pool_accounts as pa
 import subprocess
 import numpy as np
 import time
@@ -768,65 +769,21 @@ def _slurm_job_alive(job_id, remote_url):
         return None
 
 
-def _submit_chunk(chunk_dir_local, chunk_remote_name, remote_url, remote_temp_path, pool_script_name):
-    while True:
-        rc = os.system(
-            f"{SSH_ENV_PREFIX_STR} scp {SSH_MULTIPLEX_ARGS_STRINGIFIED} -r {chunk_dir_local} {remote_url}:{remote_temp_path}/{chunk_remote_name}"
-        )
-        if rc == 0:
-            break
-        print(f"⚠️ scp failed for chunk {chunk_remote_name} (exit={rc}). Retry in 60s...")
-        time.sleep(60)
-    while True:
-        try:
-            out = subprocess.check_output(
-                SSH_ENV_PREFIX + ["ssh"] + SSH_MULTIPLEX_ARGS_STRINGIFIED.split()
-                + [remote_url, f"sbatch {pool_script_name} {chunk_remote_name}"],
-                stderr=subprocess.STDOUT,
-            ).decode()
-            print(out.strip())
-            return _parse_slurm_job_id(out)
-        except Exception as e:
-            print(f"⚠️ sbatch failed for chunk {chunk_remote_name} ({e}). Retry in 60s...")
-            time.sleep(60)
-
-
-def _check_remote_chunk_status(chunk_remote_name, remote_results_path, remote_url):
-    cmd = (
-        f"if [ -f {remote_results_path}/{chunk_remote_name}/finished.ok ]; then echo OK; "
-        f"elif [ -f {remote_results_path}/{chunk_remote_name}/finished.err ]; then echo ERR; "
-        f"else echo NONE; fi"
-    )
-    try:
-        out = subprocess.check_output(
-            SSH_ENV_PREFIX + ["ssh"] + SSH_MULTIPLEX_ARGS_STRINGIFIED.split() + [remote_url, cmd],
-            stderr=subprocess.STDOUT, timeout=20,
-        )
-        return out.decode().strip().splitlines()[-1].strip()
-    except Exception:
-        return "NONE"
-
-
-def _remote_rm(remote_url, paths):
-    """rm -rf dei path sull'HPC. Separata per poterla sostituire nei test."""
-    os.system(f"{SSH_ENV_PREFIX_STR} ssh {SSH_MULTIPLEX_ARGS_STRINGIFIED} {remote_url} "
-              f"rm -rf {' '.join(paths)} 2>/dev/null")
-
-
-def _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, chunk_dir_local, result_dir,
-                            remote_temp_path, expected_job_names=None, records_dir=None):
+def _fetch_and_merge_chunk(chunk_remote_name, account, chunk_dir_local, result_dir,
+                            expected_job_names=None, records_dir=None):
     """
     Recupera (best-effort: anche se il chunk e' finito in errore/walltime,
     tutto cio' che e' gia' stato completato ha comunque un finished.ok
     per-task) i job gia' completati e li sposta in result_dir/<job_name>.
     Mai perde lavoro gia' fatto, anche se il chunk nel complesso non ha
-    finito in tempo.
+    finito in tempo. account: il pool_accounts.PoolAccount su cui il tentativo
+    e' stato sottomesso (change two-hpc-accounts-offline): tutto passa da li'.
     """
     local_jobs = os.path.join(chunk_dir_local, "fetched_jobs")
     os.makedirs(local_jobs, exist_ok=True)
     # Due sorgenti, non una. results/<chunk>/jobs e' dove harvest() sposta i job
     # quando lo script riesce a girare (fine normale, errore, SIGTERM da
-    # walltime). <temp>/<chunk>/jobs e' dove restano se il job e' stato ucciso
+    # walltime). jobs/<chunk>/jobs e' dove restano se il job e' stato ucciso
     # di brutto e nessun trap e' partito: i task completati hanno comunque il
     # loro finished.ok, e senza questa seconda scp andrebbero persi e rifatti.
     # Prima l'archivio: harvest() impacchetta i soli post_json, cioe' ~2 KB per
@@ -836,28 +793,23 @@ def _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, c
     # Qualche tentativo prima di arrendersi (download_chunk_tar): harvest() scrive
     # il tar PRIMA del marker, ma su filesystem di rete il marker puo' diventare
     # visibile per primo. Helper condiviso con l'estrazione (design D7).
-    def _scp(remote_path, local_path):
-        os.system(f"{SSH_ENV_PREFIX_STR} scp {SSH_MULTIPLEX_ARGS_STRINGIFIED} "
-                  f"{remote_url}:{remote_path} {local_path} 2>/dev/null")
-    tar_ok = lpb.download_chunk_tar(_scp, f"{remote_results_path}/{chunk_remote_name}/post_json.tar",
+    tar_ok = lpb.download_chunk_tar(lambda remote, local: account.scp_from(remote, local),
+                                    f"{account.results}/{chunk_remote_name}/post_json.tar",
                                     os.path.join(chunk_dir_local, "post_json.tar"), local_jobs)
     if not tar_ok:
         # Nessun archivio: il chunk e' stato ucciso senza che harvest() girasse.
         # Si ricade sul trasferimento per-file, lento ma capace di recuperare da
         # entrambe le posizioni cio' che era stato completato.
         print(f"[local-pool] {chunk_remote_name}: nessun post_json.tar, fallback su scp per-file")
-        for remote_jobs in (f"{remote_results_path}/{chunk_remote_name}/jobs",
-                            f"{remote_temp_path}/{chunk_remote_name}/jobs"):
-            os.system(f"{SSH_ENV_PREFIX_STR} scp {SSH_MULTIPLEX_ARGS_STRINGIFIED} -r "
-                      f"{remote_url}:{remote_jobs}/* {local_jobs} 2>/dev/null")
+        for remote_jobs in (f"{account.results}/{chunk_remote_name}/jobs",
+                            f"{account.jobs}/{chunk_remote_name}/jobs"):
+            account.scp_from(f"{remote_jobs}/*", local_jobs, recursive=True)
         # Anche i marker .err e i log delle fallite (D1): senza, una simulazione
         # fallita in un chunk ucciso sembrerebbe solo "non partita".
         os.makedirs(os.path.join(local_jobs, "markers"), exist_ok=True)
-        os.system(f"{SSH_ENV_PREFIX_STR} scp {SSH_MULTIPLEX_ARGS_STRINGIFIED} "
-                  f"{remote_url}:{remote_temp_path}/{chunk_remote_name}/markers/*.err "
-                  f"{os.path.join(local_jobs, 'markers')}/ 2>/dev/null")
-        os.system(f"{SSH_ENV_PREFIX_STR} scp {SSH_MULTIPLEX_ARGS_STRINGIFIED} -r "
-                  f"{remote_url}:{remote_temp_path}/{chunk_remote_name}/failed_logs {local_jobs}/ 2>/dev/null")
+        account.scp_from(f"{account.jobs}/{chunk_remote_name}/markers/*.err",
+                         os.path.join(local_jobs, "markers") + "/")
+        account.scp_from(f"{account.jobs}/{chunk_remote_name}/failed_logs", local_jobs + "/", recursive=True)
 
     merged = 0
     if os.path.isdir(local_jobs):
@@ -870,7 +822,7 @@ def _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, c
                 shutil.rmtree(job_dst)
             shutil.move(job_src, job_dst)
             merged += 1
-    print(f"[local-pool] chunk {chunk_remote_name}: {merged} job uniti in {result_dir}")
+    print(f"[local-pool] chunk {chunk_remote_name} ({account.name}): {merged} job uniti in {result_dir}")
     lpb.keep_chunk_records(local_jobs, records_dir or os.path.join(os.path.dirname(result_dir), "chunk_logs",
                                                                chunk_remote_name))
 
@@ -879,25 +831,13 @@ def _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, c
     # nessun cell_data che manchi in locale (change pre-offline-fixes, D3-D5).
     expected = list(expected_job_names or [])
     missing = [j for j in expected if not simulation_is_present(result_dir, j)]
-
-    def _list_remote():
-        cmd = lpb.remote_cell_jobs_command([f"{remote_results_path}/{chunk_remote_name}/jobs",
-                                            f"{remote_temp_path}/{chunk_remote_name}/jobs"])
-        try:
-            p = subprocess.run(SSH_ENV_PREFIX + ["ssh"] + SSH_MULTIPLEX_ARGS_STRINGIFIED.split() + [remote_url, cmd],
-                               capture_output=True, text=True, timeout=600)
-        except (subprocess.SubprocessError, OSError):
-            return None
-        return lpb.parse_remote_cell_jobs(p.returncode, p.stdout)
-
-    removable, why = lpb.remote_dirs_removable(tar_ok, missing, _list_remote)
+    removable, why = lpb.remote_dirs_removable(tar_ok, missing, lambda: account.list_cell_jobs(chunk_remote_name))
     if not removable:
         print(f"[local-pool] chunk {chunk_remote_name}: {why}: output remoto NON cancellato.")
         return merged
     if missing:
         print(f"[local-pool] chunk {chunk_remote_name}: {why}: output remoto cancellato.")
-    _remote_rm(remote_url, [f"{remote_temp_path}/{chunk_remote_name}",
-                            f"{remote_results_path}/{chunk_remote_name}"])
+    account.remove(chunk_remote_name)
     return merged
 
 
@@ -914,11 +854,11 @@ def offline_sim_params(max_live_cells):
 
 
 def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
-                             remote_url, remote_temp_path, remote_results_path,
-                             pool_script_name, poll_interval_seconds=30, n_replicates=1,
+                             accounts, pool_script_name, poll_interval_seconds=30, n_replicates=1,
                              *, extraction_grid_seed, subsample_seed,
                              subject_start=None, subject_end=None, compute_scores=True,
-                             test_subjects=None, test_n_contexts=None, max_live_cells=None):
+                             test_subjects=None, test_n_contexts=None, max_live_cells=None,
+                             preflight=True, poll_hook=None):
     """
     Backend local-pool: invece di un job SLURM per simulazione (run_sampling
     con RemotePhysibossInterface), divide subjects x contexts in
@@ -927,14 +867,22 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
     un pool di worker locali (local_pool_chunk_worker.py), su un nodo
     intero -- stesso principio di Morris/Sobol in tubulomodel. Resta
     invocabile da Snakemake esattamente come run_sampling: sottomette via
-    ssh/scp riusando la stessa infrastruttura remota gia' configurata
-    (remote_url/remote_temp_path/remote_results_path), non lancia sbatch
-    direttamente (Snakemake gira su una macchina diversa dall'HPC).
+    ssh/scp, non lancia sbatch direttamente (Snakemake gira su una macchina
+    diversa dall'HPC).
+
+    Account (change two-hpc-accounts-offline): `accounts` e' la lista di
+    pool_accounts.PoolAccount del blocco OFFLINE_HPC, default per primo. Ogni
+    tentativo va sull'account con piu' posti liberi (tetto meno tentativi aperti)
+    e resta li' finche' non e' raccolto; il tentativo dopo riparte dal client.
+    Ogni sottomissione lascia chunk_logs/<tentativo>/submitted.json: un client
+    riavviato riprende i tentativi ancora aperti invece di rifarli.
 
     Resumability: ad ogni giro, i job (subject, context) gia' presenti in
     result_dir vengono esclusi dal payload del chunk -- un chunk
     risottomesso (perche' incompleto per walltime) rifa' SOLO cio' che
-    manca davvero, mai da capo.
+    manca davvero, mai da capo. Esclusi anche quelli di un tentativo in volo.
+
+    poll_hook: solo test, chiamata a ogni giro con (records_root, accounts).
     """
     output_dir = work_path
     result_dir = os.path.join(work_path, "results")
@@ -968,51 +916,77 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
     ranges = _chunk_ranges(len(work_units), chunk_total)
     chunks_root = os.path.join(work_path, "chunks")
     os.makedirs(chunks_root, exist_ok=True)
-
-    pending_chunks = set(range(len(ranges)))
-    in_flight = {}  # chunk_id -> chunk_remote_name
     # Record dei chunk sul client (run.json, failed_logs/, markers/*.err): da qui si
-    # contano i fallimenti di ogni simulazione (change offline-dataset-failures-cell-cap, D2).
+    # contano i fallimenti di ogni simulazione (change offline-dataset-failures-cell-cap, D2),
+    # e i tentativi in volo (submitted.json, change two-hpc-accounts-offline, D3).
     records_root = os.path.join(work_path, "chunk_logs")
+
+    # Prima di qualunque sottomissione: record aperti solo su account configurati,
+    # poi lo stesso contenuto su ogni account (D5).
+    pa.check_open_accounts(records_root, accounts)
+    if preflight:
+        pa.preflight_pool_accounts(accounts, pool_script_name)
+    by_name = {a.name: a for a in accounts}
+
+    # Il range entra nel nome: i chunk di invocazioni diverse finivano nella stessa
+    # directory remota (sampling_chunk_0_a0 per tutte).
+    plan_prefix = f"sampling_s{lo}_{hi}_chunk_"
+    in_flight = {}   # tentativo -> record (account, job_id, job_names, chunk_id, ...)
+    for rec in pa.open_submissions(records_root, lambda r: r.get("prefix", "").startswith(plan_prefix)):
+        in_flight[rec["attempt"]] = rec
+        print(f"[local-pool] ripreso {rec['attempt']} (account {rec['account']}, job {rec.get('job_id')}, "
+              f"{len(rec['job_names'])} task) da un'esecuzione precedente")
+    pending_chunks = set(range(len(ranges)))
+    if not any(a.cap for a in accounts):
+        raise RuntimeError("OFFLINE_HPC: every account has max_chunks 0, nothing can be submitted")
 
     while pending_chunks or in_flight:
         # Submit any pending chunk that still has missing job output.
         abandoned = lpb.abandoned_simulations(records_root)
-        for chunk_id in list(pending_chunks):
+        busy = {rec["chunk_id"] for rec in in_flight.values()}
+        flying = {j for rec in in_flight.values() for j in rec["job_names"]}
+        counts = pa.open_counts(records_root)
+        for chunk_id in sorted(pending_chunks):
+            if chunk_id in busy:
+                continue          # un tentativo di questo chunk e' ancora in volo
             pending_jobs = [p for p in _pending_job_names(work_units[slice(*ranges[chunk_id])], result_dir)
-                            if p[0] not in abandoned]
+                            if p[0] not in abandoned and p[0] not in flying]
             if not pending_jobs:
                 pending_chunks.discard(chunk_id)
                 continue
+            account = pa.choose_account(accounts, counts)
+            if account is None:
+                break             # nessun posto libero: si riprova al prossimo giro
             chunk_dir_local = os.path.join(chunks_root, f"chunk_{chunk_id}")
             _prepare_chunk_payload(chunk_dir_local, pending_jobs, subjects, contexts, pool_path, sim_params)
-            # Il range entra nel nome: i chunk di invocazioni diverse finivano
-            # nella stessa directory remota (sampling_chunk_0_a0 per tutte), e
-            # ora che l'output non si cancella piu' vi si accumulavano -- 644
-            # job dir per un chunk da 322, con il tar che impacchettava anche
-            # le simulazioni della run precedente.
             # Tentativo dal contatore su disco: mai lo stesso nome dopo un riavvio.
-            prefix = f"sampling_s{lo}_{hi}_chunk_{chunk_id}"
+            prefix = f"{plan_prefix}{chunk_id}"
             chunk_remote_name = f"{prefix}_a{lpb.claim_chunk_attempt(records_root, prefix)}"
-            print(f"[local-pool] submitting chunk {chunk_id} ({len(pending_jobs)} task) as {chunk_remote_name}")
-            slurm_job_id = _submit_chunk(chunk_dir_local, chunk_remote_name, remote_url,
-                                          remote_temp_path, pool_script_name)
-            in_flight[chunk_id] = {
-                "remote_name": chunk_remote_name,
-                "job_names": [job_name for (job_name, _, _, _) in pending_jobs],
-                "slurm_job_id": slurm_job_id,
-                "submitted_at": time.time(),
-            }
+            print(f"[local-pool] submitting chunk {chunk_id} ({len(pending_jobs)} task) as {chunk_remote_name} "
+                  f"on {account.name}")
+            account.ship(chunk_dir_local, chunk_remote_name)
+            slurm_job_id = account.submit(pool_script_name, chunk_remote_name)
+            in_flight[chunk_remote_name] = pa.write_submission(records_root, chunk_remote_name, {
+                "stage": "offline", "prefix": prefix, "chunk_id": chunk_id, "account": account.name,
+                "job_id": slurm_job_id, "job_names": [job_name for (job_name, _, _, _) in pending_jobs],
+                "submitted_at": time.time()})
+            counts[account.name] = counts.get(account.name, 0) + 1
             pending_chunks.discard(chunk_id)
 
+        if poll_hook is not None:
+            poll_hook(records_root, accounts)
         if not in_flight:
-            break
+            if not pending_chunks:
+                break
+            # Posti tutti presi da tentativi di altre invocazioni (altri range): si aspetta.
+            time.sleep(poll_interval_seconds)
+            continue
 
         time.sleep(poll_interval_seconds)
-        for chunk_id in list(in_flight.keys()):
-            meta = in_flight[chunk_id]
-            chunk_remote_name = meta["remote_name"]
-            status = _check_remote_chunk_status(chunk_remote_name, remote_results_path, remote_url)
+        for chunk_remote_name in sorted(in_flight):
+            meta = in_flight[chunk_remote_name]
+            account = by_name[meta["account"]]
+            status = account.status(chunk_remote_name)
 
             reason = None
             if status in ("OK", "ERR"):
@@ -1021,28 +995,29 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
                 # Nessun marker. Se SLURM non ha piu' il job in coda, e' morto
                 # senza che il trap sia riuscito a girare (SIGKILL, nodo caduto,
                 # OOM): va raccolto e risottomesso, non atteso all'infinito.
-                # _slurm_job_alive puo' tornare None (squeue irraggiungibile):
+                # alive puo' tornare None (squeue irraggiungibile):
                 # in quel caso non si conclude niente e si riprova al giro dopo.
-                alive = _slurm_job_alive(meta["slurm_job_id"], remote_url)
+                alive = account.alive(meta.get("job_id"))
                 if alive is False:
                     reason = "sparito da squeue senza marker"
                 elif alive is None and (time.time() - meta["submitted_at"]) > SLURM_STALE_SECONDS:
                     reason = "nessun marker e nessuna risposta da squeue"
 
             if reason is None:
-                print(f"[local-pool] chunk {chunk_id} ({chunk_remote_name}) ancora in esecuzione...")
+                print(f"[local-pool] {chunk_remote_name} ({account.name}) ancora in esecuzione...")
                 continue
 
-            print(f"[local-pool] chunk {chunk_id} ({chunk_remote_name}) da recuperare: {reason}")
-            chunk_dir_local = os.path.join(chunks_root, f"chunk_{chunk_id}")
-            _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, chunk_dir_local,
-                                    result_dir, remote_temp_path,
+            print(f"[local-pool] {chunk_remote_name} ({account.name}) da recuperare: {reason}")
+            chunk_dir_local = os.path.join(chunks_root, f"chunk_{meta['chunk_id']}")
+            _fetch_and_merge_chunk(chunk_remote_name, account, chunk_dir_local, result_dir,
                                     expected_job_names=meta["job_names"],
                                     records_dir=os.path.join(records_root, chunk_remote_name))
-            del in_flight[chunk_id]
+            pa.close_submission(records_root, chunk_remote_name, reason)
+            del in_flight[chunk_remote_name]
             # Se restano job mancanti in questa fetta, verra' risottomessa
-            # al prossimo giro con un nuovo attempt id.
-            pending_chunks.add(chunk_id)
+            # al prossimo giro con un nuovo attempt id (anche su un altro account).
+            if meta["chunk_id"] < len(ranges):
+                pending_chunks.add(meta["chunk_id"])
 
     # Simulazioni abbandonate (D3): fallite in MAX_CHUNK_FAILURES chunk. Il resto e'
     # completo; si scrive l'elenco e ci si ferma senza score e senza marker di
@@ -1240,6 +1215,12 @@ if __name__ == "__main__":
                         help='Solo --backend local-pool: in quante fette dividere subjects x contexts (default: 10)')
     parser.add_argument('--pool-script-name', type=str, default="sampling_pool_job.sh",
                         help='Solo --backend local-pool: script sbatch remoto per un chunk (default: sampling_pool_job.sh)')
+    parser.add_argument('--accounts', type=str, default=None,
+                        help='Solo --backend local-pool (obbligatorio): JSON del blocco OFFLINE_HPC del config '
+                             'piu\' remote_url dell\'account di default (change two-hpc-accounts-offline). '
+                             'Ogni account usa <remote_base>/jobs, /results e /logs.')
+    parser.add_argument('--no-preflight', action='store_true',
+                        help='SOLO TEST: salta il controllo all\'avvio degli account')
     parser.add_argument('--poll-interval', type=int, default=30,
                         help='Solo --backend local-pool: secondi fra un poll e l\'altro dei chunk in esecuzione (default: 30)')
     parser.add_argument('--test-subjects', type=str, default=None,
@@ -1327,12 +1308,13 @@ if __name__ == "__main__":
         sys.exit(0)
 
     if args.backend == 'local-pool':
-        if not args.remote_url:
-            parser.error("--remote-url is required when --backend local-pool is set")
-        if not args.remote_results_path:
-            parser.error("--remote-results-path is required when --backend local-pool is set")
-        if not args.remote_temp_path:
-            parser.error("--remote-temp-path is required when --backend local-pool is set")
+        if not args.accounts:
+            parser.error("--accounts (the OFFLINE_HPC block of config.yaml, as JSON) is required "
+                         "when --backend local-pool is set")
+        try:
+            accounts = pa.parse_accounts(args.accounts, "OFFLINE_HPC")
+        except ValueError as e:
+            parser.error(str(e))
 
         print("==================================================")
         print("Starting sampling (backend=local-pool) with parameters:")
@@ -1342,8 +1324,7 @@ if __name__ == "__main__":
 
         status = run_sampling_local_pool(
             args.N_Context, spec, args.work_path, args.pool_path, args.chunk_total,
-            remote_url=args.remote_url, remote_temp_path=args.remote_temp_path,
-            remote_results_path=args.remote_results_path, pool_script_name=args.pool_script_name,
+            accounts=accounts, pool_script_name=args.pool_script_name, preflight=not args.no_preflight,
             poll_interval_seconds=args.poll_interval, n_replicates=args.replicates,
             extraction_grid_seed=args.extraction_grid_seed, subsample_seed=args.sampling_seed,
             subject_start=args.subject_start, subject_end=args.subject_end,

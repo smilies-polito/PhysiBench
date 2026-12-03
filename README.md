@@ -256,6 +256,36 @@ Each simulation runs in its own working directory on the node-local disk, `/tmp/
 
 NFS stays slow even when no frame is saved, so the cost is the I/O PhysiCell does on its working directory while it runs. The sbatch script removes the local root on every exit path, including the walltime `SIGTERM`, after stopping the worker and writing `clustering.tar`. For a simulation that fails (`error`, `early_termination`, `cell_cap`), the last 64 KB of its stdout and stderr are kept in `failed_logs/<candidate>__r<replicate>_p<protocol>.stdout|.stderr`. They travel in `clustering.tar` and end up in the set directory on the client. Offline filtering and extraction still write under their base directory.
 
+#### Offline filtering and extraction on the HPC
+
+Both stages (`rule sampling`, `rule data_extraction_hpc` and `rule reuse_test`) use the `local-pool` backend. Each stage has its own accounts block in `config.yaml`, `OFFLINE_HPC` and `EXTRACTION_HPC`, with the same shape:
+
+```YAML
+OFFLINE_HPC:
+  remote_base: "/home/your-user/PhysiBench"      # base directory of the default account (remote_url)
+  max_chunks: 15                                   # chunks in flight on this account at most
+  extra_accounts:                                  # optional further accounts
+    - name: second
+      remote_url: "second-user@your-HPC-server-URL"
+      remote_base: "/home/second-user/PhysiBench"
+      max_chunks: 15
+```
+
+Every account has its own base directory, laid out like the selection's:
+
+```text
+BASE/
+├── sampling_pool_job.sh  extraction_pool_job.sh   # with base="BASE" set in each script
+├── container.sif  container_sandbox/
+├── config_template/  tools/                       # the same files on every account
+├── jobs/  results/  logs/
+```
+
+- **Submission.** The client runs `cd BASE && sbatch <pool script> <attempt>`, so the script is found and its Slurm logs stay in `BASE`.
+- **Choice of the account.** Each new attempt goes to the account with the most free places (cap minus attempts in flight), ties broken by config order. With no free place it waits on the client. An attempt stays on its account until it is fetched; the next attempt of the same chunk may go elsewhere, because it carries only the missing simulations.
+- **Records.** After `sbatch` the client writes `chunk_logs/<attempt>/submitted.json` (account, Slurm job id, simulations), and closes it after the fetch. A restarted client adopts the open records: it follows those attempts to the end instead of submitting them again, and counts them against the caps. An open record on an account no longer in the config stops the client, naming it. `max_chunks: 0` drains an account.
+- **Preflight.** At start the client checks every account over ssh: the directories exist; `base=` in the stage's pool script equals the account's `remote_base`; the sha256 of the script (without its `base=` line), `tools/`, `config_template/` and `container.sif` equal those of the default account. `--no-preflight` skips it (tests only).
+
 #### Python tools on the HPC
 
 The remote execution script also look for two python scripts: postprocess_time.py and postprocess.py. These scripts can be moved into any directory of the HPC, and their path can be specified in the `hpc_setup_helper/run_job_data_extraction.sh` script under the variable `PYTHON_TOOLS_PATH`

@@ -297,16 +297,19 @@ execution_backend: "local-pool"
 local_pool_chunk_total: 10   # fallback, se una delle due chiavi sotto manca
 
 # Il chunk giusto e' diverso fra le due fasi, perche' lo e' il volume: il
-# sampling e' 2122 x 215 x 3 = 1.368.690 simulazioni in totale, l'estrazione
-# 2000 x 3 meno i 215 x 3 riusati = 5.355 PER MODELLO. Con lo stesso valore
-# per entrambe, un chunk di sampling non entra nel walltime (a 10 fette sono
-# ~4.600 simulazioni sequenziali per worker, ~150 h contro le 24 disponibili)
-# e verrebbe ucciso e risottomesso sei o sette volte prima di chiudere.
-# Sotto le 80 fette il chunk di sampling supera comunque il walltime.
-# Il numero di fette e' anche il numero di job SLURM in coda insieme: se il
-# cluster ne fa girare meno, gli altri restano PENDING e partono dopo.
-local_pool_sampling_chunk_total: 100    # ~15 h/chunk su 30 worker a 120 s/simulazione
-local_pool_extraction_chunk_total: 24   # ~15 min/chunk per modello
+# sampling e' 1995 x 215 x 3 = 1.286.775 simulazioni in totale, l'estrazione
+# 2000 x 3 meno i 215 x 3 riusati = 5.355 PER MODELLO.
+# Valore fisso, scelto a mano. Durata stimata dai tempi del pilota a 215
+# contesti (novembre 2026, in locale): in media ~11 s a simulazione, ~33 s
+# per i modelli di prostate, 5-8 s per le altre famiglie; su HPC si conta
+# 1,3-1,5 volte di piu'. A 100 fette un chunk ha ~12.900 simulazioni, ~430
+# per worker: ~1,5-2 h, fino a ~4-6 h se e' fatto solo di modelli di
+# prostate (i chunk sono fette contigue di modelli). Le 24 h di walltime
+# bastano largamente.
+# Il numero di fette e' anche il numero di job SLURM da sottomettere: oltre
+# il tetto per account (OFFLINE_HPC.max_chunks) restano in attesa sul client.
+local_pool_sampling_chunk_total: 100    # ~1,5-2 h/chunk su 30 worker, tempi del pilota
+local_pool_extraction_chunk_total: 24   # ~2 min di calcolo/chunk per modello, tempi del pilota (5.355/24 = ~225 simulazioni su 30 worker)
 
 # Nota sui core: cpu_sapphire ha nodi da 96 core, e gli sbatch chiedono
 # --cpus-per-task=32, quindi un nodo ospita TRE chunk. Il numero di fette e'
@@ -316,6 +319,45 @@ local_pool_extraction_chunk_total: 24   # ~15 min/chunk per modello
 local_pool_poll_interval: 30
 local_pool_sampling_script_name: "sampling_pool_job.sh"
 local_pool_extraction_script_name: "extraction_pool_job.sh"
+
+# Account HPC del backend local-pool (change two-hpc-accounts-offline): un blocco per
+# l'offline (regola sampling) e uno per l'estrazione (regole reuse_test e
+# data_extraction_hpc), con la stessa forma, tenuti separati come nel codice e nel paper.
+# - L'account di default e' remote_url; remote_base e' la sua cartella base sull'HPC, con
+#   jobs/, results/, logs/, container.sif (+ container_sandbox/), tools/, config_template/
+#   e lo script del pool (con base= uguale a remote_base). Il local-pool non legge piu'
+#   remote_temp_path, remote_results_path ed extraction_remote_base (restano per il
+#   backend remote-per-job).
+# - max_chunks: tentativi in volo al massimo su quell'account (intero >= 0; 0 = nessun
+#   tentativo nuovo, quelli in volo si seguono fino alla fine). Contati dai record su disco
+#   (chunk_logs/<tentativo>/submitted.json), quindi anche dopo un riavvio del client.
+# - extra_accounts: account aggiuntivi, ciascuno con name, remote_url, remote_base e
+#   max_chunks (obbligatorio). Un tentativo nuovo va sull'account con piu' posti liberi (a
+#   parita' l'ordine qui sotto) e resta li' finche' non e' raccolto; il tentativo dopo puo'
+#   andare su un altro account.
+# - All'avvio il client controlla ogni account: cartelle presenti, base= dello script, e
+#   sha256 di script (senza la riga base=), tools/, config_template/ e container.sif
+#   uguali a quelli dell'account di default.
+# Tetti scelti dall'utente il 2026-12-03: 15 + 15 per stadio, come nella selezione.
+# smilies va riautorizzato a ogni nuovo uso (autorizzato dall'utente il 2026-12-03 per
+# offline ed estrazione).
+OFFLINE_HPC:
+  remote_base: "/home/rsmeriglio/repo/PhysiBench_new_submission"
+  max_chunks: 15
+  extra_accounts:
+    - name: smilies
+      remote_url: "smilies@hpc-legionlogin.polito.it"
+      remote_base: "/home/smilies/smeriglio/PhysiBench_new_submission"
+      max_chunks: 15
+
+EXTRACTION_HPC:
+  remote_base: "/home/rsmeriglio/repo/PhysiBench_new_submission"
+  max_chunks: 15
+  extra_accounts:
+    - name: smilies
+      remote_url: "smilies@hpc-legionlogin.polito.it"
+      remote_base: "/home/smilies/smeriglio/PhysiBench_new_submission"
+      max_chunks: 15
 
 #--------------------------------------------------#
 # Filtering of models                              #

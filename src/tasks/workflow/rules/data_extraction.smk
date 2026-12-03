@@ -7,6 +7,10 @@
 # lancia anche da sola: snakemake <regola>.
 
 SELECTED_MODELS = config["filtering_output_dir"] + "/model_selection.json"
+import json as _json_extraction
+# Account HPC dell'estrazione e del test di riuso (change two-hpc-accounts-offline): il
+# blocco EXTRACTION_HPC piu' remote_url dell'account di default, in JSON per --accounts.
+EXTRACTION_ACCOUNTS = _json_extraction.dumps(dict(config["EXTRACTION_HPC"], remote_url=config["remote_url"]))
 # SOLO TEST (task 8.1), tutte spente di default (chiavi assenti o null):
 #   test_selected_models     lista dei selezionati al posto di model_selection.json
 #   test_offline_contexts    contesti offline fra cui il test di riuso sceglie (i primi K)
@@ -41,10 +45,7 @@ rule reuse_test:
         replicates = config.get("REPLICATES", 3),
         save_time = config["extraction_save_time"],
         max_live_cells = config["OFFLINE_EXTRACTION_MAX_LIVE_CELLS"],
-        remote_user = config["remote_user"],
-        remote_host = config["remote_host"],
-        remote_base = config["extraction_remote_base"],
-        remote_results = config["extraction_remote_results"],
+        accounts = EXTRACTION_ACCOUNTS,
         pool_script_name = config.get("local_pool_extraction_script_name", "extraction_pool_job.sh"),
         poll_interval = config.get("local_pool_poll_interval", 30),
         test = TEST_REUSE,
@@ -63,10 +64,7 @@ rule reuse_test:
             --max-live-cells {params.max_live_cells} \\
             --scratch-dir "{params.scratch}" \\
             --output "{output.result}" \\
-            --remote-user '{params.remote_user}' \\
-            --remote-host '{params.remote_host}' \\
-            --remote-base '{params.remote_base}' \\
-            --remote-results '{params.remote_results}' \\
+            --accounts '{params.accounts}' \\
             --pool-script-name '{params.pool_script_name}' \\
             --poll-interval {params.poll_interval} {params.test}
         """
@@ -142,6 +140,7 @@ rule data_extraction_hpc:
         backend = config.get("execution_backend", "local-pool"),
         chunk_total = config.get("local_pool_extraction_chunk_total", config.get("local_pool_chunk_total", 10)),
         pool_script_name = config.get("local_pool_extraction_script_name", "extraction_pool_job.sh"),
+        accounts = EXTRACTION_ACCOUNTS,
         poll_interval = config.get("local_pool_poll_interval", 30),
         test = TEST_EXTRACTION,
         # Con la lista forzata del test i modelli possono non essere fra i filtrati:
@@ -175,6 +174,7 @@ rule data_extraction_hpc:
             --backend '{params.backend}' \\
             --chunk-total {params.chunk_total} \\
             --pool-script-name '{params.pool_script_name}' \\
+            --accounts '{params.accounts}' \\
             --poll-interval {params.poll_interval} \\
             --done-file '{output.done}' {params.test}
         """

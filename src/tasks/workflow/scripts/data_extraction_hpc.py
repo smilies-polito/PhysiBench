@@ -17,6 +17,7 @@ from data_extraction_physiboss import Physiboss, ModelParameters, Protocols
 from initial_positions import InitialPosition, log_coverage_parameters, load_initial_conditions, get_initial_condition, N_INITIAL_CONDITIONS
 from doe_covering_array import numbered_contexts
 import local_pool_backend as lpb
+import pool_accounts as pa
 import dataset_times
 
 # ==================== CONFIG HPC (GLOBAL VARIABLES FROM CLI) ====================
@@ -673,61 +674,26 @@ def _parse_slurm_job_id(sbatch_output: str) -> Optional[str]:
     return m.group(1) if m else None
 
 
-def _slurm_job_alive(job_id: Optional[str]) -> Optional[bool]:
-    """True in coda/in esecuzione, False sparito, None se squeue non risponde.
-
-    None non e' False: un ssh andato in timeout non e' un job morto, e
-    risottomettere un chunk ancora vivo raddoppierebbe il lavoro.
-
-    Si chiede la lista dei propri job (squeue -u "$USER") e non il singolo id:
-    `squeue -j <id>` esce con codice 1 sia per un job finito sia per un errore
-    momentaneo di Slurm, e i due casi non si distinguono (misurato su Legion il
-    2026-11-10). False solo se squeue esce con 0 e l'id non e' nella lista;
-    qualunque errore (codice != 0, timeout, eccezione) da' None.
-    """
-    if job_id is None:
-        return None
-    try:
-        out = subprocess.check_output(
-            [*SSH_ENV_PREFIX, "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
-             'squeue -h -u "$USER" -o %i'],
-            stderr=subprocess.DEVNULL, timeout=20,
-        )
-        return str(job_id).strip() in {line.strip() for line in out.decode().splitlines()}
-    except Exception:
-        return None
+# Account HPC del local-pool (change two-hpc-accounts-offline): lista di
+# pool_accounts.PoolAccount del blocco EXTRACTION_HPC, default per primo. La
+# imposta prepare_accounts() (main, reuse_test.py) prima del primo modello.
+ACCOUNTS: Optional[list] = None
+POOL_SCRIPT: Optional[str] = None
 
 
-def _submit_extraction_chunk(chunk_dir_local: str, chunk_remote_name: str, pool_script_name: str) -> Optional[str]:
-    while True:
-        try:
-            subprocess.run([
-                *SSH_ENV_PREFIX, "scp", "-r", *SSH_OPTS,
-                chunk_dir_local, f"{remote_user}@{remote_host}:{remote_base}/jobs/{chunk_remote_name}",
-            ], check=True)
-            break
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-            print(f"⚠️ scp failed for chunk {chunk_remote_name} ({e}). Retry in 60s...")
-            time.sleep(60)
-    while True:
-        try:
-            out = subprocess.check_output([
-                *SSH_ENV_PREFIX, "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
-                f"sbatch {pool_script_name} {chunk_remote_name}",
-            ], stderr=subprocess.STDOUT).decode()
-            print(out.strip())
-            return _parse_slurm_job_id(out)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-            print(f"⚠️ sbatch failed for chunk {chunk_remote_name} ({e}). Retry in 60s...")
-            time.sleep(60)
+def prepare_accounts(accounts, pool_script_name: str, preflight: bool = True) -> None:
+    """Account del local-pool per questa invocazione: record aperti solo su account
+    configurati, poi il controllo all'avvio di ogni account (D3, D5). Una volta sola,
+    prima di qualunque sottomissione."""
+    global ACCOUNTS, POOL_SCRIPT
+    ACCOUNTS = pa.parse_accounts(accounts, "EXTRACTION_HPC") if not isinstance(accounts, list) else accounts
+    POOL_SCRIPT = pool_script_name
+    pa.check_open_accounts(_records_root(), ACCOUNTS)
+    if preflight:
+        pa.preflight_pool_accounts(ACCOUNTS, POOL_SCRIPT)
 
 
-def _scp_from_remote(remote_path: str, local_path: str) -> None:
-    subprocess.run([*SSH_ENV_PREFIX, "scp", *SSH_OPTS, f"{remote_user}@{remote_host}:{remote_path}", local_path],
-                   check=False, stderr=subprocess.DEVNULL)
-
-
-def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, chunk_dir_local: str, base_model_dir: str,
+def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, account, chunk_dir_local: str, base_model_dir: str,
                                        sim_id_by_job_name: Dict[str, Tuple[int, int, int]]) -> None:
     """
     Recupera un chunk come l'offline e la selezione online (change
@@ -738,31 +704,26 @@ def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, chunk_dir_local: s
     del chunk (payload e file scompattati): nella cartella del modello restano
     solo i dati. Sull'HPC le cartelle del chunk si cancellano quando non hanno
     piu' nessun cell_data che manchi in locale (change pre-offline-fixes).
+    account: il PoolAccount su cui il tentativo e' stato sottomesso.
     """
     local_jobs = os.path.join(chunk_dir_local, "fetched_jobs")
     os.makedirs(local_jobs, exist_ok=True)
-    tar_ok = lpb.download_chunk_tar(_scp_from_remote, f"{remote_results_path}/{chunk_remote_name}/post_json.tar",
+    tar_ok = lpb.download_chunk_tar(lambda remote, local: account.scp_from(remote, local),
+                                    f"{account.results}/{chunk_remote_name}/post_json.tar",
                                     os.path.join(chunk_dir_local, "post_json.tar"), local_jobs)
     if not tar_ok:
         # Niente tar (job ucciso prima di harvest): i job completati sono comunque
         # in una delle due cartelle remote, e contengono solo i file da trattenere.
         print(f"[local-pool] {chunk_remote_name}: nessun post_json.tar, scp per-file")
-        for remote_jobs in (f"{remote_results_path}/{chunk_remote_name}/jobs",
-                            f"{remote_base}/jobs/{chunk_remote_name}/jobs"):
-            subprocess.run(
-                [*SSH_ENV_PREFIX, "scp", "-r", *SSH_OPTS, f"{remote_user}@{remote_host}:{remote_jobs}/*", local_jobs],
-                check=False, stderr=subprocess.DEVNULL,
-            )
+        for remote_jobs in (f"{account.results}/{chunk_remote_name}/jobs",
+                            f"{account.jobs}/{chunk_remote_name}/jobs"):
+            account.scp_from(f"{remote_jobs}/*", local_jobs, recursive=True)
         # Anche i marker .err e i log delle fallite (D1): senza, una simulazione
         # fallita in un chunk ucciso sembrerebbe solo "non partita".
         os.makedirs(os.path.join(local_jobs, "markers"), exist_ok=True)
-        remote_job_path = f"{remote_base}/jobs/{chunk_remote_name}"
-        subprocess.run([*SSH_ENV_PREFIX, "scp", *SSH_OPTS,
-                        f"{remote_user}@{remote_host}:{remote_job_path}/markers/*.err",
-                        os.path.join(local_jobs, "markers") + "/"], check=False, stderr=subprocess.DEVNULL)
-        subprocess.run([*SSH_ENV_PREFIX, "scp", "-r", *SSH_OPTS,
-                        f"{remote_user}@{remote_host}:{remote_job_path}/failed_logs", local_jobs + "/"],
-                       check=False, stderr=subprocess.DEVNULL)
+        account.scp_from(f"{account.jobs}/{chunk_remote_name}/markers/*.err",
+                         os.path.join(local_jobs, "markers") + "/")
+        account.scp_from(f"{account.jobs}/{chunk_remote_name}/failed_logs", local_jobs + "/", recursive=True)
 
     merged = 0
     for job_name in sorted(os.listdir(local_jobs)):
@@ -774,7 +735,8 @@ def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, chunk_dir_local: s
         _process_local_post_json(os.path.join(job_dir, "post_json"), job_name,
                                   sim_id_by_job_name[job_name], base_model_dir)
         merged += 1
-    print(f"[local-pool] chunk {chunk_remote_name}: {merged} simulazioni unite in {base_model_dir}/data")
+    print(f"[local-pool] chunk {chunk_remote_name} ({account.name}): {merged} simulazioni unite in "
+          f"{base_model_dir}/data")
 
     lpb.keep_chunk_records(local_jobs, os.path.join(_records_root(), chunk_remote_name))
     shutil.rmtree(chunk_dir_local, ignore_errors=True)
@@ -783,34 +745,28 @@ def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, chunk_dir_local: s
     # locale (change pre-offline-fixes, D3-D5; stessa regola dell'offline).
     missing = [job for job, sim_id in sim_id_by_job_name.items()
                if not check_if_featched(*sim_id, base_model_dir)]
-
-    def _list_remote():
-        cmd = lpb.remote_cell_jobs_command([f"{remote_results_path}/{chunk_remote_name}/jobs",
-                                            f"{remote_base}/jobs/{chunk_remote_name}/jobs"])
-        try:
-            p = subprocess.run([*SSH_ENV_PREFIX, "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}", cmd],
-                               capture_output=True, text=True, timeout=600)
-        except (subprocess.SubprocessError, OSError):
-            return None
-        return lpb.parse_remote_cell_jobs(p.returncode, p.stdout)
-
-    removable, why = lpb.remote_dirs_removable(tar_ok, missing, _list_remote)
+    removable, why = lpb.remote_dirs_removable(tar_ok, missing, lambda: account.list_cell_jobs(chunk_remote_name))
     if not removable:
         print(f"[local-pool] chunk {chunk_remote_name}: {why}: cartelle remote NON cancellate.")
         return
     if missing:
         print(f"[local-pool] chunk {chunk_remote_name}: {why}: cartelle remote cancellate.")
-    subprocess.run([
-        *SSH_ENV_PREFIX, "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
-        f"rm -rf {remote_results_path}/{chunk_remote_name} {remote_base}/jobs/{chunk_remote_name}",
-    ], check=False)
+    account.remove(chunk_remote_name)
 
 
 def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_id: Optional[str],
                                   chunk_total: int, pool_script_name: str, poll_interval_seconds: int,
-                                  work_units=None) -> None:
+                                  work_units=None, poll_hook=None) -> None:
     """work_units: solo per reuse_test.py, che rifa' poche unita' scelte invece del
-    piano intero (stesso percorso: payload, worker, postprocess, merge)."""
+    piano intero (stesso percorso: payload, worker, postprocess, merge).
+
+    Account (change two-hpc-accounts-offline): ACCOUNTS (prepare_accounts). Ogni
+    tentativo va sull'account con piu' posti liberi e resta li' finche' non e'
+    raccolto; i record times/chunk_logs/<tentativo>/submitted.json, di tutti i
+    modelli, contano per i tetti e permettono di riprendere i tentativi in volo
+    dopo un riavvio. poll_hook: solo test, (records_root, accounts) a ogni giro."""
+    if ACCOUNTS is None:
+        raise RuntimeError("local-pool extraction without accounts: call prepare_accounts() first")
     print(f"\n=== MODEL (local-pool): {boolean_family}/{boolean_model} ===")
     model = ModelParameters(boolean_family=boolean_family, boolean_model=boolean_model)
     model_tag = f"{boolean_family}_{boolean_model}" if model_id is None else f"{boolean_family}_{boolean_model}_{model_id}"
@@ -828,27 +784,47 @@ def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_
     # assumendo 1 thread OpenMP per simulazione (vedi local_pool_backend.py).
     sim_params.num_threads = 1
 
+    records_root = _records_root()
+    plan_prefix = f"{model_tag}_extract_chunk_"
+    in_flight: Dict[str, dict] = {}   # tentativo -> record
+    for rec in pa.open_submissions(records_root, lambda r: r.get("prefix", "").startswith(plan_prefix)):
+        in_flight[rec["attempt"]] = rec
+        print(f"[local-pool] ripreso {rec['attempt']} (account {rec['account']}, job {rec.get('job_id')}, "
+              f"{len(rec['job_names'])} sim) da un'esecuzione precedente")
+
     ranges = _chunk_ranges(len(WORK_UNITS), chunk_total)
-    abandoned = lpb.abandoned_simulations(_records_root())
-    if not any(_pending_extraction_sim_indices(base_model_dir, r, model_tag, abandoned) for r in ranges):
+    abandoned = lpb.abandoned_simulations(records_root)
+    if not in_flight and not any(_pending_extraction_sim_indices(base_model_dir, r, model_tag, abandoned)
+                                 for r in ranges):
         # Niente da simulare: non si crea ne' si riscrive niente (nemmeno la riga
         # dei totali dei tempi, che Snakemake protegge in sola lettura).
         print(f"✅ {boolean_family}/{boolean_model}: tutte le {len(WORK_UNITS)} simulazioni gia' presenti.")
         return False
+    if not any(a.cap for a in ACCOUNTS):
+        raise RuntimeError("EXTRACTION_HPC: every account has max_chunks 0, nothing can be submitted")
     chunks_root = os.path.join(base_model_dir, "chunks")
     os.makedirs(chunks_root, exist_ok=True)
-
+    by_name = {a.name: a for a in ACCOUNTS}
     pending_chunks = set(range(len(ranges)))
-    in_flight: Dict[int, str] = {}
 
     while pending_chunks or in_flight:
-        abandoned = lpb.abandoned_simulations(_records_root())
-        for chunk_id in list(pending_chunks):
-            pending_sim_indices = _pending_extraction_sim_indices(base_model_dir, ranges[chunk_id],
-                                                                  model_tag, abandoned)
+        abandoned = lpb.abandoned_simulations(records_root)
+        busy = {rec["chunk_id"] for rec in in_flight.values()}
+        flying = {j for rec in in_flight.values() for j in rec["job_names"]}
+        counts = pa.open_counts(records_root)
+        for chunk_id in sorted(pending_chunks):
+            if chunk_id in busy:
+                continue          # un tentativo di questo chunk e' ancora in volo
+            pending_sim_indices = [
+                i for i in _pending_extraction_sim_indices(base_model_dir, ranges[chunk_id], model_tag, abandoned)
+                if _extraction_job_name(model_tag, WORK_UNITS[i][0], WORK_UNITS[i][1], WORK_UNITS[i][3],
+                                        WORK_UNITS[i][2]) not in flying]
             if not pending_sim_indices:
                 pending_chunks.discard(chunk_id)
                 continue
+            account = pa.choose_account(ACCOUNTS, counts)
+            if account is None:
+                break             # nessun posto libero: si riprova al prossimo giro
             chunk_dir_local = os.path.join(chunks_root, f"chunk_{chunk_id}")
             _prepare_extraction_chunk_payload(chunk_dir_local, pending_sim_indices,
                                                model, model_id, model_tag, sim_params)
@@ -859,28 +835,36 @@ def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_
                 # (condizione, contesto, replica), non l'indice piatto: e' cio' che
                 # _process_local_post_json usa per nominare i file finali.
                 sim_id_by_job_name[job_name] = (condition, context_id, replicate)
-            with open(os.path.join(chunk_dir_local, "job_index.pickle"), "wb") as f:
-                pickle.dump(sim_id_by_job_name, f)
             # Tentativo dal contatore su disco: mai lo stesso nome dopo un riavvio.
-            prefix = f"{model_tag}_extract_chunk_{chunk_id}"
-            chunk_remote_name = f"{prefix}_a{lpb.claim_chunk_attempt(_records_root(), prefix)}"
-            print(f"➡️ submitting chunk {chunk_id} ({len(pending_sim_indices)} sim) as {chunk_remote_name}")
-            slurm_job_id = _submit_extraction_chunk(chunk_dir_local, chunk_remote_name, pool_script_name)
-            in_flight[chunk_id] = {
-                "remote_name": chunk_remote_name,
-                "slurm_job_id": slurm_job_id,
-                "submitted_at": time.time(),
-            }
+            prefix = f"{plan_prefix}{chunk_id}"
+            chunk_remote_name = f"{prefix}_a{lpb.claim_chunk_attempt(records_root, prefix)}"
+            print(f"➡️ submitting chunk {chunk_id} ({len(pending_sim_indices)} sim) as {chunk_remote_name} "
+                  f"on {account.name}")
+            account.ship(chunk_dir_local, chunk_remote_name)
+            slurm_job_id = account.submit(POOL_SCRIPT, chunk_remote_name)
+            # job_index nel record (non piu' in un pickle accanto al payload): un client
+            # riavviato ritrova (condizione, contesto, replica) di ogni job in volo.
+            in_flight[chunk_remote_name] = pa.write_submission(records_root, chunk_remote_name, {
+                "stage": "extraction", "model": model_tag, "prefix": prefix, "chunk_id": chunk_id,
+                "account": account.name, "job_id": slurm_job_id, "job_names": sorted(sim_id_by_job_name),
+                "job_index": {j: list(v) for j, v in sim_id_by_job_name.items()},
+                "submitted_at": time.time()})
+            counts[account.name] = counts.get(account.name, 0) + 1
             pending_chunks.discard(chunk_id)
 
+        if poll_hook is not None:
+            poll_hook(records_root, ACCOUNTS)
         if not in_flight:
-            break
+            if not pending_chunks:
+                break
+            time.sleep(poll_interval_seconds)    # posti presi da tentativi di altri modelli
+            continue
 
         time.sleep(poll_interval_seconds)
-        for chunk_id in list(in_flight.keys()):
-            meta = in_flight[chunk_id]
-            chunk_remote_name = meta["remote_name"]
-            status = check_remote_status(chunk_remote_name)
+        for chunk_remote_name in sorted(in_flight):
+            meta = in_flight[chunk_remote_name]
+            account = by_name[meta["account"]]
+            status = account.status(chunk_remote_name)
 
             reason = None
             if status in ("OK", "ERR"):
@@ -889,28 +873,30 @@ def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_
                 # Nessun marker. Se SLURM non ha piu' il job in coda, e' morto
                 # senza che il trap sia riuscito a girare (SIGKILL, nodo caduto,
                 # OOM): va raccolto e risottomesso, non atteso all'infinito.
-                # _slurm_job_alive puo' tornare None (squeue irraggiungibile):
+                # alive puo' tornare None (squeue irraggiungibile):
                 # in quel caso non si conclude niente e si riprova al giro dopo.
-                alive = _slurm_job_alive(meta["slurm_job_id"])
+                alive = account.alive(meta.get("job_id"))
                 if alive is False:
                     reason = "sparito da squeue senza marker"
                 elif alive is None and (time.time() - meta["submitted_at"]) > STALE_MINUTES * 60:
                     reason = f"nessun marker e nessuna risposta da squeue da {STALE_MINUTES} minuti"
 
             if reason is None:
-                print(f"⏳ chunk {chunk_id} ({chunk_remote_name}) ancora in esecuzione...")
+                print(f"⏳ {chunk_remote_name} ({account.name}) ancora in esecuzione...")
                 continue
 
-            print(f"📥 chunk {chunk_id} ({chunk_remote_name}) da recuperare: {reason}")
-            chunk_dir_local = os.path.join(chunks_root, f"chunk_{chunk_id}")
-            with open(os.path.join(chunk_dir_local, "job_index.pickle"), "rb") as f:
-                sim_id_by_job_name = pickle.load(f)
-            _fetch_and_merge_extraction_chunk(chunk_remote_name, chunk_dir_local, base_model_dir, sim_id_by_job_name)
-            del in_flight[chunk_id]
+            print(f"📥 {chunk_remote_name} ({account.name}) da recuperare: {reason}")
+            chunk_dir_local = os.path.join(chunks_root, f"chunk_{meta['chunk_id']}")
+            sim_id_by_job_name = {j: tuple(v) for j, v in meta["job_index"].items()}
+            _fetch_and_merge_extraction_chunk(chunk_remote_name, account, chunk_dir_local, base_model_dir,
+                                              sim_id_by_job_name)
+            pa.close_submission(records_root, chunk_remote_name, reason)
+            del in_flight[chunk_remote_name]
             # Rimesso fra i pending: al giro dopo _pending_extraction_sim_indices
             # ricalcola cosa manca davvero e risottomette solo quello. Se non
             # manca niente, il chunk viene semplicemente scartato.
-            pending_chunks.add(chunk_id)
+            if meta["chunk_id"] < len(ranges):
+                pending_chunks.add(meta["chunk_id"])
 
     # Le abbandonate di questo modello (D3): si va avanti con gli altri modelli,
     # l'elenco e l'errore arrivano alla fine dell'invocazione.
@@ -988,6 +974,12 @@ if __name__ == "__main__":
                         help="Solo --backend local-pool: in quante fette dividere la griglia per modello (default: 10)")
     parser.add_argument("--pool-script-name", default="extraction_pool_job.sh",
                         help="Solo --backend local-pool: script sbatch remoto per un chunk")
+    parser.add_argument("--accounts", default=None,
+                        help="Solo --backend local-pool (obbligatorio): JSON del blocco EXTRACTION_HPC del "
+                             "config piu' remote_url dell'account di default (change two-hpc-accounts-offline). "
+                             "Ogni account usa <remote_base>/jobs, /results e /logs.")
+    parser.add_argument("--no-preflight", action="store_true",
+                        help="SOLO TEST: salta il controllo all'avvio degli account")
     parser.add_argument("--poll-interval", type=int, default=30,
                         help="Solo --backend local-pool: secondi fra un poll e l'altro dei chunk in esecuzione")
     parser.add_argument("--done-file", default=None,
@@ -996,6 +988,14 @@ if __name__ == "__main__":
                              "resta nessuna simulazione mancante o abbandonata")
 
     args = parser.parse_args()
+    if args.backend == "local-pool":
+        if not args.accounts:
+            parser.error("--accounts (the EXTRACTION_HPC block of config.yaml, as JSON) is required "
+                         "when --backend local-pool is set")
+        try:
+            pa.parse_accounts(args.accounts, "EXTRACTION_HPC")
+        except ValueError as e:
+            parser.error(str(e))
 
     # Apply arguments to global configs
     remote_user = args.remote_user
@@ -1060,6 +1060,7 @@ if __name__ == "__main__":
     start = time.time()
     worked = True
     if args.backend == "local-pool":
+        prepare_accounts(args.accounts, args.pool_script_name, preflight=not args.no_preflight)
         worked = main_local_pool(args.chunk_total, args.pool_script_name, args.poll_interval)
     else:
         main()

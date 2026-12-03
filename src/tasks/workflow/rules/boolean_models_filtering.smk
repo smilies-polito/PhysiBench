@@ -5,6 +5,12 @@
 # If interrupted with Ctrl+C, re-run with:
 #   snakemake -R sampling --keep-incomplete
 # to resume completed simulation jobs and evaluations cleanly without data corruption.
+import json as _json_offline
+
+# Account HPC dell'offline (change two-hpc-accounts-offline): il blocco OFFLINE_HPC piu'
+# remote_url dell'account di default, in JSON per offline_sampling.py --accounts.
+OFFLINE_ACCOUNTS = _json_offline.dumps(dict(config["OFFLINE_HPC"], remote_url=config["remote_url"]))
+
 rule sampling:
     input:
         pool = config["selected_pool_dir"],
@@ -33,6 +39,7 @@ rule sampling:
         backend = config.get("execution_backend", "local-pool"),
         chunk_total = config.get("local_pool_sampling_chunk_total", config.get("local_pool_chunk_total", 10)),
         pool_script_name = config.get("local_pool_sampling_script_name", "sampling_pool_job.sh"),
+        accounts = OFFLINE_ACCOUNTS,
         poll_interval = config.get("local_pool_poll_interval", 30),
         sampling_seed = config["SAMPLING_SEED"],
         extraction_grid_seed = config["EXTRACTION_GRID_SEED"],
@@ -75,6 +82,7 @@ rule sampling:
             --backend "{params.backend}" \
             --chunk-total "{params.chunk_total}" \
             --pool-script-name "{params.pool_script_name}" \
+            --accounts '{params.accounts}' \
             --poll-interval "{params.poll_interval}" \
             --sampling-seed "{params.sampling_seed}" \
             --extraction-grid-seed "{params.extraction_grid_seed}" \

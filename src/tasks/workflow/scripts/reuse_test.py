@@ -98,6 +98,8 @@ def run_extraction_path(sample, args, conditions):
     os.makedirs(d.base_mount_path)
     print(f"Reuse test runs in {d.base_mount_path}")
     d.times_dir = os.path.join(d.base_mount_path, "times")
+    # Account del blocco EXTRACTION_HPC e controllo all'avvio (change two-hpc-accounts-offline).
+    d.prepare_accounts(args.accounts, args.pool_script_name, preflight=not args.no_preflight)
     combos = d.planned_contexts(args.grid_seed, args.sampling_seed, args.n_offline, args.grid_size,
                                 sorted({s[4] for s in sample}))
     by_model = {}
@@ -141,18 +143,21 @@ def main():
     ap.add_argument("--output", required=True, help="reuse_test.json")
     ap.add_argument("--pool-script-name", default="extraction_pool_job.sh")
     ap.add_argument("--poll-interval", type=int, default=30)
-    ap.add_argument("--remote-user", required=True)
-    ap.add_argument("--remote-host", required=True)
-    ap.add_argument("--remote-base", required=True)
-    ap.add_argument("--remote-results", default=None)
+    ap.add_argument("--accounts", required=True,
+                    help="JSON del blocco EXTRACTION_HPC del config piu' remote_url dell'account di default "
+                         "(change two-hpc-accounts-offline)")
+    ap.add_argument("--no-preflight", action="store_true", help="SOLO TEST: salta il controllo degli account")
     ap.add_argument("--stale-minutes", type=int, default=1500)
     ap.add_argument("--test-contexts", default=None,
                     help="SOLO TEST (task 8.1): contesti fra cui scegliere invece di 1..n-offline")
     args = ap.parse_args()
 
     import data_extraction_hpc as d
-    d.remote_user, d.remote_host, d.remote_base = args.remote_user, args.remote_host, args.remote_base
-    d.remote_results_path = args.remote_results or f"{args.remote_base}/results"
+    import pool_accounts as pa
+    try:
+        pa.parse_accounts(args.accounts, "EXTRACTION_HPC")
+    except ValueError as e:
+        ap.error(str(e))
     d.STALE_MINUTES = args.stale_minutes
 
     conditions = load_initial_conditions(args.initial_conditions)
