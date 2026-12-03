@@ -83,7 +83,7 @@ result_path="${base}/results/${chunk_name}"
 # cell_cycle__I090 p22 12,4 / 19,4 / 35,6 s. Il costo e' l'I/O di PhysiCell
 # durante la run (senza salvare frame su NFS resta lento). Conteggi e stato
 # restano in job_path (NFS); $TMPDIR su Legion non e' impostato.
-local_jobs="/tmp/physibench_${SLURM_JOB_ID}"
+local_jobs="${PHYSIBENCH_NODE_TMP:-/tmp}/physibench_${SLURM_JOB_ID}"   # PHYSIBENCH_NODE_TMP solo per i test (HPC finto)
 
 # Inizio del run, per run.json (change level2-bigger-chunks).
 start_epoch=$(date +%s)
@@ -159,12 +159,27 @@ harvest() {
 
 worker_pid=""
 on_term() {
+    # Raccolta finale gia' in corso (harvested=1 lo mette harvest all'inizio): bash
+    # ha eseguito il trap fra due suoi comandi. Si torna senza fermare niente e senza
+    # uscire, e bash riprende la raccolta fino a marker e pulizia. Uscire qui la
+    # lasciava a meta': niente marker, tar incompleto, cartella del nodo rimasta
+    # (change pre-offline-fixes, D1). Se nemmeno 300 s bastano, SLURM uccide il job.
+    if [ "$harvested" -eq 1 ]; then
+        echo "SIGTERM ricevuto durante la raccolta finale: la lascio finire." >&2
+        return 0
+    fi
     echo "SIGTERM ricevuto (walltime imminente): fermo il worker, raccolgo i job completati ed esco." >&2
     # Il worker si ferma prima dell'archivio: le simulazioni in corso non
     # vengono registrate e si rifanno con lo stesso seed alla risottomissione.
     if [ -n "$worker_pid" ]; then
-        kill -TERM "$worker_pid" 2>/dev/null || true
+        # Tutto il gruppo di processi del worker (setsid sotto), non solo il
+        # worker: altrimenti le simulazioni in corso gli sopravvivono, tengono i
+        # core e riscrivono nella cartella locale mentre la si cancella, che resta
+        # nel /tmp del nodo (change pre-offline-fixes, D9; come sampling/extraction).
+        kill -TERM -- "-$worker_pid" 2>/dev/null || kill -TERM "$worker_pid" 2>/dev/null || true
         wait "$worker_pid" 2>/dev/null || true
+        sleep 2
+        kill -KILL -- "-$worker_pid" 2>/dev/null || true
     fi
     harvest "walltime" 143
     exit 143
@@ -193,7 +208,9 @@ fi
 # simulazione (run_isolated_simulation). Annidare apptainer non e'
 # possibile. Dipende solo dalla stdlib proprio per poter girare con il
 # python3 di sistema del nodo -- nessun numpy/scipy richiesto.
-python3 "${python_tools_path}/selection_chunk_worker.py" \
+# setsid: il worker e le simulazioni che lancia stanno in un gruppo di processi
+# proprio (pgid = worker_pid), che on_term ferma per intero.
+setsid python3 "${python_tools_path}/selection_chunk_worker.py" \
         --chunk-dir "$job_path" \
         --container-sif "$container_sif" \
         --python-tools-path "$python_tools_path" \

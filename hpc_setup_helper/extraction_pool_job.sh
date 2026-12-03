@@ -148,6 +148,15 @@ harvest() {
 
 worker_pid=""
 on_term() {
+    # Raccolta finale gia' in corso (harvested=1 lo mette harvest all'inizio): bash
+    # ha eseguito il trap fra due suoi comandi. Si torna senza fermare niente e senza
+    # uscire, e bash riprende la raccolta fino a marker e pulizia. Uscire qui la
+    # lasciava a meta': niente marker, tar incompleto, cartella del nodo rimasta
+    # (change pre-offline-fixes, D1). Se nemmeno 300 s bastano, SLURM uccide il job.
+    if [ "$harvested" -eq 1 ]; then
+        echo "SIGTERM ricevuto durante la raccolta finale: la lascio finire." >&2
+        return 0
+    fi
     echo "SIGTERM ricevuto (walltime imminente): fermo il worker, raccolgo i job completati ed esco." >&2
     if [ -n "$worker_pid" ]; then
         # Tutto il gruppo di processi del worker (setsid sotto), non solo il

@@ -371,6 +371,53 @@ def download_chunk_tar(scp_fn, remote_tar: str, local_tar: str, dest_dir: str,
     return True
 
 
+# Cartelle del chunk sull'HPC (change pre-offline-fixes, D3-D5). Si cancellano quando
+# l'HPC non ha nessun cell_data che manchi in locale. Con il tar scaricato e scompattato
+# e' vero per costruzione: harvest() mette nel tar ogni job con finished.ok, e il tar
+# compare solo completo (scritto in .tmp e rinominato). Le simulazioni che mancano non
+# sono state prodotte (fallite, o interrotte dal walltime). Senza tar (job ucciso senza
+# harvest) basta UNA chiamata ssh per chunk, che elenca i cell_data rimasti sull'HPC.
+REMOTE_LIST_END = "__physibench_list_end__"
+
+
+def remote_cell_jobs_command(remote_dirs: List[str]) -> str:
+    """Comando remoto che elenca i cell_data sotto le cartelle jobs/ del chunk, con una
+    riga finale di controllo: senza, un ssh fallito sembrerebbe "nessun file"."""
+    dirs = " ".join(f'"{d}"' for d in remote_dirs)
+    return (f"for d in {dirs}; do [ -d \"$d\" ] && find \"$d\" -path '*/post_json/cell_data_*'; done; "
+            f"echo {REMOTE_LIST_END}")
+
+
+def parse_remote_cell_jobs(returncode: int, stdout: str) -> Optional[set]:
+    """Nomi dei job con un cell_data sull'HPC; None se la chiamata non e' andata a buon fine."""
+    if returncode != 0 or REMOTE_LIST_END not in stdout:
+        return None
+    jobs = set()
+    for line in stdout.splitlines():
+        parts = line.strip().split("/")
+        if len(parts) >= 3 and parts[-2] == "post_json":
+            jobs.add(parts[-3])
+    return jobs
+
+
+def remote_dirs_removable(tar_ok: bool, missing_jobs: List[str],
+                          list_remote_cell_jobs: Callable[[], Optional[set]]) -> Tuple[bool, str]:
+    """(si possono cancellare, motivo). list_remote_cell_jobs si chiama solo senza tar e
+    con simulazioni mancanti: nel caso normale nessuna chiamata in piu' all'HPC."""
+    if not missing_jobs:
+        return True, "tutti i cell_data attesi sono in locale"
+    if tar_ok:
+        return True, (f"{len(missing_jobs)} simulazioni non prodotte (fallite o interrotte), "
+                      f"archivio scompattato: sull'HPC non resta altro")
+    on_hpc = list_remote_cell_jobs()
+    if on_hpc is None:
+        return False, "elenco remoto non riuscito"
+    left = sorted(set(missing_jobs) & on_hpc)
+    if left:
+        return False, f"{len(left)} cell_data mancanti in locale sono ancora sull'HPC (es. {left[:3]})"
+    return True, f"{len(missing_jobs)} simulazioni mancanti, nessuna sull'HPC"
+
+
 def keep_chunk_records(local_jobs: str, records_dir: str) -> None:
     """run.json, failed_logs/ e markers/ (solo i .err: le simulazioni fallite dopo i
     retry del chunk) di un chunk, arrivati nel tar, in records_dir; poi via la cartella

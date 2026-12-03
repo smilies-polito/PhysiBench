@@ -90,6 +90,7 @@ rule convert_sampling_to_dataset:
         dataset_root = config["extraction_results_dir"],
         replicates = config.get("REPLICATES", 3),
         n_offline = config["sampling_number_of_contexts"],
+        times_dir = config["extraction_times_dir"],
     shell:
         """
         python workflow/scripts/convert_sampling_to_dataset.py \\
@@ -99,6 +100,7 @@ rule convert_sampling_to_dataset:
             --initial-conditions "{input.initial_conditions}" \\
             --reuse-test "{input.reuse_test}" \\
             --dataset-root "{params.dataset_root}" \\
+            --times-dir "{params.times_dir}" \\
             --replicates {params.replicates} \\
             --done-marker "{output.done}"
         """
@@ -187,6 +189,7 @@ rule data_extraction_generate_manifest:
         manifest = config["extraction_results_dir"] + "/multiscale_simulations_manifest.json"
     params:
         extraction_dir = config["extraction_results_dir"],
+        times_dir = config["extraction_times_dir"],
         selected_models = SELECTED_MODELS,
         n_contexts = config["extraction_number_of_contexts"],
         replicates = config.get("REPLICATES", 3),
@@ -196,6 +199,7 @@ rule data_extraction_generate_manifest:
         python workflow/scripts/data_extraction_generate_manifest.py \\
             --mnt-root '{params.extraction_dir}' \\
             --output '{output.manifest}' \\
+            --times-dir '{params.times_dir}' \\
             --selected-models '{params.selected_models}' \\
             --number-of-contexts {params.n_contexts} \\
             --replicates {params.replicates} {params.test}

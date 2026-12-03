@@ -27,6 +27,10 @@ ogni run offline (cell_data e input_parameters), con il nome del dataset:
 Indice offline c = contesto numero c + 1; replica 0-based r = replica r + 1.
 Per ogni modello scrive converted.json con l'elenco dei file copiati: il
 manifest lo legge per marcare quelle simulazioni con origin "offline".
+Copia anche run_info e scrive i tempi di calcolo di ogni run (dal suo
+CPU_time_<job>.csv) nel file dei tempi del modello, come fa l'estrazione per
+le sue (change pre-offline-fixes, D6): senza, nel dataset mancavano i tempi
+dei contesti 1-215. Un sim_id gia' nel file non si riscrive.
 
 Cosa NON fa
 -----------
@@ -38,6 +42,8 @@ import argparse
 import json
 import os
 import shutil
+
+import dataset_times
 
 CONVERTED_FILE = "converted.json"
 
@@ -84,7 +90,7 @@ def offline_job_name(subject_idx, ctx_idx, rep_idx):
 
 
 def convert_model(subject_idx, condition, model_key, n_offline, result_dir, dataset_root, n_replicates,
-                  dry_run=False):
+                  dry_run=False, times_dir=None):
     """Copia le run offline di un modello. Ritorna (copiate, mancanti)."""
     data_dir = os.path.join(dataset_root, model_key, "data")
     cell_dir = os.path.join(data_dir, "cell_data")
@@ -95,6 +101,8 @@ def convert_model(subject_idx, condition, model_key, n_offline, result_dir, data
         os.makedirs(ip_dir, exist_ok=True)
         os.makedirs(ri_dir, exist_ok=True)
 
+    if not dry_run:
+        times_csv = dataset_times.times_csv_path(times_dir, model_key)
     copied, missing = [], []
     # Indice offline c = contesto c + 1 della numerazione unica (i primi n_offline).
     # Non si rilegge contexts.pickle: e' scritto da offline_sampling eseguito come
@@ -108,8 +116,11 @@ def convert_model(subject_idx, condition, model_key, n_offline, result_dir, data
             ip_src = os.path.join(post, f"input_parameters_{job}.json")
             # Come si e' fermata e quanti frame ha (change offline-dataset-failures-cell-cap, D4).
             ri_src = os.path.join(post, f"run_info_{job}.json")
+            # Tempi di calcolo della run (change pre-offline-fixes, D6).
+            cpu_src = os.path.join(post, f"CPU_time_{job}.csv")
             stem = f"{condition}_{context_id}_{rep_idx + 1}"
-            if not (os.path.isfile(cell_src) and os.path.isfile(ip_src) and os.path.isfile(ri_src)):
+            if not (os.path.isfile(cell_src) and os.path.isfile(ip_src) and os.path.isfile(ri_src)
+                    and os.path.isfile(cpu_src)):
                 missing.append(stem)
                 continue
             if not dry_run:
@@ -117,9 +128,13 @@ def convert_model(subject_idx, condition, model_key, n_offline, result_dir, data
                 shutil.copyfile(ip_src, os.path.join(ip_dir, f"input_parameters_{stem}.json"))
                 shutil.copyfile(ri_src, os.path.join(ri_dir, f"run_info_{stem}.json"))
                 shutil.copyfile(cell_src, os.path.join(cell_dir, f"cell_data_{stem}.json.gz"))
+                # Anche per le run gia' copiate prima, se il loro sim_id manca (D7: niente doppioni).
+                dataset_times.append_times_row(times_csv, {"job_name": job, "sim_id": stem,
+                                                           **dataset_times.parse_cpu_time_csv(cpu_src)})
             copied.append(stem)
 
     if not dry_run:
+        dataset_times.update_total_row(times_csv)
         record = {"origin": "offline", "initial_condition": condition, "subject_index": subject_idx,
                   "simulations": copied}
         tmp = os.path.join(dataset_root, model_key, f"{CONVERTED_FILE}.tmp")
@@ -142,6 +157,8 @@ def main():
     ap.add_argument("--reuse-test", required=True, help="reuse_test.json: deve avere status 'passed'")
     ap.add_argument("--dataset-root", required=True,
                     help="Radice del dataset di traiettorie (una directory per modello)")
+    ap.add_argument("--times-dir", required=True,
+                    help="Cartella dei tempi del dataset (config extraction_times_dir): una riga per run copiata")
     ap.add_argument("--replicates", type=int, default=3)
     ap.add_argument("--done-marker", default=None,
                     help="File scritto a conversione finita (output della regola Snakemake)")
@@ -172,7 +189,8 @@ def main():
         if condition not in conditions:
             raise SystemExit(f"{model_key}: condition {condition} is not in {args.initial_conditions}")
         copied, missing = convert_model(subject_idx, condition, model_key, args.n_offline, result_dir,
-                                        args.dataset_root, args.replicates, dry_run=args.dry_run)
+                                        args.dataset_root, args.replicates, dry_run=args.dry_run,
+                                        times_dir=args.times_dir)
         total_copied += len(copied)
         total_missing += len(missing)
         summary.append({"model": model_key, "initial_condition": condition, "copied": len(copied),

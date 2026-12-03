@@ -839,8 +839,9 @@ def _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, c
     def _scp(remote_path, local_path):
         os.system(f"{SSH_ENV_PREFIX_STR} scp {SSH_MULTIPLEX_ARGS_STRINGIFIED} "
                   f"{remote_url}:{remote_path} {local_path} 2>/dev/null")
-    if not lpb.download_chunk_tar(_scp, f"{remote_results_path}/{chunk_remote_name}/post_json.tar",
-                                  os.path.join(chunk_dir_local, "post_json.tar"), local_jobs):
+    tar_ok = lpb.download_chunk_tar(_scp, f"{remote_results_path}/{chunk_remote_name}/post_json.tar",
+                                    os.path.join(chunk_dir_local, "post_json.tar"), local_jobs)
+    if not tar_ok:
         # Nessun archivio: il chunk e' stato ucciso senza che harvest() girasse.
         # Si ricade sul trasferimento per-file, lento ma capace di recuperare da
         # entrambe le posizioni cio' che era stato completato.
@@ -874,15 +875,27 @@ def _fetch_and_merge_chunk(chunk_remote_name, remote_results_path, remote_url, c
                                                                chunk_remote_name))
 
     # Il grezzo non lascia mai il nodo (design D7): sull'HPC restano solo le
-    # cartelle del chunk, con payload e tar. Si cancellano SOLO se tutti i
-    # cell_data attesi sono arrivati in locale; se ne manca anche uno restano
-    # (anche jobs/<chunk>/jobs, dove sono i job di un chunk ucciso).
+    # cartelle del chunk, con payload e tar. Si cancellano quando l'HPC non ha piu'
+    # nessun cell_data che manchi in locale (change pre-offline-fixes, D3-D5).
     expected = list(expected_job_names or [])
     missing = [j for j in expected if not simulation_is_present(result_dir, j)]
-    if missing:
-        print(f"[local-pool] chunk {chunk_remote_name}: {len(missing)} cell_data attesi mancanti "
-              f"(es. {missing[:3]}): output remoto NON cancellato.")
+
+    def _list_remote():
+        cmd = lpb.remote_cell_jobs_command([f"{remote_results_path}/{chunk_remote_name}/jobs",
+                                            f"{remote_temp_path}/{chunk_remote_name}/jobs"])
+        try:
+            p = subprocess.run(SSH_ENV_PREFIX + ["ssh"] + SSH_MULTIPLEX_ARGS_STRINGIFIED.split() + [remote_url, cmd],
+                               capture_output=True, text=True, timeout=600)
+        except (subprocess.SubprocessError, OSError):
+            return None
+        return lpb.parse_remote_cell_jobs(p.returncode, p.stdout)
+
+    removable, why = lpb.remote_dirs_removable(tar_ok, missing, _list_remote)
+    if not removable:
+        print(f"[local-pool] chunk {chunk_remote_name}: {why}: output remoto NON cancellato.")
         return merged
+    if missing:
+        print(f"[local-pool] chunk {chunk_remote_name}: {why}: output remoto cancellato.")
     _remote_rm(remote_url, [f"{remote_temp_path}/{chunk_remote_name}",
                             f"{remote_results_path}/{chunk_remote_name}"])
     return merged

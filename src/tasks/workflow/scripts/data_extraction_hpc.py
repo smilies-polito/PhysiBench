@@ -17,6 +17,7 @@ from data_extraction_physiboss import Physiboss, ModelParameters, Protocols
 from initial_positions import InitialPosition, log_coverage_parameters, load_initial_conditions, get_initial_condition, N_INITIAL_CONDITIONS
 from doe_covering_array import numbered_contexts
 import local_pool_backend as lpb
+import dataset_times
 
 # ==================== CONFIG HPC (GLOBAL VARIABLES FROM CLI) ====================
 remote_user = None
@@ -217,115 +218,20 @@ def _times_csv_path(base_model_dir: str) -> str:
     Build the per-model CSV path: <times_dir>/data_extraction_hpc_time_<MODEL>.csv
     MODEL is inferred from base_model_dir basename (e.g., 'macrophage_V2').
     """
-    model_tag = os.path.basename(base_model_dir.rstrip("/"))
-    os.makedirs(times_dir, exist_ok=True)
-    return os.path.join(times_dir, f"data_extraction_hpc_time_{model_tag}.csv")
+    return dataset_times.times_csv_path(times_dir, os.path.basename(base_model_dir.rstrip("/")))
 
+# Scrittura dei tempi condivisa con la conversione (dataset_times.py, change
+# pre-offline-fixes D6-D7): stesse colonne, nessun sim_id scritto due volte.
 def _parse_cpu_time_csv(csv_path: str) -> Dict[str, Optional[str]]:
-    """
-    Parse CPU_time_<SUFFIX>.csv produced on HPC (only timers):
-      columns: source,metric,value,unit,notes
-    Returns a dict with timers as strings (or None).
-    """
-    import csv
-    out: Dict[str, Optional[str]] = {
-        "timers_StepUserSys_sim_s": None,
-        "timers_StepUserSys_post_s": None,
-        "timers_StepUserSys_total_s": None,
-        "wall_sim_s": None,
-        "wall_post_s": None,
-    }
-    if not os.path.isfile(csv_path):
-        return out
+    return dataset_times.parse_cpu_time_csv(csv_path)
 
-    with open(csv_path, "r", encoding="utf-8") as f:
-        r = csv.DictReader(f)
-        for row in r:
-            src = (row.get("source") or "").strip()
-            met = (row.get("metric") or "").strip()
-            val = (row.get("value") or "").strip()
-            if src == "timers":
-                if met == "StepUserSys_sim":
-                    out["timers_StepUserSys_sim_s"] = val or None
-                elif met == "StepUserSys_post":
-                    out["timers_StepUserSys_post_s"] = val or None
-                elif met == "StepUserSys_total":
-                    out["timers_StepUserSys_total_s"] = val or None
-            elif src == "wall":
-                if met == "Wall_sim":
-                    out["wall_sim_s"] = val or None
-                elif met == "Wall_post":
-                    out["wall_post_s"] = val or None
-    return out
 
 def _append_times_row(times_csv: str, row: Dict[str, Optional[str]]) -> None:
-    """
-    Append a row to the per-model CSV, creating it with header if missing.
-    (Only timers columns, no sacct.)
-    """
-    import csv
-    header = [
-        "job_name", "sim_id",
-        "timers_StepUserSys_sim_s", "timers_StepUserSys_post_s", "timers_StepUserSys_total_s",
-        "wall_sim_s", "wall_post_s",
-    ]
-    file_exists = os.path.isfile(times_csv)
-    with open(times_csv, "a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=header)
-        if not file_exists:
-            w.writeheader()
-        w.writerow({k: row.get(k) for k in header})
+    dataset_times.append_times_row(times_csv, row)
+
 
 def _update_total_row(times_csv: str) -> None:
-    """
-    Recompute and (re)write a TOTAL row at the end of the per-model CSV:
-    sum numeric timer columns across jobs (ignoring empty/None/'').
-    """
-    import csv
-    if not os.path.isfile(times_csv):
-        return
-
-    rows: List[Dict[str, str]] = []
-    with open(times_csv, "r", encoding="utf-8") as f:
-        r = csv.DictReader(f)
-        for row in r:
-            rows.append(row)
-
-    if not rows:
-        return
-
-    # filter out existing TOTAL rows
-    rows = [r for r in rows if (r.get("job_name") or "") != "__TOTAL__"]
-
-    def _to_float(s: Optional[str]) -> float:
-        try:
-            return float(s) if s not in (None, "",) else 0.0
-        except Exception:
-            return 0.0
-
-    # sum relevant numeric fields (timers only)
-    sum_fields = [
-        "timers_StepUserSys_sim_s",
-        "timers_StepUserSys_post_s",
-        "timers_StepUserSys_total_s",
-        "wall_sim_s",
-        "wall_post_s",
-    ]
-    totals: Dict[str, str] = {k: "" for k in rows[0].keys()}
-    totals["job_name"] = "__TOTAL__"
-    totals["sim_id"]   = ""
-    for f in sum_fields:
-        s = sum(_to_float(r.get(f)) for r in rows)
-        totals[f] = f"{s:.3f}"
-
-    # rewrite file with rows + TOTAL at end
-    header = list(rows[0].keys())
-    with open(times_csv, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=header)
-        w.writeheader()
-        for r in rows:
-            w.writerow(r)
-        w.writerow(totals)
+    dataset_times.update_total_row(times_csv)
 
 # ==================== FETCH (JSON + TEMPI) ====================
 def dataset_file_stem(condition: int, context_id: int, replicate: int) -> str:
@@ -830,13 +736,14 @@ def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, chunk_dir_local: s
     finished.ok vanno nel dataset con _process_local_post_json; run.json e i
     log in times/chunk_logs/<chunk>. Poi in locale si cancella tutto il resto
     del chunk (payload e file scompattati): nella cartella del modello restano
-    solo i dati. Sull'HPC le cartelle del chunk si cancellano solo se sono
-    arrivati tutti i cell_data attesi.
+    solo i dati. Sull'HPC le cartelle del chunk si cancellano quando non hanno
+    piu' nessun cell_data che manchi in locale (change pre-offline-fixes).
     """
     local_jobs = os.path.join(chunk_dir_local, "fetched_jobs")
     os.makedirs(local_jobs, exist_ok=True)
-    if not lpb.download_chunk_tar(_scp_from_remote, f"{remote_results_path}/{chunk_remote_name}/post_json.tar",
-                                  os.path.join(chunk_dir_local, "post_json.tar"), local_jobs):
+    tar_ok = lpb.download_chunk_tar(_scp_from_remote, f"{remote_results_path}/{chunk_remote_name}/post_json.tar",
+                                    os.path.join(chunk_dir_local, "post_json.tar"), local_jobs)
+    if not tar_ok:
         # Niente tar (job ucciso prima di harvest): i job completati sono comunque
         # in una delle due cartelle remote, e contengono solo i file da trattenere.
         print(f"[local-pool] {chunk_remote_name}: nessun post_json.tar, scp per-file")
@@ -872,12 +779,27 @@ def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, chunk_dir_local: s
     lpb.keep_chunk_records(local_jobs, os.path.join(_records_root(), chunk_remote_name))
     shutil.rmtree(chunk_dir_local, ignore_errors=True)
 
-    missing = [sim_id for sim_id in sim_id_by_job_name.values()
+    # Cartelle remote: via quando l'HPC non ha piu' nessun cell_data che manchi in
+    # locale (change pre-offline-fixes, D3-D5; stessa regola dell'offline).
+    missing = [job for job, sim_id in sim_id_by_job_name.items()
                if not check_if_featched(*sim_id, base_model_dir)]
-    if missing:
-        print(f"[local-pool] chunk {chunk_remote_name}: {len(missing)} cell_data attesi mancanti "
-              f"(es. {missing[:3]}): cartelle remote NON cancellate.")
+
+    def _list_remote():
+        cmd = lpb.remote_cell_jobs_command([f"{remote_results_path}/{chunk_remote_name}/jobs",
+                                            f"{remote_base}/jobs/{chunk_remote_name}/jobs"])
+        try:
+            p = subprocess.run([*SSH_ENV_PREFIX, "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}", cmd],
+                               capture_output=True, text=True, timeout=600)
+        except (subprocess.SubprocessError, OSError):
+            return None
+        return lpb.parse_remote_cell_jobs(p.returncode, p.stdout)
+
+    removable, why = lpb.remote_dirs_removable(tar_ok, missing, _list_remote)
+    if not removable:
+        print(f"[local-pool] chunk {chunk_remote_name}: {why}: cartelle remote NON cancellate.")
         return
+    if missing:
+        print(f"[local-pool] chunk {chunk_remote_name}: {why}: cartelle remote cancellate.")
     subprocess.run([
         *SSH_ENV_PREFIX, "ssh", *SSH_OPTS, f"{remote_user}@{remote_host}",
         f"rm -rf {remote_results_path}/{chunk_remote_name} {remote_base}/jobs/{chunk_remote_name}",

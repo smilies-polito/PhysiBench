@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import dataset_times
+
 
 def parse_args() -> argparse.Namespace:
     here = Path(__file__).resolve().parent
@@ -27,6 +29,9 @@ def parse_args() -> argparse.Namespace:
                              "conversion and extraction use).")
     parser.add_argument("--number-of-contexts", type=int, required=True,
                         help="Released block: contexts 1..N of the shared numbering.")
+    parser.add_argument("--times-dir", default=None,
+                        help="Times directory of the dataset (config extraction_times_dir); "
+                             "default <mnt-root>/times. One row per simulation is required.")
     parser.add_argument("--replicates", type=int, default=3)
     parser.add_argument("--n-conditions", type=int, default=5)
     parser.add_argument("--test-contexts", default=None,
@@ -118,6 +123,7 @@ def build_manifest(
     n_replicates: int = 3,
     n_conditions: int = 5,
     manifest_dir: Optional[Path] = None,
+    times_dir: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
     """One entry per simulation of the released dataset, with fourteen fields.
 
@@ -141,6 +147,8 @@ def build_manifest(
         raise FileNotFoundError(f"Mount root does not exist: {mnt_root}")
     if manifest_dir is None:
         manifest_dir = mnt_root
+    if times_dir is None:
+        times_dir = mnt_root / "times"
 
     def rel(path: Path) -> str:
         return os.path.relpath(path, manifest_dir)
@@ -193,6 +201,21 @@ def build_manifest(
         extra = sorted(set(found) - expected)
         if extra:
             raise ValueError(f"{model_key}: {len(extra)} simulation(s) outside the block, e.g. {extra[0]}")
+
+        # One compute-time row per simulation, offline or extraction (change pre-offline-fixes, D8).
+        times_csv = times_dir / f"data_extraction_hpc_time_{model_key}.csv"
+        time_ids = list(dataset_times.sim_ids(str(times_csv)))
+        wanted = {f"{k}_{c}_{r}" for (k, c, r) in expected}
+        no_time = sorted(wanted - set(time_ids))
+        if no_time:
+            raise FileNotFoundError(f"{model_key}: {len(no_time)} simulation(s) without a row in {times_csv}, "
+                                    f"e.g. {no_time[:3]}")
+        extra_time = sorted(set(time_ids) - wanted)
+        if extra_time:
+            raise ValueError(f"{model_key}: {len(extra_time)} row(s) of {times_csv} outside the manifest, "
+                             f"e.g. {extra_time[:3]}")
+        if len(time_ids) != len(wanted):
+            raise ValueError(f"{model_key}: {len(time_ids) - len(wanted)} duplicate row(s) in {times_csv}")
 
         for (condition, simulation_id, replicate) in sorted(expected):
             input_path = found[(condition, simulation_id, replicate)]
@@ -248,6 +271,7 @@ def main() -> int:
         n_replicates=args.replicates,
         n_conditions=args.n_conditions,
         manifest_dir=output_path.parent,
+        times_dir=None if args.times_dir is None else Path(args.times_dir).resolve(),
     )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
