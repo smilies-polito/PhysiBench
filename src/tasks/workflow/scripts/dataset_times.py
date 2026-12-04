@@ -34,19 +34,26 @@ def times_csv_path(times_dir: str, model_tag: str) -> str:
 
 def parse_cpu_time_csv(csv_path: str) -> Dict[str, Optional[str]]:
     """CPU_time_<job>.csv scritto sul nodo (colonne source,metric,value,unit,notes)."""
-    out: Dict[str, Optional[str]] = {k: None for k in _SUM_FIELDS}
     if not os.path.isfile(csv_path):
-        return out
+        return {k: None for k in _SUM_FIELDS}
+    with open(csv_path, "r", encoding="utf-8") as f:
+        return parse_cpu_time_text(f.read())
+
+
+def parse_cpu_time_text(text: str) -> Dict[str, Optional[str]]:
+    """Come parse_cpu_time_csv, dal testo del file (per le run offline, che stanno
+    nello store: change offline-compact-chunk-storage)."""
+    import io
+    out: Dict[str, Optional[str]] = {k: None for k in _SUM_FIELDS}
     names = {("timers", "StepUserSys_sim"): "timers_StepUserSys_sim_s",
              ("timers", "StepUserSys_post"): "timers_StepUserSys_post_s",
              ("timers", "StepUserSys_total"): "timers_StepUserSys_total_s",
              ("wall", "Wall_sim"): "wall_sim_s",
              ("wall", "Wall_post"): "wall_post_s"}
-    with open(csv_path, "r", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            key = names.get(((row.get("source") or "").strip(), (row.get("metric") or "").strip()))
-            if key:
-                out[key] = (row.get("value") or "").strip() or None
+    for row in csv.DictReader(io.StringIO(text)):
+        key = names.get(((row.get("source") or "").strip(), (row.get("metric") or "").strip()))
+        if key:
+            out[key] = (row.get("value") or "").strip() or None
     return out
 
 

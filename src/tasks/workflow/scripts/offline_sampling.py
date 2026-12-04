@@ -24,6 +24,7 @@ from initial_positions import (InitialPosition, model_stream, log_coverage_param
 from physiboss import ModelParameters, Protocols, RemotePhysiboss, LocalPhysiboss, SSH_MULTIPLEX_ARGS_STRINGIFIED, run_command
 from doe_covering_array import numbered_contexts
 import local_pool_backend as lpb
+import offline_store as ostore
 import pool_accounts as pa
 import subprocess
 import numpy as np
@@ -418,6 +419,12 @@ def run_sampling(N_CONTEXT, spec, work_path, pool_path, physiboss, max_jobs_stop
     # Compute the evaluation scores
     print("Computing evaluation scores...")
     physiboss.retrieve_job_results(destination_folder=result_dir)
+    # Gli score leggono dallo store (change offline-compact-chunk-storage): i risultati
+    # recuperati in results/ ci entrano qui, una volta sola.
+    store = result_store(result_dir)
+    name = ostore.free_name(store.store_dir, "remote_backend")
+    if ostore.store_from_dir(result_dir, store.store_dir, name, skip=store.where):
+        store.add_published(name)
     _compute_evaluation_scores(subjects, contexts, output_dir, result_dir, n_replicates)
 
 
@@ -477,45 +484,55 @@ def _compute_evaluation_scores(subjects, contexts, output_dir, result_dir, n_rep
     # al tetto e avere un numero diverso di frame (D5b).
     _defaults = SimulationParameters.get_defaults()
     expected_last_index = int(round(_defaults.max_time / _defaults.save_interval))
-    for i in range(lo, hi):
-        n_fn = len(evaluation_functions)
-        scores = [[None] * n_replicates for _ in range(len(contexts))]
-        last_index = None
+    n_fn = len(evaluation_functions)
+    last_index = expected_last_index
 
+    def _complete(i):
+        step_csv = os.path.join(output_dir, f"{i}_evaluation_step_{last_index}.csv")
+        step_rep_csv = os.path.join(output_dir, f"{i}_evaluation_step_{last_index}_replicates.csv")
+        if os.path.isfile(step_csv) and os.path.isfile(step_rep_csv):
+            with open(step_csv, "r") as f_check:
+                return sum(1 for _ in f_check) == len(contexts) + 1
+        return False
+
+    # Change offline-compact-chunk-storage (D6): le simulazioni si leggono dallo store
+    # in un solo passaggio, invece di aprire un file per simulazione.
+    todo = [i for i in range(lo, hi) if not _complete(i)]
+    wanted = {_job_name(i, c, r) for i in todo for c in range(len(contexts)) for r in range(n_replicates)}
+    require_migrated(result_dir, wanted)
+    store = result_store(result_dir)
+    computed = {}
+    for job, record in store.iter_records(wanted):
+        if stopped_at_cell_cap(result_dir, job) or not record["frames"]:
+            # Fermata al tetto: il suo ultimo frame non e' la fine del tempo
+            # simulato. Valore mancante, contato in cell_cap_report.csv (D5b).
+            computed[job] = [np.nan] * n_fn
+            continue
+        try:
+            computed[job] = ef.evaluate_frame(*last_frame_from_store(record))
+        except Exception:
+            computed[job] = [np.nan] * n_fn
+
+    for i in todo:
+        scores = [[None] * n_replicates for _ in range(len(contexts))]
+        n_present = 0
         for context_index in range(len(contexts)):
             for replicate_idx in range(n_replicates):
                 job_dir_name = _job_name(i, context_index, replicate_idx)
-                frames = load_cell_data(result_dir, job_dir_name)
-                if not frames:
+                if job_dir_name not in computed:
                     print(f"Skipping subject {i}, context {context_index}, "
                           f"replicate {replicate_idx}: nessun cell_data.")
                     scores[context_index][replicate_idx] = [np.nan] * n_fn
                     continue
-                if last_index is None:
-                    last_index = expected_last_index
-                if stopped_at_cell_cap(result_dir, job_dir_name):
-                    # Fermata al tetto: il suo ultimo frame non e' la fine del tempo
-                    # simulato. Valore mancante, contato in cell_cap_report.csv (D5b).
-                    scores[context_index][replicate_idx] = [np.nan] * n_fn
-                    continue
-                fr = frames[-1]
-                try:
-                    scores[context_index][replicate_idx] = ef.evaluate_frame(
-                        fr["x_position"], fr["y_position"], fr["current_phase"])
-                except Exception:
-                    scores[context_index][replicate_idx] = [np.nan] * n_fn
+                n_present += 1
+                scores[context_index][replicate_idx] = computed[job_dir_name]
 
-        if last_index is None:
+        if n_present == 0:
             print(f"Subject {i}: nessuna simulazione disponibile, salto.")
             continue
 
         step_csv = os.path.join(output_dir, f"{i}_evaluation_step_{last_index}.csv")
         step_rep_csv = os.path.join(output_dir, f"{i}_evaluation_step_{last_index}_replicates.csv")
-        if os.path.isfile(step_csv) and os.path.isfile(step_rep_csv):
-            with open(step_csv, "r") as f_check:
-                if sum(1 for _ in f_check) == len(contexts) + 1:
-                    continue
-
         tmp_step_csv, tmp_step_rep_csv = f"{step_csv}.tmp", f"{step_rep_csv}.tmp"
         with open(tmp_step_csv, "w") as f, open(tmp_step_rep_csv, "w") as f_rep:
             f.write(",".join(evaluation_functions_names) + "\n")
@@ -576,40 +593,78 @@ SSH_ENV_PREFIX_STR = "env -u LD_LIBRARY_PATH"
 #
 # I .mat restano sull'HPC: servono solo se un giorno si volesse rilasciare piu'
 # dei quattro campi che il dataset espone (x, y, z, fase su 87 disponibili).
+#
+# Change offline-compact-chunk-storage: i risultati non stanno piu' in
+# results/<job>/post_json/ (una cartella e quattro file per simulazione, ~50.000
+# file per chunk sul disco NFS) ma in store/, un file compatto e un indice per
+# tentativo di chunk (offline_store.py). result_dir resta il nome con cui le
+# funzioni si passano il posto dei risultati: lo store e' la cartella store/
+# accanto a results/. Una simulazione e' fatta quando e' in un indice (D5).
 
-def cell_data_path(result_dir, job_name):
-    return os.path.join(result_dir, job_name, "post_json", f"cell_data_{job_name}.json.gz")
+_STORES = {}
+
+
+def result_store(result_dir):
+    """Lo store dei risultati (work_path/store), caricato una volta per processo."""
+    key = os.path.abspath(result_dir)
+    if key not in _STORES:
+        _STORES[key] = ostore.OfflineStore(os.path.join(os.path.dirname(key), "store"))
+    return _STORES[key]
+
+
+_LEGACY = {}
+
+
+def legacy_results(result_dir):
+    """Simulazioni ancora nel formato vecchio, una cartella per simulazione in results/,
+    finche' la migrazione non e' finita (D5, decisione dell'utente del 2026-12-04). Il
+    vecchio client ci spostava solo job con finished.ok, con un rename atomico: una
+    cartella li' e' una simulazione finita. Letta una volta per processo con un solo
+    os.scandir; dopo il cambio non ci entra piu' niente."""
+    key = os.path.abspath(result_dir)
+    if key not in _LEGACY:
+        names = frozenset()
+        if os.path.isdir(key):
+            t0 = time.time()
+            with os.scandir(key) as it:
+                names = frozenset(e.name for e in it)
+            print(f"[store] results/ (formato vecchio, da migrare): {len(names):,} simulazioni "
+                  f"contate come fatte ({time.time() - t0:.0f} s)", flush=True)
+        _LEGACY[key] = names
+    return _LEGACY[key]
 
 
 def simulation_is_present(result_dir, job_name):
-    """Una simulazione conta come fatta quando c'e' il suo json.gz.
-
-    Prima si guardava la cartella output/ del MultiCellDS. Non si trasferisce
-    piu', quindi il criterio di resume si sposta su cio' che effettivamente
-    arriva: se cambiasse solo qui e non anche nei punti che decidono cosa
-    risottomettere, la pipeline rifarebbe tutto ogni volta.
-    """
-    return os.path.isfile(cell_data_path(result_dir, job_name))
+    """Una simulazione conta come fatta quando e' nell'indice di un tentativo salvato
+    (D5), o finche' la migrazione non e' finita quando ha ancora la sua cartella in
+    results/. Lo stesso criterio decide cosa risottomettere, quindi cambia in un punto solo."""
+    return result_store(result_dir).has(job_name) or job_name in legacy_results(result_dir)
 
 
-def run_info_path(result_dir, job_name):
-    return os.path.join(result_dir, job_name, "post_json", f"run_info_{job_name}.json")
+def require_migrated(result_dir, job_names):
+    """Score e cell_cap_report leggono solo lo store: se una simulazione fatta e' ancora
+    solo in results/ si fermano, invece di scrivere valori mancanti (D5). Rilegge gli
+    indici, perche' la migrazione li pubblica mentre il client gira."""
+    key = os.path.abspath(result_dir)
+    _STORES[key] = store = ostore.OfflineStore(os.path.join(os.path.dirname(key), "store"))
+    legacy = legacy_results(result_dir)
+    left = sorted(j for j in job_names if j in legacy and not store.has(j))
+    if left:
+        raise SystemExit(f"{len(left):,} simulazioni sono ancora solo in results/ (es. {left[0]}): "
+                         f"finire la migrazione (migrate_results_to_store.py) prima di score e cell_cap_report.")
 
 
 def stopped_at_cell_cap(result_dir, job_name):
-    """True se la simulazione si e' fermata al tetto di cellule (run_info scritto dal
-    worker, change offline-dataset-failures-cell-cap D4). Senza run_info: False."""
-    try:
-        with open(run_info_path(result_dir, job_name)) as f:
-            return json.load(f).get("stop") == "cell_cap"
-    except (OSError, ValueError):
-        return False
+    """True se la simulazione si e' fermata al tetto di cellule: campo stop del suo
+    run_info, copiato nell'indice (change offline-dataset-failures-cell-cap D4)."""
+    return result_store(result_dir).stop(job_name) == "cell_cap"
 
 
 def write_cell_cap_report(subjects, work_units, result_dir, path):
     """cell_cap_report.csv (D6): per modello, simulazioni completate e quante si sono
-    fermate al tetto di cellule. Ricostruito dal disco a ogni fine run, cosi' e' giusto
+    fermate al tetto di cellule. Ricostruito dagli indici a ogni fine run, cosi' e' giusto
     anche dopo una ripresa. Lo legge il filtro: un modello che tocca il tetto sempre."""
+    require_migrated(result_dir, [_job_name(i, c, r) for (i, c, r) in work_units])
     counts = {}
     for (i, c, r) in work_units:
         job = _job_name(i, c, r)
@@ -630,18 +685,11 @@ def write_cell_cap_report(subjects, work_units, result_dir, path):
           f"{sum(1 for v in counts.values() if v[1])} modelli ({path})")
 
 
-def load_cell_data(result_dir, job_name):
-    """Frame ordinati per tempo, o None se la simulazione non c'e'."""
-    path = cell_data_path(result_dir, job_name)
-    if not os.path.isfile(path):
-        return None
-    try:
-        with gzip.open(path, "rt") as f:
-            data = json.load(f)
-    except Exception as exc:
-        print(f"WARNING: {path} illeggibile ({type(exc).__name__}), simulazione saltata.")
-        return None
-    return [data[k] for k in sorted(data, key=float)]
+def last_frame_from_store(record):
+    """(x, y, fase) dell'ultimo frame di una riga dello store, posizioni a 0,01 um."""
+    cell_data = ostore.decode_cell_data({"frames": record["frames"][-1:]})
+    fr = next(iter(cell_data.values()))
+    return fr["x_position"], fr["y_position"], fr["current_phase"]
 
 
 def _job_name(i, context_index, replicate_idx):
@@ -688,6 +736,14 @@ def _pending_job_names(work_units, result_dir):
         if not simulation_is_present(result_dir, job_name):
             pending.append((job_name, i, context_index, replicate_idx))
     return pending
+
+
+def _slurm_time(value):
+    """Limite SLURM "HH:MM:SS" (argparse type), al massimo 24:00:00."""
+    m = re.fullmatch(r"(\d{1,2}):([0-5]\d):([0-5]\d)", str(value).strip())
+    if not m or not (0 < int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)) <= 24 * 3600):
+        raise argparse.ArgumentTypeError(f"time limit must be \"HH:MM:SS\", > 0 and <= 24:00:00, got {value!r}")
+    return str(value).strip()
 
 
 def _chunk_ranges(n_tasks, chunk_total):
@@ -774,12 +830,15 @@ def _fetch_and_merge_chunk(chunk_remote_name, account, chunk_dir_local, result_d
     """
     Recupera (best-effort: anche se il chunk e' finito in errore/walltime,
     tutto cio' che e' gia' stato completato ha comunque un finished.ok
-    per-task) i job gia' completati e li sposta in result_dir/<job_name>.
+    per-task) i job gia' completati e li salva nello store, un file compatto e
+    un indice per tentativo (change offline-compact-chunk-storage, D7).
     Mai perde lavoro gia' fatto, anche se il chunk nel complesso non ha
     finito in tempo. account: il pool_accounts.PoolAccount su cui il tentativo
     e' stato sottomesso (change two-hpc-accounts-offline): tutto passa da li'.
     """
+    store = result_store(result_dir)
     local_jobs = os.path.join(chunk_dir_local, "fetched_jobs")
+    local_tar = os.path.join(chunk_dir_local, "post_json.tar")
     os.makedirs(local_jobs, exist_ok=True)
     # Due sorgenti, non una. results/<chunk>/jobs e' dove harvest() sposta i job
     # quando lo script riesce a girare (fine normale, errore, SIGTERM da
@@ -793,10 +852,21 @@ def _fetch_and_merge_chunk(chunk_remote_name, account, chunk_dir_local, result_d
     # Qualche tentativo prima di arrendersi (download_chunk_tar): harvest() scrive
     # il tar PRIMA del marker, ma su filesystem di rete il marker puo' diventare
     # visibile per primo. Helper condiviso con l'estrazione (design D7).
+    # L'archivio non si scompatta piu': si legge in streaming e diventa uno store
+    # (change offline-compact-chunk-storage). Scompattarlo creava ~50.000 file per
+    # chunk sul disco NFS, e con il disco conteso un chunk restava fermo oltre un'ora.
     tar_ok = lpb.download_chunk_tar(lambda remote, local: account.scp_from(remote, local),
                                     f"{account.results}/{chunk_remote_name}/post_json.tar",
-                                    os.path.join(chunk_dir_local, "post_json.tar"), local_jobs)
-    if not tar_ok:
+                                    local_tar, local_jobs, extract=False)
+    store_name = ostore.free_name(store.store_dir, chunk_remote_name)
+    # Mai un job che e' ancora in results/: quelli li salva solo la migrazione, cosi' i due
+    # non scrivono mai la stessa simulazione in due indici (D5, D8).
+    skip = set(store.where) | legacy_results(result_dir)
+    if tar_ok:
+        published = ostore.store_from_tar(local_tar, store.store_dir, store_name, local_jobs,
+                                          skip=skip)
+        os.remove(local_tar)
+    else:
         # Nessun archivio: il chunk e' stato ucciso senza che harvest() girasse.
         # Si ricade sul trasferimento per-file, lento ma capace di recuperare da
         # entrambe le posizioni cio' che era stato completato.
@@ -810,19 +880,12 @@ def _fetch_and_merge_chunk(chunk_remote_name, account, chunk_dir_local, result_d
         account.scp_from(f"{account.jobs}/{chunk_remote_name}/markers/*.err",
                          os.path.join(local_jobs, "markers") + "/")
         account.scp_from(f"{account.jobs}/{chunk_remote_name}/failed_logs", local_jobs + "/", recursive=True)
-
-    merged = 0
-    if os.path.isdir(local_jobs):
-        for job_name in sorted(os.listdir(local_jobs)):
-            job_src = os.path.join(local_jobs, job_name)
-            if not os.path.exists(os.path.join(job_src, "finished.ok")):
-                continue
-            job_dst = os.path.join(result_dir, job_name)
-            if os.path.exists(job_dst):
-                shutil.rmtree(job_dst)
-            shutil.move(job_src, job_dst)
-            merged += 1
-    print(f"[local-pool] chunk {chunk_remote_name} ({account.name}): {merged} job uniti in {result_dir}")
+        published = ostore.store_from_dir(local_jobs, store.store_dir, store_name, skip=skip)
+    if published:
+        store.add_published(store_name)
+    merged = len(published)
+    print(f"[local-pool] chunk {chunk_remote_name} ({account.name}): {merged} job salvati" +
+          (f" in {os.path.join(store.store_dir, store_name + ostore.STORE_SUFFIX)}" if merged else ""))
     lpb.keep_chunk_records(local_jobs, records_dir or os.path.join(os.path.dirname(result_dir), "chunk_logs",
                                                                chunk_remote_name))
 
@@ -858,7 +921,8 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
                              *, extraction_grid_seed, subsample_seed,
                              subject_start=None, subject_end=None, compute_scores=True,
                              test_subjects=None, test_n_contexts=None, max_live_cells=None,
-                             preflight=True, poll_hook=None):
+                             preflight=True, poll_hook=None,
+                             time_limit=None, time_limit_slow=None, slow_families=()):
     """
     Backend local-pool: invece di un job SLURM per simulazione (run_sampling
     con RemotePhysibossInterface), divide subjects x contexts in
@@ -883,11 +947,18 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
     manca davvero, mai da capo. Esclusi anche quelli di un tentativo in volo.
 
     poll_hook: solo test, chiamata a ogni giro con (records_root, accounts).
+
+    Limite SLURM per chunk (decisione dell'utente del 2026-12-03): time_limit_slow se il
+    chunk contiene almeno un modello di slow_families, altrimenti time_limit; None lascia
+    il #SBATCH --time dello script. Un chunk tagliato dal limite raccoglie cio' che ha
+    finito e viene risottomesso solo per il resto (le simulazioni interrotte non contano
+    come fallite).
     """
     output_dir = work_path
+    # results/ non si crea piu': i risultati vanno nello store accanto (change
+    # offline-compact-chunk-storage). Il nome resta il riferimento per result_store().
     result_dir = os.path.join(work_path, "results")
     os.makedirs(output_dir, exist_ok=True)
-    os.makedirs(result_dir, exist_ok=True)
 
     subjects, contexts = _load_or_generate_subjects_contexts(work_path, pool_path, spec, N_CONTEXT,
                                                                extraction_grid_seed, subsample_seed)
@@ -964,12 +1035,17 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
             chunk_remote_name = f"{prefix}_a{lpb.claim_chunk_attempt(records_root, prefix)}"
             print(f"[local-pool] submitting chunk {chunk_id} ({len(pending_jobs)} task) as {chunk_remote_name} "
                   f"on {account.name}")
+            slow = bool(slow_families) and any(
+                subjects[i].model.boolean_family in slow_families for (_, i, _, _) in pending_jobs)
+            chunk_time_limit = time_limit_slow if slow else time_limit
             account.ship(chunk_dir_local, chunk_remote_name)
-            slurm_job_id = account.submit(pool_script_name, chunk_remote_name)
+            slurm_job_id = account.submit(pool_script_name, chunk_remote_name, time_limit=chunk_time_limit)
+            print(f"[local-pool] {chunk_remote_name}: limite {chunk_time_limit or 'dello script'}"
+                  f"{' (modelli lenti)' if slow else ''}")
             in_flight[chunk_remote_name] = pa.write_submission(records_root, chunk_remote_name, {
                 "stage": "offline", "prefix": prefix, "chunk_id": chunk_id, "account": account.name,
                 "job_id": slurm_job_id, "job_names": [job_name for (job_name, _, _, _) in pending_jobs],
-                "submitted_at": time.time()})
+                "time_limit": chunk_time_limit, "submitted_at": time.time()})
             counts[account.name] = counts.get(account.name, 0) + 1
             pending_chunks.discard(chunk_id)
 
@@ -1135,8 +1211,7 @@ def check_merged_results(work_path, pool_path, spec, N_CONTEXT, n_replicates,
                                                                extraction_grid_seed, subsample_seed)
     attese = build_work_units(subjects, contexts, n_replicates)
     nomi_attesi = {_job_name(i, c, r) for (i, c, r) in attese}
-    presenti = {d for d in os.listdir(result_dir)
-                if simulation_is_present(result_dir, d)} if os.path.isdir(result_dir) else set()
+    presenti = set(result_store(result_dir).where) | legacy_results(result_dir)
 
     mancanti, inattesi = sorted(nomi_attesi - presenti), sorted(presenti - nomi_attesi)
     print(f"attese {len(nomi_attesi):,} simulazioni ({len(subjects)} subject x "
@@ -1219,6 +1294,15 @@ if __name__ == "__main__":
                         help='Solo --backend local-pool (obbligatorio): JSON del blocco OFFLINE_HPC del config '
                              'piu\' remote_url dell\'account di default (change two-hpc-accounts-offline). '
                              'Ogni account usa <remote_base>/jobs, /results e /logs.')
+    parser.add_argument('--time-limit', type=_slurm_time, default=None,
+                        help='Solo --backend local-pool: limite SLURM ("HH:MM:SS") dei chunk senza modelli '
+                             'lenti. Assente: quello dello script (#SBATCH --time).')
+    parser.add_argument('--time-limit-slow', type=_slurm_time, default=None,
+                        help='Solo --backend local-pool: limite SLURM ("HH:MM:SS") dei chunk con almeno un '
+                             'modello di --slow-families.')
+    parser.add_argument('--slow-families', type=str, default="",
+                        help='Solo --backend local-pool: famiglie lente, separate da virgola '
+                             '(es. prostate_cancer,macrophage).')
     parser.add_argument('--no-preflight', action='store_true',
                         help='SOLO TEST: salta il controllo all\'avvio degli account')
     parser.add_argument('--poll-interval', type=int, default=30,
@@ -1330,6 +1414,8 @@ if __name__ == "__main__":
             subject_start=args.subject_start, subject_end=args.subject_end,
             test_subjects=(None if not args.test_subjects else [int(x) for x in args.test_subjects.split(",")]),
             test_n_contexts=args.test_contexts, max_live_cells=args.max_live_cells,
+            time_limit=args.time_limit, time_limit_slow=args.time_limit_slow or args.time_limit,
+            slow_families=tuple(f.strip() for f in args.slow_families.split(",") if f.strip()),
         )
         if not status["complete"]:
             sys.exit(1)      # abbandonate: elenco gia' scritto, nessun marker

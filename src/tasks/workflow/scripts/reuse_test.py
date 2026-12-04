@@ -12,7 +12,9 @@ dell'estrazione produce le stesse identiche simulazioni. Campione:
 Le 14 run si rifanno con il codice dell'estrazione (payload di
 data_extraction_hpc, worker local_pool_chunk_worker, postprocess) e si
 confrontano con quelle offline:
-  - cell_data: identico in ogni campo e valore, senza tolleranza;
+  - cell_data: identico in ogni campo e valore, senza tolleranza, con le posizioni
+    a 0,01 um su entrambi i lati (cell_positions: le run offline stanno nello store,
+    l'estrazione arrotonda al merge; change offline-compact-chunk-storage);
   - input_parameters: identico in ogni campo, nessuna chiave esclusa;
   - run_info (come si e' fermata, quanti frame: change offline-dataset-failures-cell-cap): identico.
 Scrive reuse_test.json con l'esito per run; status "passed" solo se tutte e 14
@@ -29,6 +31,8 @@ import shutil
 
 from initial_positions import model_stream, load_initial_conditions
 from convert_sampling_to_dataset import read_subjects_csv
+from cell_positions import round_cell_data
+import offline_store as ostore
 
 N_CONTEXTS_PER_MODEL = 2
 
@@ -51,11 +55,23 @@ def choose_sample(subjects_rows, seed, candidate_contexts):
     return [tuple(s) + ((j % 3) + 1,) for j, s in enumerate(sample)]
 
 
-def offline_files(sampling_dir, subject_index, context_number, replicate):
-    job = f"subject_{subject_index}_context_{context_number - 1}_rep_{replicate - 1}"
-    post = os.path.join(sampling_dir, "results", job, "post_json")
-    return (os.path.join(post, f"cell_data_{job}.json.gz"), os.path.join(post, f"input_parameters_{job}.json"),
-            os.path.join(post, f"run_info_{job}.json"))
+def offline_job(subject_index, context_number, replicate):
+    return f"subject_{subject_index}_context_{context_number - 1}_rep_{replicate - 1}"
+
+
+def offline_runs(sampling_dir, sample):
+    """{job: (cell_data, input_parameters, run_info)} delle run offline del campione
+    presenti nello store, con tutti e tre i file. cell_data ricostruito dallo store
+    (posizioni a 0,01 um, z = 0), gli altri due dal loro testo originale."""
+    store = ostore.OfflineStore(os.path.join(sampling_dir, "store"))
+    jobs = {offline_job(s[2], s[4], s[5]) for s in sample}
+    out = {}
+    for job, record in store.iter_records(jobs):
+        files = record["files"]
+        ip, ri = f"input_parameters_{job}.json", f"run_info_{job}.json"
+        if ip in files and ri in files:
+            out[job] = (ostore.decode_cell_data(record), json.loads(files[ip]), json.loads(files[ri]))
+    return out
 
 
 def first_difference(a, b, path=""):
@@ -167,7 +183,8 @@ def main():
     sample = choose_sample(rows, args.sampling_seed, candidates)
     print(f"Reuse test: {len(sample)} runs, replicates used {sorted({s[5] for s in sample})}")
 
-    missing = [s for s in sample if not all(map(os.path.isfile, offline_files(args.sampling_dir, s[2], s[4], s[5])))]
+    offline = offline_runs(args.sampling_dir, sample)
+    missing = [s for s in sample if offline_job(s[2], s[4], s[5]) not in offline]
     if missing:
         raise SystemExit(f"Offline runs of the sample not available yet ({len(missing)} of {len(sample)}, "
                          f"e.g. {missing[0]}). Run the reuse test once they exist.")
@@ -175,23 +192,22 @@ def main():
     redone = run_extraction_path(sample, args, conditions)
     runs, passed = [], True
     for family, model, subject_index, cond, ctx, rep in sample:
-        off_cell, off_ip, off_ri = offline_files(args.sampling_dir, subject_index, ctx, rep)
+        off_cell, off_ip, off_ri = offline[offline_job(subject_index, ctx, rep)]
         ext_cell, ext_ip, ext_ri = redone[(family, model, cond, ctx, rep)]
         entry = {"family": family, "model": model, "subject_index": subject_index, "initial_condition": cond,
                  "context": ctx, "replicate": rep}
         if not (os.path.isfile(ext_cell) and os.path.isfile(ext_ip) and os.path.isfile(ext_ri)):
             entry.update(cell_data_equal=False, input_parameters_equal=False, run_info_equal=False,
                          difference="extraction run produced no files")
-        elif not os.path.isfile(off_ri):
-            entry.update(cell_data_equal=False, input_parameters_equal=False, run_info_equal=False,
-                         difference="offline run has no run_info (made before change offline-dataset-failures-cell-cap)")
         else:
-            with gzip.open(off_cell, "rt") as f1, gzip.open(ext_cell, "rt") as f2:
-                cd = first_difference(json.load(f1), json.load(f2))
-            with open(off_ip) as f1, open(ext_ip) as f2:
-                ipd = first_difference(json.load(f1), json.load(f2))
-            with open(off_ri) as f1, open(ext_ri) as f2:
-                rid = first_difference(json.load(f1), json.load(f2))
+            # round_cell_data sul lato estrazione non cambia niente se il merge ha gia'
+            # arrotondato (idempotente): lo rende esplicito qui.
+            with gzip.open(ext_cell, "rt") as f2:
+                cd = first_difference(off_cell, round_cell_data(json.load(f2)))
+            with open(ext_ip) as f2:
+                ipd = first_difference(off_ip, json.load(f2))
+            with open(ext_ri) as f2:
+                rid = first_difference(off_ri, json.load(f2))
             entry.update(cell_data_equal=cd is None, input_parameters_equal=ipd is None, run_info_equal=rid is None,
                          difference=("cell_data " + cd) if cd else (("input_parameters " + ipd) if ipd else
                                                                     (("run_info " + rid) if rid else None)))

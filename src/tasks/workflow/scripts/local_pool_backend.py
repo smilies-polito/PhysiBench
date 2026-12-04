@@ -349,9 +349,11 @@ def run_pool(
 # stesso schema della selezione online (design D7): un tar per chunk.
 
 def download_chunk_tar(scp_fn, remote_tar: str, local_tar: str, dest_dir: str,
-                       attempts: int = 4, wait_seconds: int = 5) -> bool:
+                       attempts: int = 4, wait_seconds: int = 5, extract: bool = True) -> bool:
     """Scarica il tar di un chunk con scp_fn(remote, local) e lo scompatta in dest_dir.
-    False se il tar non arriva: il chiamante ricade sullo scp per-file."""
+    False se il tar non arriva: il chiamante ricade sullo scp per-file.
+    extract=False: lo lascia in local_tar senza scompattarlo; lo legge e lo cancella
+    il chiamante (offline, change offline-compact-chunk-storage D7)."""
     for attempt in range(attempts):
         scp_fn(remote_tar, local_tar)
         if os.path.isfile(local_tar) and os.path.getsize(local_tar) > 0:
@@ -360,6 +362,8 @@ def download_chunk_tar(scp_fn, remote_tar: str, local_tar: str, dest_dir: str,
             time.sleep(wait_seconds)
     else:
         return False
+    if not extract:
+        return True
     import tarfile
     os.makedirs(dest_dir, exist_ok=True)
     with tarfile.open(local_tar) as tf:
@@ -408,7 +412,7 @@ def remote_dirs_removable(tar_ok: bool, missing_jobs: List[str],
         return True, "tutti i cell_data attesi sono in locale"
     if tar_ok:
         return True, (f"{len(missing_jobs)} simulazioni non prodotte (fallite o interrotte), "
-                      f"archivio scompattato: sull'HPC non resta altro")
+                      f"archivio recuperato: sull'HPC non resta altro")
     on_hpc = list_remote_cell_jobs()
     if on_hpc is None:
         return False, "elenco remoto non riuscito"

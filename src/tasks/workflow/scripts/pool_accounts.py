@@ -125,12 +125,15 @@ class PoolAccount:
             print(f"⚠️ [{self.name}] scp failed for {attempt} (exit={rc}). Retry in {self.retry_seconds}s...")
             time.sleep(self.retry_seconds)
 
-    def submit(self, script, attempt):
+    def submit(self, script, attempt, time_limit=None):
         """sbatch dalla cartella base (D4): lo script, i suoi percorsi relativi e i log Slurm
-        stanno li', da qualunque cartella parta la shell remota. Id del job Slurm o None."""
+        stanno li', da qualunque cartella parta la shell remota. Id del job Slurm o None.
+        time_limit ("HH:MM:SS"): passato come --time, prevale sul #SBATCH --time dello script
+        (limite per chunk dell'offline, decisione dell'utente del 2026-12-03)."""
+        opt = f"--time={time_limit} " if time_limit else ""
         while True:
             try:
-                p = self.ssh(f"cd {self.base} && sbatch {script} {attempt}", timeout=120)
+                p = self.ssh(f"cd {self.base} && sbatch {opt}{script} {attempt}", timeout=120)
                 if p.returncode == 0:
                     print(p.stdout.strip())
                     m = re.search(r"Submitted batch job (\d+)", p.stdout)

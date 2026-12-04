@@ -40,6 +40,15 @@ rule sampling:
         chunk_total = config.get("local_pool_sampling_chunk_total", config.get("local_pool_chunk_total", 10)),
         pool_script_name = config.get("local_pool_sampling_script_name", "sampling_pool_job.sh"),
         accounts = OFFLINE_ACCOUNTS,
+        # Limite SLURM per chunk (decisione dell'utente del 2026-12-03): vedi config.
+        time_limits = (
+            (f"--time-limit '{config['local_pool_sampling_time_limit']}' "
+             if config.get("local_pool_sampling_time_limit") else "")
+            + (f"--time-limit-slow '{config['local_pool_sampling_time_limit_slow']}' "
+               if config.get("local_pool_sampling_time_limit_slow") else "")
+            + (f"--slow-families '{','.join(config['local_pool_sampling_slow_families'])}' "
+               if config.get("local_pool_sampling_slow_families") else "")
+        ),
         poll_interval = config.get("local_pool_poll_interval", 30),
         sampling_seed = config["SAMPLING_SEED"],
         extraction_grid_seed = config["EXTRACTION_GRID_SEED"],
@@ -88,7 +97,7 @@ rule sampling:
             --extraction-grid-seed "{params.extraction_grid_seed}" \
             --replicates "{params.replicates}" \
             --max-live-cells {params.max_live_cells} \
-            {params.subject_range} {params.test_options}
+            {params.time_limits} {params.subject_range} {params.test_options}
         """
 
 rule filtering:

@@ -309,6 +309,18 @@ local_pool_chunk_total: 10   # fallback, se una delle due chiavi sotto manca
 # Il numero di fette e' anche il numero di job SLURM da sottomettere: oltre
 # il tetto per account (OFFLINE_HPC.max_chunks) restano in attesa sul client.
 local_pool_sampling_chunk_total: 100    # ~1,5-2 h/chunk su 30 worker, tempi del pilota
+# Limite SLURM per chunk dell'offline (sbatch --time, prevale sulle 24 h dello script).
+# Decisione dell'utente del 2026-12-03: con 24 h i job non entrano nei buchi del backfill
+# (nella selezione: ~2,5 partenze/h con 12 h contro ~9,3/h con 2 h). Tempi medi a
+# simulazione nel pilota offline215_positions (70 modelli, 215 contesti x 3): prostate 30,5 s,
+# macrophage 14,2 s, drosophila 6,7, gastric 5,0, tnf 3,9, EGFTNF 3,4, cell_cycle 3,2.
+# Un chunk ha ~430 simulazioni per worker; x 1,4 su HPC: prostate ~5 h, macrophage ~2,4 h,
+# le altre <= ~1,1 h. Un chunk con almeno un modello lento prende il limite lungo
+# (chunk 70-98 su 100). Tagliato dal limite, un chunk raccoglie cio' che ha finito e il
+# client risottomette solo il resto.
+local_pool_sampling_time_limit: "02:00:00"
+local_pool_sampling_time_limit_slow: "06:00:00"
+local_pool_sampling_slow_families: ["prostate_cancer", "macrophage"]
 local_pool_extraction_chunk_total: 24   # ~2 min di calcolo/chunk per modello, tempi del pilota (5.355/24 = ~225 simulazioni su 30 worker)
 
 # Nota sui core: cpu_sapphire ha nodi da 96 core, e gli sbatch chiedono

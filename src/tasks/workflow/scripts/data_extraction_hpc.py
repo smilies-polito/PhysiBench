@@ -19,6 +19,8 @@ from doe_covering_array import numbered_contexts
 import local_pool_backend as lpb
 import pool_accounts as pa
 import dataset_times
+from cell_positions import round_cell_data
+from offline_store import cell_data_gz_bytes
 
 # ==================== CONFIG HPC (GLOBAL VARIABLES FROM CLI) ====================
 remote_user = None
@@ -372,8 +374,17 @@ def _process_local_post_json(local_post_json_dir: str, job_name: str, sim_id: Tu
         os.replace(ri_src, os.path.join(ri_dir, f"run_info_{stem}.json"))
 
     if cell_src and os.path.isfile(cell_src):
+        # Posizioni a 0,01 um, la stessa funzione e lo stesso scrittore dello store
+        # dell'offline: le run estratte e quelle riusate danno gli stessi valori
+        # (change offline-compact-chunk-storage, D3; spec per-simulation-output).
+        import gzip
+        with gzip.open(cell_src, "rt", encoding="utf-8") as f:
+            cell_data = round_cell_data(json.load(f))
         dst = os.path.join(cell_dir, f"cell_data_{stem}.json.gz")
-        os.replace(cell_src, dst)
+        with open(dst + ".tmp", "wb") as f:
+            f.write(cell_data_gz_bytes(cell_data))
+        os.replace(dst + ".tmp", dst)
+        os.remove(cell_src)
 
     times_csv_path = _times_csv_path(base_model_dir)
     for cpu_csv in cpu_files:

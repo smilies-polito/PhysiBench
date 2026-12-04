@@ -21,18 +21,19 @@ nel dataset: sono tutte cose che assumono queste proprieta'.
 """
 
 import argparse
-import gzip
-import json
 import os
 import sys
 from collections import Counter
+
+import offline_store as ostore
 
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--result-dir", required=True,
-                   help="output/sampling/results, con una cartella per simulazione")
+                   help="output/sampling/results: le simulazioni si leggono dallo store accanto, "
+                        "output/sampling/store (change offline-compact-chunk-storage)")
     p.add_argument("--subjects", type=int, nargs="+", required=True,
                    help="indici dei soggetti da controllare")
     p.add_argument("--contexts", type=int, nargs="+",
@@ -45,15 +46,21 @@ def parse_args():
     return p.parse_args()
 
 
+_CACHE = {}
+
+
+def preload(result_dir, subjects, contexts, replicates):
+    """Legge dallo store, in una passata, le simulazioni che servono al controllo."""
+    store = ostore.OfflineStore(os.path.join(os.path.dirname(os.path.abspath(result_dir)), "store"))
+    jobs = {f"subject_{i}_context_{c}_rep_{r}" for i in subjects for c in contexts for r in range(replicates)}
+    for job, record in store.iter_records(jobs):
+        d = ostore.decode_cell_data(record)
+        keys = sorted(d, key=float)
+        _CACHE[job] = {"name": job, "keys": keys, "frames": [d[k] for k in keys]}
+
+
 def load(result_dir, i, c, r):
-    j = f"subject_{i}_context_{c}_rep_{r}"
-    path = os.path.join(result_dir, j, "post_json", f"cell_data_{j}.json.gz")
-    if not os.path.isfile(path):
-        return None
-    with gzip.open(path, "rt") as f:
-        d = json.load(f)
-    keys = sorted(d, key=float)
-    return {"name": j, "keys": keys, "frames": [d[k] for k in keys]}
+    return _CACHE.get(f"subject_{i}_context_{c}_rep_{r}")
 
 
 def initial_positions(sim):
@@ -68,6 +75,7 @@ def trajectory(sim):
 def main():
     a = parse_args()
     problems, checked, degeneri = [], Counter(), []
+    preload(a.result_dir, a.subjects, a.contexts, a.replicates)
 
     for i in a.subjects:
         sims = {}
