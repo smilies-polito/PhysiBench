@@ -48,6 +48,8 @@ rule sampling:
                if config.get("local_pool_sampling_time_limit_slow") else "")
             + (f"--slow-families '{','.join(config['local_pool_sampling_slow_families'])}' "
                if config.get("local_pool_sampling_slow_families") else "")
+            + (f"--signal-margin {int(config['local_pool_sampling_signal_margin'])} "
+               if config.get("local_pool_sampling_signal_margin") else "")
         ),
         poll_interval = config.get("local_pool_poll_interval", 30),
         sampling_seed = config["SAMPLING_SEED"],

@@ -922,7 +922,8 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
                              subject_start=None, subject_end=None, compute_scores=True,
                              test_subjects=None, test_n_contexts=None, max_live_cells=None,
                              preflight=True, poll_hook=None,
-                             time_limit=None, time_limit_slow=None, slow_families=()):
+                             time_limit=None, time_limit_slow=None, slow_families=(),
+                             signal_margin=None):
     """
     Backend local-pool: invece di un job SLURM per simulazione (run_sampling
     con RemotePhysibossInterface), divide subjects x contexts in
@@ -953,6 +954,10 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
     il #SBATCH --time dello script. Un chunk tagliato dal limite raccoglie cio' che ha
     finito e viene risottomesso solo per il resto (le simulazioni interrotte non contano
     come fallite).
+
+    signal_margin (secondi, change offline-gastric-time-limit): preavviso del walltime
+    passato a sbatch (--signal=B:TERM@<s>), perche' la raccolta finale di un chunk intero
+    finisca prima del limite; None lascia quello dello script.
     """
     output_dir = work_path
     # results/ non si crea piu': i risultati vanno nello store accanto (change
@@ -1039,13 +1044,16 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
                 subjects[i].model.boolean_family in slow_families for (_, i, _, _) in pending_jobs)
             chunk_time_limit = time_limit_slow if slow else time_limit
             account.ship(chunk_dir_local, chunk_remote_name)
-            slurm_job_id = account.submit(pool_script_name, chunk_remote_name, time_limit=chunk_time_limit)
+            slurm_job_id = account.submit(pool_script_name, chunk_remote_name, time_limit=chunk_time_limit,
+                                          signal_margin=signal_margin)
             print(f"[local-pool] {chunk_remote_name}: limite {chunk_time_limit or 'dello script'}"
-                  f"{' (modelli lenti)' if slow else ''}")
+                  f"{' (modelli lenti)' if slow else ''}"
+                  f"{f', preavviso {signal_margin} s' if signal_margin else ''}")
             in_flight[chunk_remote_name] = pa.write_submission(records_root, chunk_remote_name, {
                 "stage": "offline", "prefix": prefix, "chunk_id": chunk_id, "account": account.name,
                 "job_id": slurm_job_id, "job_names": [job_name for (job_name, _, _, _) in pending_jobs],
-                "time_limit": chunk_time_limit, "submitted_at": time.time()})
+                "time_limit": chunk_time_limit, "signal_margin": signal_margin,
+                "submitted_at": time.time()})
             counts[account.name] = counts.get(account.name, 0) + 1
             pending_chunks.discard(chunk_id)
 
@@ -1303,6 +1311,9 @@ if __name__ == "__main__":
     parser.add_argument('--slow-families', type=str, default="",
                         help='Solo --backend local-pool: famiglie lente, separate da virgola '
                              '(es. prostate_cancer,macrophage).')
+    parser.add_argument('--signal-margin', type=int, default=None,
+                        help='Solo --backend local-pool: preavviso del walltime in secondi, passato a sbatch '
+                             'come --signal=B:TERM@<s>. Assente: quello dello script.')
     parser.add_argument('--no-preflight', action='store_true',
                         help='SOLO TEST: salta il controllo all\'avvio degli account')
     parser.add_argument('--poll-interval', type=int, default=30,
@@ -1416,6 +1427,7 @@ if __name__ == "__main__":
             test_n_contexts=args.test_contexts, max_live_cells=args.max_live_cells,
             time_limit=args.time_limit, time_limit_slow=args.time_limit_slow or args.time_limit,
             slow_families=tuple(f.strip() for f in args.slow_families.split(",") if f.strip()),
+            signal_margin=args.signal_margin,
         )
         if not status["complete"]:
             sys.exit(1)      # abbandonate: elenco gia' scritto, nessun marker

@@ -318,9 +318,22 @@ local_pool_sampling_chunk_total: 100    # ~1,5-2 h/chunk su 30 worker, tempi del
 # le altre <= ~1,1 h. Un chunk con almeno un modello lento prende il limite lungo
 # (chunk 70-98 su 100). Tagliato dal limite, un chunk raccoglie cio' che ha finito e il
 # client risottomette solo il resto.
-local_pool_sampling_time_limit: "02:00:00"
-local_pool_sampling_time_limit_slow: "06:00:00"
-local_pool_sampling_slow_families: ["prostate_cancer", "macrophage"]
+# 2026-12-05 (change offline-gastric-time-limit, D5): calcolo misurato per chunk intero
+# (postprocess incluso) EGFTNF 44-81 min, cell_cycle 42-82, drosophila 56-103, gastric fino
+# a ~3,1 h; stimati dal pilota rispetto a EGFTNF macrophage ~3,3 h (max ~4,7), prostate ~7 h
+# (max ~8,5). Col preavviso di 30 min: 2 h di calcolo per i chunk corti, 8,5 h per i lenti.
+local_pool_sampling_time_limit: "02:30:00"
+local_pool_sampling_time_limit_slow: "09:00:00"
+# 2026-12-05 (change offline-gastric-time-limit): anche gastric_cancer. Misurato sull'HPC,
+# postprocess incluso (~3 s): 21-26 s medi a simulazione (coda lunga; mediana 4-8 s),
+# 2,5-3,1 h per chunk intero; con 2 h i chunk 52-68 sono stati tagliati.
+local_pool_sampling_slow_families: ["prostate_cancer", "macrophage", "gastric_cancer"]
+# Preavviso del walltime per i chunk dell'offline, in secondi (sbatch --signal=B:TERM@<s>,
+# prevale sul #SBATCH --signal=B:TERM@300 dello script; change offline-gastric-time-limit).
+# La raccolta finale di un chunk intero (mv + tar di ~50.000 file, 1,4-3 GB, sul disco
+# condiviso dell'HPC) dura 13-24 min: con 300 s il job veniva ucciso prima del tar e del
+# marker, e il client scaricava file per file. Assente: resta quello dello script.
+local_pool_sampling_signal_margin: 1800
 local_pool_extraction_chunk_total: 24   # ~2 min di calcolo/chunk per modello, tempi del pilota (5.355/24 = ~225 simulazioni su 30 worker)
 
 # Nota sui core: cpu_sapphire ha nodi da 96 core, e gli sbatch chiedono
