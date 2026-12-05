@@ -179,9 +179,27 @@ rule data_extraction_hpc:
             --done-file '{output.done}' {params.test}
         """
 
+# Export del layout per simulazione dagli store dei modelli (change
+# extraction-compact-storage, D8): solo alla release, se si sceglie quel formato.
+# Il manifest si genera sui file esportati.
+rule export_dataset_files:
+    input:
+        extraction_done = rules.data_extraction_hpc.output.done,
+    output:
+        done = config["extraction_results_dir"] + "/export.done",
+    params:
+        dataset_root = config["extraction_results_dir"],
+    shell:
+        """
+        python workflow/scripts/export_dataset_files.py \\
+            --dataset-root '{params.dataset_root}' \\
+            --done-file '{output.done}'
+        """
+
 rule data_extraction_generate_manifest:
     input:
         extraction_done = rules.data_extraction_hpc.output.done,
+        export_done = rules.export_dataset_files.output.done,
         # model_selection.json sta dentro l'output-directory del filtering:
         # dipendenza dalla directory, il file passa come parametro.
         filtering = config["filtering_output_dir"],

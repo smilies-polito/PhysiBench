@@ -19,8 +19,7 @@ from doe_covering_array import numbered_contexts
 import local_pool_backend as lpb
 import pool_accounts as pa
 import dataset_times
-from cell_positions import round_cell_data
-from offline_store import cell_data_gz_bytes
+import offline_store as ostore
 
 # ==================== CONFIG HPC (GLOBAL VARIABLES FROM CLI) ====================
 remote_user = None
@@ -242,39 +241,97 @@ def dataset_file_stem(condition: int, context_id: int, replicate: int) -> str:
     return f"{condition}_{context_id}_{replicate}"
 
 
+# ==================== STORE DEL MODELLO ====================
+# Change extraction-compact-storage: le simulazioni di un modello stanno in
+# <modello>/data/store/, un file compatto e un indice per tentativo di chunk, con
+# lo stesso modulo dell'offline e la chiave sim_id = <condizione>_<contesto>_<replica>
+# (D1, D2). Niente piu' cell_data/, input_parameters/, run_info/ per simulazione:
+# si scrivono solo all'export della release (export_dataset_files.py, D8).
+_MODEL_STORES: Dict[str, "ostore.OfflineStore"] = {}
+_STAGED: Dict[str, Dict[str, str]] = {}
+STAGING_MAP = "sim_ids.tsv"
+
+
+def model_store_dir(base_model_dir: str) -> str:
+    return ostore.dataset_store_dir(base_model_dir)
+
+
+def model_store(base_model_dir: str) -> "ostore.OfflineStore":
+    """Lo store del modello (indici letti una volta per processo, poi aggiornati a ogni
+    tentativo salvato con add_published)."""
+    key = os.path.abspath(base_model_dir)
+    if key not in _MODEL_STORES:
+        _MODEL_STORES[key] = ostore.OfflineStore(model_store_dir(key), key="sim_id")
+    return _MODEL_STORES[key]
+
+
+def staging_dir(base_model_dir: str) -> str:
+    """Solo backend remote-per-job (D6): i job scaricati uno a uno aspettano qui, una
+    cartella per job, e a fine modello entrano nello store in un file solo."""
+    return os.path.join(base_model_dir, "data", "staging")
+
+
+def _staged(base_model_dir: str) -> Dict[str, str]:
+    """{sim_id: job} dei job in attesa nello staging (letto una volta, poi aggiornato)."""
+    key = os.path.abspath(base_model_dir)
+    if key not in _STAGED:
+        out = {}
+        path = os.path.join(staging_dir(key), STAGING_MAP)
+        if os.path.isfile(path):
+            with open(path) as f:
+                for line in f:
+                    job, stem = line.split()
+                    if os.path.isfile(os.path.join(staging_dir(key), job, "finished.ok")):
+                        out[stem] = job
+        _STAGED[key] = out
+    return _STAGED[key]
+
+
+def flush_staging(base_model_dir: str) -> int:
+    """Porta nello store i job dello staging (D6) e svuota lo staging. Ritorna quanti."""
+    staged = _staged(base_model_dir)
+    if not staged:
+        return 0
+    store = model_store(base_model_dir)
+    name = ostore.free_name(store.store_dir, "remote_backend")
+    published = ostore.store_from_dir(staging_dir(base_model_dir), store.store_dir, name,
+                                      skip=set(store.where), sim_ids={j: k for k, j in staged.items()})
+    if published:
+        store.add_published(name)
+    shutil.rmtree(staging_dir(base_model_dir), ignore_errors=True)
+    _STAGED[os.path.abspath(base_model_dir)] = {}
+    return len(published)
+
+
 def check_if_featched(condition: int, context_id: int, replicate: int, base_model_dir: str) -> bool:
-    """True se questa (condizione, contesto, replica) e' gia' nel dataset.
+    """True se questa (condizione, contesto, replica) e' gia' nel dataset: nell'indice
+    dello store del modello (D4), o in attesa nello staging del backend per-job (D6).
 
     Copre sia le simulazioni prodotte da una run precedente di questa fase, sia
     quelle riusate dal filtraggio e convertite da convert_sampling_to_dataset.py:
-    hanno lo stesso nome, quindi l'estrazione salta da sola i contesti gia'
+    hanno lo stesso sim_id, quindi l'estrazione salta da sola i contesti gia'
     coperti senza doverne tenere una lista a parte.
     """
-    cell_data_path = os.path.join(base_model_dir, "data", "cell_data",
-                                  f"cell_data_{dataset_file_stem(condition, context_id, replicate)}.json.gz")
-    return os.path.exists(cell_data_path)
+    stem = dataset_file_stem(condition, context_id, replicate)
+    return model_store(base_model_dir).has(stem) or stem in _staged(base_model_dir)
+
+
+def _append_times_rows(base_model_dir: str, cpu_texts: Dict[str, Tuple[str, List[str]]]) -> None:
+    """Righe dei tempi, come prima, dal testo dei CPU_time_*.csv. cpu_texts:
+    {job: (sim_id, [testi])}."""
+    times_csv_path = _times_csv_path(base_model_dir)
+    for job, (stem, texts) in sorted(cpu_texts.items()):
+        for text in texts:
+            _append_times_row(times_csv_path, {"job_name": job, "sim_id": stem,
+                                               **dataset_times.parse_cpu_time_text(text)})
 
 def fetch_jsons(job_name: str, sim_id: Tuple[int, int, int], base_model_dir: str) -> None:
-    # Local data dirs
-    data_dir = os.path.join(base_model_dir, "data")
-    cell_dir = os.path.join(data_dir, "cell_data")
-    ip_dir   = os.path.join(data_dir, "input_parameters")
-    
     """
     Download ONLY postprocessed JSONs (and CPU time CSV), then clean remote.
-    Rename locally with 'sim_id', che e' la terna (condition, context_id, replicate):
-      - cell_data_<condition>_<context_id>_<replicate>.json.gz
-      - input_parameters_<condition>_<context_id>_<replicate>.json
-    Also:
-      - read CPU_time_*.csv into per-model times CSV
-      - delete copied CPU_time_*.csv to save space
+    Il post_json va nello staging del modello e, a fine modello, nello store con
+    sim_id = (condition, context_id, replicate) (change extraction-compact-storage, D6).
+    I tempi CPU vanno nel CSV del modello.
     """
-    # Local data dirs
-    data_dir = os.path.join(base_model_dir, "data")
-    cell_dir = os.path.join(data_dir, "cell_data")
-    ip_dir   = os.path.join(data_dir, "input_parameters")
-    os.makedirs(cell_dir, exist_ok=True)
-    os.makedirs(ip_dir,   exist_ok=True)
 
     # Remote and local temp
     remote_post = f"{remote_results_path}/{job_name}/post_json"
@@ -329,76 +386,30 @@ def fetch_jsons(job_name: str, sim_id: Tuple[int, int, int], base_model_dir: str
 
 def _process_local_post_json(local_post_json_dir: str, job_name: str, sim_id: Tuple[int, int, int], base_model_dir: str) -> None:
     """
-    Trasforma un post_json/ gia' presente in locale (rinomina con sim_id,
-    registra i tempi CPU) nella struttura finale data/cell_data,
-    data/input_parameters. Estratta da fetch_jsons (era inline li', dopo lo
-    scp) cosi' e' condivisa anche dal merge del backend local-pool, che ha
-    gia' il post_json in locale (scp'd in blocco per l'intero chunk) e non
-    deve rifare uno scp per singola simulazione.
+    Solo backend remote-per-job (fetch_jsons): mette il post_json scaricato di un job
+    nello staging del modello e registra i suoi tempi CPU. A fine modello
+    flush_staging() lo porta nello store (change extraction-compact-storage, D6).
+    Il backend local-pool non passa di qui: legge il tar del chunk direttamente
+    nello store (_fetch_and_merge_extraction_chunk).
     """
-    # sim_id e' (condition, context_id, replicate): stesso schema di
-    # convert_sampling_to_dataset.py, cosi' le simulazioni riusate e quelle
-    # estratte hanno gli stessi nomi e check_if_featched le vede entrambe.
     stem = dataset_file_stem(*sim_id)
-    data_dir = os.path.join(base_model_dir, "data")
-    cell_dir = os.path.join(data_dir, "cell_data")
-    ip_dir   = os.path.join(data_dir, "input_parameters")
-    ri_dir   = os.path.join(data_dir, "run_info")
-    os.makedirs(cell_dir, exist_ok=True)
-    os.makedirs(ip_dir,   exist_ok=True)
-    os.makedirs(ri_dir,   exist_ok=True)
-
-    cell_src = None
-    ip_src = None
-    ri_src = None
-    cpu_files: List[str] = []
-
-    if os.path.isdir(local_post_json_dir):
-        for fname in os.listdir(local_post_json_dir):
-            p = os.path.join(local_post_json_dir, fname)
-            if fname.endswith(".json.gz") and "cell_data" in fname:
-                cell_src = p
-            elif fname.endswith(".json") and "input_parameters" in fname:
-                ip_src = p
-            elif fname.endswith(".json") and fname.startswith("run_info_"):
-                ri_src = p   # change offline-dataset-failures-cell-cap, D4
-            elif fname.endswith(".csv") and fname.startswith("CPU_time_"):
-                cpu_files.append(p)
-
-    # cell_data per ultimo: e' il file che dice "simulazione presente" (check_if_featched).
-    if ip_src and os.path.isfile(ip_src):
-        dst = os.path.join(ip_dir, f"input_parameters_{stem}.json")
-        os.replace(ip_src, dst)
-
-    if ri_src and os.path.isfile(ri_src):
-        os.replace(ri_src, os.path.join(ri_dir, f"run_info_{stem}.json"))
-
-    if cell_src and os.path.isfile(cell_src):
-        # Posizioni a 0,01 um, la stessa funzione e lo stesso scrittore dello store
-        # dell'offline: le run estratte e quelle riusate danno gli stessi valori
-        # (change offline-compact-chunk-storage, D3; spec per-simulation-output).
-        import gzip
-        with gzip.open(cell_src, "rt", encoding="utf-8") as f:
-            cell_data = round_cell_data(json.load(f))
-        dst = os.path.join(cell_dir, f"cell_data_{stem}.json.gz")
-        with open(dst + ".tmp", "wb") as f:
-            f.write(cell_data_gz_bytes(cell_data))
-        os.replace(dst + ".tmp", dst)
-        os.remove(cell_src)
-
-    times_csv_path = _times_csv_path(base_model_dir)
-    for cpu_csv in cpu_files:
-        metrics = _parse_cpu_time_csv(cpu_csv)
-        row = {
-            "job_name": job_name,
-            "sim_id": stem,
-            **metrics,
-        }
-        _append_times_row(times_csv_path, row)
-        try:
-            os.remove(cpu_csv)
-        except Exception:
-            pass
+    if not os.path.isfile(os.path.join(local_post_json_dir, ostore.cell_data_name(job_name))):
+        return   # fallita: niente da salvare
+    dst = os.path.join(staging_dir(base_model_dir), job_name)
+    shutil.rmtree(dst, ignore_errors=True)
+    os.makedirs(dst)
+    shutil.move(local_post_json_dir, os.path.join(dst, "post_json"))
+    open(os.path.join(dst, "finished.ok"), "w").close()
+    with open(os.path.join(staging_dir(base_model_dir), STAGING_MAP), "a") as f:
+        f.write(f"{job_name}\t{stem}\n")
+    _staged(base_model_dir)[stem] = job_name
+    post = os.path.join(dst, "post_json")
+    texts = []
+    for fname in sorted(os.listdir(post)):
+        if fname.startswith("CPU_time_") and fname.endswith(".csv"):
+            with open(os.path.join(post, fname), encoding="utf-8", newline="") as f:
+                texts.append(f.read())
+    _append_times_rows(base_model_dir, {job_name: (stem, texts)})
 
 # ==================== UNITA' DI LAVORO ====================
 # Una simulazione e' indirizzata da (condizione, contesto, replica), design D4:
@@ -471,8 +482,9 @@ def run_for_one_model(boolean_family: str, boolean_model: str, model_id: Optiona
     model_tag = f"{boolean_family}_{boolean_model}" if model_id is None else f"{boolean_family}_{boolean_model}_{model_id}"
     base_model_dir = os.path.join(base_mount_path, model_tag)
     data_dir = os.path.join(base_model_dir, "data")
-    os.makedirs(os.path.join(data_dir, "cell_data"), exist_ok=True)
-    os.makedirs(os.path.join(data_dir, "input_parameters"), exist_ok=True)
+    os.makedirs(data_dir, exist_ok=True)
+    # Job rimasti nello staging da un'esecuzione interrotta: nello store prima di ripartire.
+    flush_staging(base_model_dir)
 
     global WORK_UNITS
     WORK_UNITS = build_work_units(planned_contexts(GRID_SEED, SUBSAMPLE_SEED, N_OFFLINE, GRID_SIZE, CONTEXT_NUMBERS),
@@ -575,6 +587,9 @@ def run_for_one_model(boolean_family: str, boolean_model: str, model_id: Optiona
             print(f"⏳ running:{len(in_flight)}/{MAX_CONCURRENT} | queued:{total-submitted}")
             time.sleep(15)
 
+    # Fine modello: i job scaricati uno a uno entrano nello store (D6).
+    n_staged = flush_staging(base_model_dir)
+    print(f"store: {n_staged} simulazioni salvate in {model_store_dir(base_model_dir)}")
     # After finishing this model: recompute TOTAL row in the per-model CSV
     _update_total_row(_times_csv_path(base_model_dir))
 
@@ -709,20 +724,35 @@ def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, account, chunk_dir
     """
     Recupera un chunk come l'offline e la selezione online (change
     offline-dataset-simulations, design D7): UN tar con post_json/ (file per
-    simulazione e tempi), marker, log delle fallite e run.json. I job con
-    finished.ok vanno nel dataset con _process_local_post_json; run.json e i
-    log in times/chunk_logs/<chunk>. Poi in locale si cancella tutto il resto
-    del chunk (payload e file scompattati): nella cartella del modello restano
-    solo i dati. Sull'HPC le cartelle del chunk si cancellano quando non hanno
-    piu' nessun cell_data che manchi in locale (change pre-offline-fixes).
-    account: il PoolAccount su cui il tentativo e' stato sottomesso.
+    simulazione e tempi), marker, log delle fallite e run.json. Il tar non si
+    scompatta: si legge in streaming nello store del modello, un file e un indice
+    per tentativo (change extraction-compact-storage, D3), e i tempi CPU vanno nel
+    CSV del modello come prima. run.json e i log in times/chunk_logs/<chunk>. Poi in
+    locale si cancella tutto il resto del chunk (payload e file scaricati): nella
+    cartella del modello restano solo i dati. Sull'HPC le cartelle del chunk si
+    cancellano quando non hanno piu' nessun cell_data che manchi in locale (change
+    pre-offline-fixes). account: il PoolAccount su cui il tentativo e' stato sottomesso.
     """
+    store = model_store(base_model_dir)
     local_jobs = os.path.join(chunk_dir_local, "fetched_jobs")
+    local_tar = os.path.join(chunk_dir_local, "post_json.tar")
     os.makedirs(local_jobs, exist_ok=True)
+    sim_ids = {job: dataset_file_stem(*sid) for job, sid in sim_id_by_job_name.items()}
+    cpu_texts: Dict[str, Tuple[str, List[str]]] = {}
+
+    def on_record(job, cell_data, files):
+        cpu_texts[job] = (sim_ids[job], [t for n, t in sorted(files.items())
+                                         if n.startswith("CPU_time_") and n.endswith(".csv")])
+
     tar_ok = lpb.download_chunk_tar(lambda remote, local: account.scp_from(remote, local),
                                     f"{account.results}/{chunk_remote_name}/post_json.tar",
-                                    os.path.join(chunk_dir_local, "post_json.tar"), local_jobs)
-    if not tar_ok:
+                                    local_tar, local_jobs, extract=False)
+    name = ostore.free_name(store.store_dir, chunk_remote_name)
+    if tar_ok:
+        published = ostore.store_from_tar(local_tar, store.store_dir, name, local_jobs,
+                                          skip=set(store.where), sim_ids=sim_ids, on_record=on_record)
+        os.remove(local_tar)
+    else:
         # Niente tar (job ucciso prima di harvest): i job completati sono comunque
         # in una delle due cartelle remote, e contengono solo i file da trattenere.
         print(f"[local-pool] {chunk_remote_name}: nessun post_json.tar, scp per-file")
@@ -735,19 +765,14 @@ def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, account, chunk_dir
         account.scp_from(f"{account.jobs}/{chunk_remote_name}/markers/*.err",
                          os.path.join(local_jobs, "markers") + "/")
         account.scp_from(f"{account.jobs}/{chunk_remote_name}/failed_logs", local_jobs + "/", recursive=True)
-
-    merged = 0
-    for job_name in sorted(os.listdir(local_jobs)):
-        if job_name not in sim_id_by_job_name:
-            continue
-        job_dir = os.path.join(local_jobs, job_name)
-        if not os.path.exists(os.path.join(job_dir, "finished.ok")):
-            continue
-        _process_local_post_json(os.path.join(job_dir, "post_json"), job_name,
-                                  sim_id_by_job_name[job_name], base_model_dir)
-        merged += 1
-    print(f"[local-pool] chunk {chunk_remote_name} ({account.name}): {merged} simulazioni unite in "
-          f"{base_model_dir}/data")
+        published = ostore.store_from_dir(local_jobs, store.store_dir, name, skip=set(store.where),
+                                          sim_ids=sim_ids, on_record=on_record)
+    if published:
+        store.add_published(name)
+    done = set(published)
+    _append_times_rows(base_model_dir, {j: v for j, v in cpu_texts.items() if v[0] in done})
+    print(f"[local-pool] chunk {chunk_remote_name} ({account.name}): {len(published)} simulazioni salvate in "
+          f"{model_store_dir(base_model_dir)}")
 
     lpb.keep_chunk_records(local_jobs, os.path.join(_records_root(), chunk_remote_name))
     shutil.rmtree(chunk_dir_local, ignore_errors=True)
@@ -783,8 +808,7 @@ def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_
     model_tag = f"{boolean_family}_{boolean_model}" if model_id is None else f"{boolean_family}_{boolean_model}_{model_id}"
     base_model_dir = os.path.join(base_mount_path, model_tag)
     data_dir = os.path.join(base_model_dir, "data")
-    os.makedirs(os.path.join(data_dir, "cell_data"), exist_ok=True)
-    os.makedirs(os.path.join(data_dir, "input_parameters"), exist_ok=True)
+    os.makedirs(data_dir, exist_ok=True)
 
     global WORK_UNITS
     WORK_UNITS = (list(work_units) if work_units is not None else

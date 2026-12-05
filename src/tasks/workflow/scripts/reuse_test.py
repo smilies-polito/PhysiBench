@@ -99,7 +99,8 @@ def first_difference(a, b, path=""):
 
 def run_extraction_path(sample, args, conditions):
     """Rifa' le run del campione con il codice dell'estrazione. Ritorna
-    {(family, model, cond, ctx, rep): (cell_data_path, input_parameters_path)}."""
+    {(family, model, cond, ctx, rep): (cell_data, input_parameters, run_info) o None},
+    letti dallo store del modello (change extraction-compact-storage, D7)."""
     import data_extraction_hpc as d
     d.CONDITIONS = conditions
     d.GRID_SEED, d.SUBSAMPLE_SEED, d.N_OFFLINE, d.GRID_SIZE = args.grid_seed, args.sampling_seed, args.n_offline, args.grid_size
@@ -132,13 +133,39 @@ def run_extraction_path(sample, args, conditions):
         d.run_for_one_model_local_pool(family, model, None, chunk_total=1,
                                        pool_script_name=args.pool_script_name,
                                        poll_interval_seconds=args.poll_interval, work_units=units)
-        for cond, ctx, rep, _ in units:
-            stem = d.dataset_file_stem(cond, ctx, rep)
-            out[(family, model, cond, ctx, rep)] = (
-                os.path.join(base_model_dir, "data", "cell_data", f"cell_data_{stem}.json.gz"),
-                os.path.join(base_model_dir, "data", "input_parameters", f"input_parameters_{stem}.json"),
-                os.path.join(base_model_dir, "data", "run_info", f"run_info_{stem}.json"))
+        out.update({(family, model, *key): v for key, v in extraction_runs(
+            base_model_dir, [(cond, ctx, rep) for cond, ctx, rep, _ in units]).items()})
     return out
+
+
+def extraction_runs(base_model_dir, units):
+    """{(cond, ctx, rep): (cell_data, input_parameters, run_info) o None} dallo store del
+    modello: None se la run non c'e' o le manca un file."""
+    stems = {f"{cond}_{ctx}_{rep}": (cond, ctx, rep) for cond, ctx, rep in units}
+    store = ostore.OfflineStore(ostore.dataset_store_dir(base_model_dir), key="sim_id")
+    out = {key: None for key in stems.values()}
+    for stem, record in store.iter_records(stems):
+        job, files = record["job"], record["files"]
+        ip, ri = f"input_parameters_{job}.json", f"run_info_{job}.json"
+        if ip in files and ri in files:
+            out[stems[stem]] = (ostore.decode_cell_data(record), json.loads(files[ip]), json.loads(files[ri]))
+    return out
+
+
+def compare_run(off, ext):
+    """Campi del confronto di una run: offline (cell_data, input_parameters, run_info)
+    contro estrazione (stessa terna o None)."""
+    if ext is None:
+        return dict(cell_data_equal=False, input_parameters_equal=False, run_info_equal=False,
+                    difference="extraction run produced no files")
+    # round_cell_data sul lato estrazione non cambia niente se il merge ha gia'
+    # arrotondato (idempotente): lo rende esplicito qui.
+    cd = first_difference(off[0], round_cell_data(ext[0]))
+    ipd = first_difference(off[1], ext[1])
+    rid = first_difference(off[2], ext[2])
+    return dict(cell_data_equal=cd is None, input_parameters_equal=ipd is None, run_info_equal=rid is None,
+                difference=("cell_data " + cd) if cd else (("input_parameters " + ipd) if ipd else
+                                                           (("run_info " + rid) if rid else None)))
 
 
 def main():
@@ -192,25 +219,10 @@ def main():
     redone = run_extraction_path(sample, args, conditions)
     runs, passed = [], True
     for family, model, subject_index, cond, ctx, rep in sample:
-        off_cell, off_ip, off_ri = offline[offline_job(subject_index, ctx, rep)]
-        ext_cell, ext_ip, ext_ri = redone[(family, model, cond, ctx, rep)]
         entry = {"family": family, "model": model, "subject_index": subject_index, "initial_condition": cond,
                  "context": ctx, "replicate": rep}
-        if not (os.path.isfile(ext_cell) and os.path.isfile(ext_ip) and os.path.isfile(ext_ri)):
-            entry.update(cell_data_equal=False, input_parameters_equal=False, run_info_equal=False,
-                         difference="extraction run produced no files")
-        else:
-            # round_cell_data sul lato estrazione non cambia niente se il merge ha gia'
-            # arrotondato (idempotente): lo rende esplicito qui.
-            with gzip.open(ext_cell, "rt") as f2:
-                cd = first_difference(off_cell, round_cell_data(json.load(f2)))
-            with open(ext_ip) as f2:
-                ipd = first_difference(off_ip, json.load(f2))
-            with open(ext_ri) as f2:
-                rid = first_difference(off_ri, json.load(f2))
-            entry.update(cell_data_equal=cd is None, input_parameters_equal=ipd is None, run_info_equal=rid is None,
-                         difference=("cell_data " + cd) if cd else (("input_parameters " + ipd) if ipd else
-                                                                    (("run_info " + rid) if rid else None)))
+        entry.update(compare_run(offline[offline_job(subject_index, ctx, rep)],
+                                 redone[(family, model, cond, ctx, rep)]))
         passed &= entry["cell_data_equal"] and entry["input_parameters_equal"] and entry["run_info_equal"]
         runs.append(entry)
         print(f"  {family}/{model} cond {cond} ctx {ctx} rep {rep}: "

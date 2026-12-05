@@ -17,6 +17,11 @@ due file in store/ (design D1, D2):
   <nome>.index.csv  una riga per simulazione: job, stop, n_frames, cellule vive
                     all'ultimo frame e nei 9 settori della griglia 3x3 (design D4).
 
+Lo stesso formato serve al dataset dell'estrazione (change extraction-compact-storage,
+D1): uno store per modello, con la chiave "sim_id" (<condizione>_<contesto>_<replica>)
+invece del nome del job. Le righe portano entrambi; l'indice ha la colonna sim_id in
+testa. Per l'offline la chiave resta "job" e niente cambia.
+
 L'indice si scrive DOPO lo store, entrambi in .tmp e poi rinominati: un indice
 esiste solo se il suo store e' completo, e una simulazione conta come fatta solo
 se e' in un indice (D5). Da una riga si ricostruiscono i file per simulazione nel
@@ -39,6 +44,11 @@ PHASE_CODE = {"alive": "a", "apoptotic": "p", "necrotic": "n"}
 CODE_PHASE = {v: k for k, v in PHASE_CODE.items()}
 N_SECTORS = SECTOR_GRID * SECTOR_GRID
 INDEX_FIELDS = ["job", "stop", "n_frames", "live_last"] + [f"s{k}" for k in range(N_SECTORS)]
+KEYS = ("job", "sim_id")
+
+
+def index_fields(key="job"):
+    return INDEX_FIELDS if key == "job" else ["sim_id"] + INDEX_FIELDS
 STORE_SUFFIX = ".jsonl.gz"
 INDEX_SUFFIX = ".index.csv"
 
@@ -53,8 +63,9 @@ def cell_data_name(job):
     return f"cell_data_{job}.json.gz"
 
 
-def encode_simulation(job, cell_data, files):
-    """(riga dello store, riga dell'indice) di una simulazione.
+def encode_simulation(job, cell_data, files, sim_id=None):
+    """(riga dello store, riga dell'indice) di una simulazione. sim_id: solo per il
+    dataset (chiave "sim_id"), aggiunto alla riga e in testa alla riga dell'indice.
     cell_data: {tempo: {"ID", "x_position", "y_position", "z_position", "current_phase"}}
     files: {nome file: testo} degli altri file di post_json."""
     frames = []
@@ -86,6 +97,9 @@ def encode_simulation(job, cell_data, files):
     sectors = sector_counts(live)
     index_row = [job, run_info.get("stop", ""), run_info.get("n_frames", len(frames)), len(live)] + sectors
     record = {"job": job, "frames": frames, "files": dict(sorted(files.items()))}
+    if sim_id is not None:
+        record = {"sim_id": sim_id, **record}
+        index_row = [sim_id] + index_row
     return json.dumps(record, separators=(",", ":")), index_row
 
 
@@ -119,6 +133,47 @@ def write_post_json(record, post_dir):
             f.write(text)
 
 
+DATASET_FOLDERS = ("cell_data", "input_parameters", "run_info")
+
+
+def dataset_store_dir(model_dir):
+    """Store di un modello del dataset: <dataset>/<modello>/data/store (extraction-compact-storage, D2)."""
+    return os.path.join(model_dir, "data", "store")
+
+
+def dataset_file_contents(record):
+    """{(cartella, nome file): bytes} dei file per simulazione del dataset di una riga
+    con sim_id (change extraction-compact-storage, D8): nomi per sim_id come nel
+    layout attuale, cell_data con lo stesso scrittore dello store, gli altri due il
+    testo originale."""
+    sim_id, job, files = record["sim_id"], record["job"], record["files"]
+    return {
+        ("cell_data", f"cell_data_{sim_id}.json.gz"): cell_data_gz_bytes(decode_cell_data(record)),
+        ("input_parameters", f"input_parameters_{sim_id}.json"): files[f"input_parameters_{job}.json"].encode("utf-8"),
+        ("run_info", f"run_info_{sim_id}.json"): files[f"run_info_{job}.json"].encode("utf-8"),
+    }
+
+
+def write_dataset_files(record, data_dir):
+    """Scrive i file per simulazione di una riga in data_dir/<cartella>/. Salta quelli
+    gia' presenti con lo stesso contenuto; cell_data per ultimo (dice "presente").
+    Ritorna quanti file ha scritto."""
+    written = 0
+    items = sorted(dataset_file_contents(record).items(), key=lambda kv: kv[0][0] == "cell_data")
+    for (folder, name), data in items:
+        path = os.path.join(data_dir, folder, name)
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                if f.read() == data:
+                    continue
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(path + ".tmp", path)
+        written += 1
+    return written
+
+
 def record_digest(cell_data_rounded, files):
     """Impronta di una simulazione: cell_data arrotondato e testo degli altri file.
     Serve alla migrazione per verificare lo store senza rileggere gli originali."""
@@ -144,9 +199,14 @@ def free_name(store_dir, name):
 
 
 class StoreWriter:
-    """Scrive <nome>.jsonl.gz e <nome>.index.csv in store_dir (D2)."""
+    """Scrive <nome>.jsonl.gz e <nome>.index.csv in store_dir (D2). key: "job"
+    (offline) o "sim_id" (dataset): la chiave delle righe e del controllo dei doppioni."""
 
-    def __init__(self, store_dir, name):
+    def __init__(self, store_dir, name, key="job"):
+        if key not in KEYS:
+            raise ValueError(f"chiave {key!r} non prevista")
+        self.key = key
+        self.job_of = {}     # chiave -> job
         os.makedirs(store_dir, exist_ok=True)
         self.store_path = os.path.join(store_dir, name + STORE_SUFFIX)
         self.index_path = os.path.join(store_dir, name + INDEX_SUFFIX)
@@ -154,28 +214,35 @@ class StoreWriter:
         self._gz = gzip.open(self._tmp_store, "wt", encoding="utf-8", compresslevel=6)
         self.rows = {}
 
-    def add(self, job, cell_data, files):
-        if job in self.rows:
-            raise StoreError(f"{job}: due volte nello stesso tentativo")
-        line, row = encode_simulation(job, cell_data, files)
+    def add(self, job, cell_data, files, sim_id=None):
+        if (self.key == "sim_id") != (sim_id is not None):
+            raise StoreError(f"{job}: sim_id {'mancante' if sim_id is None else 'inatteso'} per la chiave {self.key}")
+        k = job if self.key == "job" else sim_id
+        if k in self.rows:
+            raise StoreError(f"{k}: due volte nello stesso tentativo")
+        line, row = encode_simulation(job, cell_data, files, sim_id=sim_id)
         self._gz.write(line + "\n")
-        self.rows[job] = row
+        self.rows[k] = row
+        self.job_of[k] = job
 
     def close(self, keep=None):
         """Chiude e pubblica. keep: insieme dei job da tenere (gli altri vengono tolti
         riscrivendo lo store). Nessun job: niente file. Ritorna i job pubblicati."""
         self._gz.close()
-        drop = set(self.rows) - set(keep) if keep is not None else set()
+        keep = None if keep is None else set(keep)
+        drop = {k for k, j in self.job_of.items() if j not in keep} if keep is not None else set()
         if drop:
+            drop_jobs = {self.job_of[k] for k in drop}
             tmp2 = self._tmp_store + "2"
             with gzip.open(self._tmp_store, "rt", encoding="utf-8") as fin, \
                     gzip.open(tmp2, "wt", encoding="utf-8", compresslevel=6) as fout:
                 for line in fin:
-                    if json.loads(line)["job"] not in drop:
+                    if json.loads(line)["job"] not in drop_jobs:
                         fout.write(line)
             os.replace(tmp2, self._tmp_store)
-            for j in drop:
-                del self.rows[j]
+            for k in drop:
+                del self.rows[k]
+                del self.job_of[k]
         if not self.rows:
             os.remove(self._tmp_store)
             return []
@@ -183,9 +250,9 @@ class StoreWriter:
         tmp_index = self.index_path + ".tmp"
         with open(tmp_index, "w", newline="") as f:
             w = csv.writer(f)
-            w.writerow(INDEX_FIELDS)
-            for job in sorted(self.rows):
-                w.writerow(self.rows[job])
+            w.writerow(index_fields(self.key))
+            for k in sorted(self.rows):
+                w.writerow(self.rows[k])
         os.replace(tmp_index, self.index_path)
         return sorted(self.rows)
 
@@ -211,16 +278,24 @@ def _read_post_json_dir(post_dir, job):
     return cell_data, files
 
 
-def store_from_dir(jobs_dir, store_dir, name, skip=frozenset(), jobs=None, on_record=None):
+def _key_of(job, sim_ids):
+    """Chiave di un job: il job stesso (offline) o il suo sim_id (dataset); None se il
+    dataset non lo aspetta (job di un altro modello o di un altro tentativo)."""
+    return job if sim_ids is None else sim_ids.get(job)
+
+
+def store_from_dir(jobs_dir, store_dir, name, skip=frozenset(), jobs=None, on_record=None, sim_ids=None):
     """Store di un tentativo da una cartella di job (fallback per-file, migrazione,
     backend remoto): solo i job con finished.ok e post_json, esclusi quelli in skip.
     jobs: se dato, solo questi. on_record(job, cell_data, files): solo per la migrazione.
-    Ritorna i job pubblicati."""
+    sim_ids: {job: sim_id} per il dataset (chiave "sim_id"; skip e' allora un insieme
+    di sim_id, e i job fuori dalla mappa si ignorano). Ritorna le chiavi pubblicate."""
     names = sorted(jobs) if jobs is not None else sorted(os.listdir(jobs_dir))
-    writer = StoreWriter(store_dir, name)
+    writer = StoreWriter(store_dir, name, key="job" if sim_ids is None else "sim_id")
     try:
         for job in names:
-            if job in skip:
+            k = _key_of(job, sim_ids)
+            if k is None or k in skip:
                 continue
             d = os.path.join(jobs_dir, job)
             post = os.path.join(d, "post_json")
@@ -228,7 +303,7 @@ def store_from_dir(jobs_dir, store_dir, name, skip=frozenset(), jobs=None, on_re
                     and os.path.isfile(os.path.join(post, cell_data_name(job)))):
                 continue
             cell_data, files = _read_post_json_dir(post, job)
-            writer.add(job, cell_data, files)
+            writer.add(job, cell_data, files, sim_id=None if sim_ids is None else k)
             if on_record is not None:
                 on_record(job, cell_data, files)
     except BaseException:
@@ -237,20 +312,26 @@ def store_from_dir(jobs_dir, store_dir, name, skip=frozenset(), jobs=None, on_re
     return writer.close()
 
 
-def store_from_tar(tar_path, store_dir, name, records_dir, skip=frozenset()):
+def store_from_tar(tar_path, store_dir, name, records_dir, skip=frozenset(), sim_ids=None, on_record=None):
     """Store di un tentativo dal suo post_json.tar, letto in streaming senza
     scompattarlo (D7). I membri di un job sono contigui nel tar (harvest passa una
     cartella per job), quindi un job e' completo quando il tar passa al successivo.
     I job senza finished.ok si scartano alla fine. run.json, failed_logs/ e markers/
     si scrivono in records_dir, come prima li lasciava l'estrazione.
-    Ritorna i job pubblicati."""
-    writer = StoreWriter(store_dir, name)
+    sim_ids: come in store_from_dir. on_record(job, cell_data, files): per ogni job
+    aggiunto, prima del filtro su finished.ok (il chiamante tiene solo le chiavi
+    pubblicate). Ritorna le chiavi pubblicate."""
+    writer = StoreWriter(store_dir, name, key="job" if sim_ids is None else "sim_id")
     finished = set()
     current, cell_bytes, files = None, None, {}
 
     def flush():
-        if current is not None and current not in skip and cell_bytes is not None:
-            writer.add(current, json.loads(gzip.decompress(cell_bytes).decode("utf-8")), files)
+        k = None if current is None else _key_of(current, sim_ids)
+        if k is not None and k not in skip and cell_bytes is not None:
+            cell_data = json.loads(gzip.decompress(cell_bytes).decode("utf-8"))
+            writer.add(current, cell_data, files, sim_id=None if sim_ids is None else k)
+            if on_record is not None:
+                on_record(current, cell_data, files)
 
     try:
         with tarfile.open(tar_path, "r|*") as tf:
@@ -287,12 +368,16 @@ def store_from_tar(tar_path, store_dir, name, records_dir, skip=frozenset()):
 # ==================== LETTURA ====================
 
 class OfflineStore:
-    """Indici di store_dir: quali simulazioni sono fatte e i loro dati di riepilogo (D5)."""
+    """Indici di store_dir: quali simulazioni sono fatte e i loro dati di riepilogo (D5).
+    key: "job" (offline) o "sim_id" (store di un modello del dataset)."""
 
-    def __init__(self, store_dir):
+    def __init__(self, store_dir, key="job"):
+        if key not in KEYS:
+            raise ValueError(f"chiave {key!r} non prevista")
         self.store_dir = store_dir
-        self.rows = {}       # job -> dict della riga dell'indice
-        self.where = {}      # job -> nome del tentativo
+        self.key = key
+        self.rows = {}       # chiave -> dict della riga dell'indice
+        self.where = {}      # chiave -> nome del tentativo
         self.load()
 
     def names(self):
@@ -312,11 +397,11 @@ class OfflineStore:
     def _load_index(self, name):
         with open(os.path.join(self.store_dir, name + INDEX_SUFFIX), newline="") as f:
             for row in csv.DictReader(f):
-                job = row["job"]
-                if job in self.where:
-                    raise StoreError(f"{job} compare in due indici: {self.where[job]} e {name}")
-                self.where[job] = name
-                self.rows[job] = row
+                k = row[self.key]
+                if k in self.where:
+                    raise StoreError(f"{k} compare in due indici: {self.where[k]} e {name}")
+                self.where[k] = name
+                self.rows[k] = row
 
     def add_published(self, name):
         """Dopo aver scritto un tentativo: aggiunge il suo indice senza rileggere gli altri."""
@@ -330,13 +415,13 @@ class OfflineStore:
         return None if row is None else row["stop"]
 
     def iter_records(self, jobs=None):
-        """(job, riga dello store) per i job voluti (tutti se jobs e' None), leggendo
-        ogni store una volta sola e solo quelli che ne contengono qualcuno."""
+        """(chiave, riga dello store) per le chiavi volute (tutte se jobs e' None),
+        leggendo ogni store una volta sola e solo quelli che ne contengono qualcuna."""
         wanted = None if jobs is None else set(jobs)
         names = self.names() if wanted is None else sorted({self.where[j] for j in wanted if j in self.where})
         for name in names:
             with gzip.open(os.path.join(self.store_dir, name + STORE_SUFFIX), "rt", encoding="utf-8") as f:
                 for line in f:
                     rec = json.loads(line)
-                    if wanted is None or rec["job"] in wanted:
-                        yield rec["job"], rec
+                    if wanted is None or rec[self.key] in wanted:
+                        yield rec[self.key], rec

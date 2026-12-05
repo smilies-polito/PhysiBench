@@ -19,7 +19,10 @@ estremi -- ma dimostra che mantengono quel comportamento su contesti che non
 hanno concorso a sceglierli, che e' cosa diversa e non circolare.
 
 Legge il dataset rilasciato, non gli intermedi del filtraggio: le cifre sono
-ricalcolabili da chi scarica la risorsa.
+ricalcolabili da chi scarica la risorsa. Durante la costruzione il dataset sta
+negli store dei modelli (<modello>/data/store, change extraction-compact-storage,
+D7); dopo l'export della release, nei file cell_data/. Si leggono entrambi, con
+lo stesso criterio sui nomi.
 """
 
 import argparse
@@ -33,6 +36,7 @@ from collections import defaultdict
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import offline_store as ostore  # noqa: E402
 from evaluation_functions import (  # noqa: E402
     CircularEvaluationFunction, SquaredEvaluationFunction,
     SpatialEvaluationFunctionType,
@@ -89,20 +93,39 @@ def load_model_responses(model_dir, min_context, max_context):
     stocastica: e' il motivo per cui il dataset le tiene separate.
     """
     per_context = defaultdict(list)
-    cell_dir = os.path.join(model_dir, "data", "cell_data")
-    for path in sorted(glob.glob(os.path.join(cell_dir, "cell_data_*.json.gz"))):
-        stem = os.path.basename(path)[len("cell_data_"):-len(".json.gz")]
+    for stem, load in model_simulations(model_dir):
         parts = stem.split("_")
         if len(parts) != 2:
             continue
         ctx = int(parts[0])
         if ctx < min_context or (max_context is not None and ctx > max_context):
             continue
-        with gzip.open(path) as fh:
-            frame = last_frame(json.load(fh))
+        frame = last_frame(load())
         per_context[ctx].append(
             evaluate_frame(frame["x_position"], frame["y_position"], frame["current_phase"]))
     return {c: np.mean(v, axis=0) for c, v in per_context.items()}
+
+
+def model_simulations(model_dir):
+    """(nome della simulazione, funzione che ne carica il cell_data), dallo store del
+    modello se c'e', altrimenti dai file cell_data/ esportati."""
+    store_dir = ostore.dataset_store_dir(model_dir)
+    if os.path.isdir(store_dir):
+        for stem, record in ostore.OfflineStore(store_dir, key="sim_id").iter_records():
+            yield stem, (lambda r=record: ostore.decode_cell_data(r))
+        return
+    cell_dir = os.path.join(model_dir, "data", "cell_data")
+    for path in sorted(glob.glob(os.path.join(cell_dir, "cell_data_*.json.gz"))):
+        stem = os.path.basename(path)[len("cell_data_"):-len(".json.gz")]
+        def load(p=path):
+            with gzip.open(p) as fh:
+                return json.load(fh)
+        yield stem, load
+
+
+def has_simulations(model_dir):
+    return (os.path.isdir(ostore.dataset_store_dir(model_dir))
+            or os.path.isdir(os.path.join(model_dir, "data", "cell_data")))
 
 
 def outlier_strength(values, threshold=3.5):
@@ -186,7 +209,7 @@ def main():
 
     fidx = FUNCTION_NAMES.index(args.function)
     models = sorted(d for d in os.listdir(args.dataset_root)
-                    if os.path.isdir(os.path.join(args.dataset_root, d, "data", "cell_data")))
+                    if has_simulations(os.path.join(args.dataset_root, d)))
     if not models:
         raise SystemExit(f"Nessun modello con dati sotto {args.dataset_root}")
     print(f"{len(models)} modelli nel dataset\n")

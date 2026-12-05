@@ -20,21 +20,21 @@ un reuse_test.json superato la conversione non parte.
 
 Cosa fa
 -------
-Scrive, per ogni run offline, i file che il postprocess ha scritto sul nodo
-(cell_data e input_parameters), con il nome del dataset:
+Copia ogni run offline dallo store dell'offline (store/*.jsonl.gz, change
+offline-compact-chunk-storage) nello store del modello nel dataset, con il
+sim_id del dataset (change extraction-compact-storage, D5):
   job subject_{i}_context_{c}_rep_{r} nello store dell'offline
-    -> <modello>/data/cell_data/cell_data_{condizione}_{c+1}_{r+1}.json.gz
+    -> <modello>/data/store/offline_reuse.jsonl.gz, sim_id {condizione}_{c+1}_{r+1}
 Indice offline c = contesto numero c + 1; replica 0-based r = replica r + 1.
-Le run offline stanno nello store (store/*.jsonl.gz, change
-offline-compact-chunk-storage): cell_data si ricostruisce nel formato attuale,
-con le posizioni a 0,01 um come quelle dell'estrazione; gli altri file sono il
-testo originale.
-Per ogni modello scrive converted.json con l'elenco dei file copiati: il
+Il contenuto resta quello dell'offline (posizioni a 0,01 um, testo originale
+degli altri file); nessun file per simulazione. I sim_id gia' nello store del
+modello si saltano, quindi la conversione si puo' rilanciare.
+Per ogni modello scrive converted.json con l'elenco delle simulazioni copiate: il
 manifest lo legge per marcare quelle simulazioni con origin "offline".
-Copia anche run_info e scrive i tempi di calcolo di ogni run (dal suo
-CPU_time_<job>.csv) nel file dei tempi del modello, come fa l'estrazione per
-le sue (change pre-offline-fixes, D6): senza, nel dataset mancavano i tempi
-dei contesti 1-215. Un sim_id gia' nel file non si riscrive.
+Scrive anche i tempi di calcolo di ogni run (dal suo CPU_time_<job>.csv) nel
+file dei tempi del modello, come fa l'estrazione per le sue (change
+pre-offline-fixes, D6): senza, nel dataset mancavano i tempi dei contesti 1-215.
+Un sim_id gia' nel file non si riscrive.
 
 Cosa NON fa
 -----------
@@ -95,16 +95,13 @@ def offline_job_name(subject_idx, ctx_idx, rep_idx):
 
 def convert_model(subject_idx, condition, model_key, n_offline, store, dataset_root, n_replicates,
                   dry_run=False, times_dir=None):
-    """Scrive le run offline di un modello dallo store (ostore.OfflineStore).
-    Ritorna (copiate, mancanti)."""
-    data_dir = os.path.join(dataset_root, model_key, "data")
-    cell_dir = os.path.join(data_dir, "cell_data")
-    ip_dir = os.path.join(data_dir, "input_parameters")
-    ri_dir = os.path.join(data_dir, "run_info")
+    """Copia le run offline di un modello dallo store dell'offline (ostore.OfflineStore)
+    nello store del modello nel dataset (D5). Ritorna (copiate, mancanti)."""
+    model_store_dir = ostore.dataset_store_dir(os.path.join(dataset_root, model_key))
+    present = set(ostore.OfflineStore(model_store_dir, key="sim_id").where)
+    writer = None
     if not dry_run:
-        os.makedirs(cell_dir, exist_ok=True)
-        os.makedirs(ip_dir, exist_ok=True)
-        os.makedirs(ri_dir, exist_ok=True)
+        writer = ostore.StoreWriter(model_store_dir, ostore.free_name(model_store_dir, "offline_reuse"), key="sim_id")
 
     # Indice offline c = contesto c + 1 della numerazione unica (i primi n_offline).
     # Non si rilegge contexts.pickle: e' scritto da offline_sampling eseguito come
@@ -118,21 +115,23 @@ def convert_model(subject_idx, condition, model_key, n_offline, store, dataset_r
     # devono esserci tutti; come si e' fermata e quanti frame ha stanno in run_info
     # (change offline-dataset-failures-cell-cap, D4), i tempi in CPU_time (pre-offline-fixes, D6).
     cpu_rows = {}
-    for job, record in store.iter_records(stems):
-        files = record["files"]
-        names = {k: f"{k}_{job}.{ext}" for k, ext in (("input_parameters", "json"), ("run_info", "json"),
-                                                      ("CPU_time", "csv"))}
-        if not all(n in files for n in names.values()):
-            continue
-        stem = stems[job]
-        if not dry_run:
-            for k, d in (("input_parameters", ip_dir), ("run_info", ri_dir)):
-                with open(os.path.join(d, f"{k}_{stem}.json"), "w", encoding="utf-8", newline="") as f:
-                    f.write(files[names[k]])
-            # cell_data per ultimo: e' il file che dice "simulazione presente".
-            with open(os.path.join(cell_dir, f"cell_data_{stem}.json.gz"), "wb") as f:
-                f.write(ostore.cell_data_gz_bytes(ostore.decode_cell_data(record)))
-        cpu_rows[job] = dataset_times.parse_cpu_time_text(files[names["CPU_time"]])
+    try:
+        for job, record in store.iter_records(stems):
+            files = record["files"]
+            names = {k: f"{k}_{job}.{ext}" for k, ext in (("input_parameters", "json"), ("run_info", "json"),
+                                                          ("CPU_time", "csv"))}
+            if not all(n in files for n in names.values()):
+                continue
+            stem = stems[job]
+            if writer is not None and stem not in present:
+                writer.add(job, ostore.decode_cell_data(record), files, sim_id=stem)
+            cpu_rows[job] = dataset_times.parse_cpu_time_text(files[names["CPU_time"]])
+        if writer is not None:
+            writer.close()
+    except BaseException:
+        if writer is not None:
+            writer.abort()
+        raise
 
     copied, missing = [], []
     if not dry_run:
