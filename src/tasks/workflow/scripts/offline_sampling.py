@@ -1016,7 +1016,12 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
     if not any(a.cap for a in accounts):
         raise RuntimeError("OFFLINE_HPC: every account has max_chunks 0, nothing can be submitted")
 
-    while pending_chunks or in_flight:
+    def submit_pending():
+        """Riempie i posti liberi con i chunk che hanno ancora simulazioni mancanti. Lo stato
+        (abbandonate, chunk e job in volo, tentativi aperti per account) si ricalcola dai
+        record a ogni chiamata. Si chiama a inizio giro e subito dopo ogni chunk raccolto,
+        cosi' il posto liberato non resta vuoto durante gli scarichi successivi (change
+        offline-refill-after-each-fetch)."""
         # Submit any pending chunk that still has missing job output.
         abandoned = lpb.abandoned_simulations(records_root)
         busy = {rec["chunk_id"] for rec in in_flight.values()}
@@ -1032,7 +1037,7 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
                 continue
             account = pa.choose_account(accounts, counts)
             if account is None:
-                break             # nessun posto libero: si riprova al prossimo giro
+                break             # nessun posto libero: si riprova dopo la prossima raccolta
             chunk_dir_local = os.path.join(chunks_root, f"chunk_{chunk_id}")
             _prepare_chunk_payload(chunk_dir_local, pending_jobs, subjects, contexts, pool_path, sim_params)
             # Tentativo dal contatore su disco: mai lo stesso nome dopo un riavvio.
@@ -1056,6 +1061,9 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
                 "submitted_at": time.time()})
             counts[account.name] = counts.get(account.name, 0) + 1
             pending_chunks.discard(chunk_id)
+
+    while pending_chunks or in_flight:
+        submit_pending()
 
         if poll_hook is not None:
             poll_hook(records_root, accounts)
@@ -1102,6 +1110,8 @@ def run_sampling_local_pool(N_CONTEXT, spec, work_path, pool_path, chunk_total,
             # al prossimo giro con un nuovo attempt id (anche su un altro account).
             if meta["chunk_id"] < len(ranges):
                 pending_chunks.add(meta["chunk_id"])
+            # Il posto appena liberato si riempie prima dello scarico successivo (D1).
+            submit_pending()
 
     # Simulazioni abbandonate (D3): fallite in MAX_CHUNK_FAILURES chunk. Il resto e'
     # completo; si scrive l'elenco e ci si ferma senza score e senza marker di
