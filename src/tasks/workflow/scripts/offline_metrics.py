@@ -1,0 +1,458 @@
+"""
+offline_metrics.py
+------------------
+Metriche dell'offline filtering (change offline-filter-spatial-metrics, disegno del
+2026-12-09). Due passi (design D1):
+
+  compute    lettura dello store dell'offline (output/sampling/store), una riga per
+             simulazione:
+               initial_cells   cellule al frame 0
+               live_cells      cellule vive al frame finale (frame 36, t = 2160 min)
+               centroid_x_um   baricentro delle vive (um, 2 decimali); vuoto se 0 vive
+               centroid_y_um
+               aggregates      componenti connesse del grafo di contatto delle vive
+                               (centri a distanza <= contact_um) con >= min_cells cellule
+             I 9 settori sono misurati solo per il controllo contro l'indice dello store.
+             Il risultato non dipende da nessuna soglia. Scrive <out>/parts/<tentativo>.csv.gz
+             (uno per tentativo, riprendibile), poi <out>/per_simulation.csv.gz e
+             <out>/parameters.json.
+
+  summarize  dalla tabella per simulazione (valori arrotondati, quelli rilasciati: D5)
+             le tre metriche per modello (D6), sigma con ddof = 0 sui contesti:
+               population     sigma di live/initial sui 215 contesti (estinte = 0)
+               position       standard distance sqrt(sx^2 + sy^2) dei baricentri di
+                              contesto; non valutabile se max_c mean_r live < minimo o
+                              meno di 2 contesti con baricentro
+               fragmentation  sigma del numero di aggregati sui 215 contesti (estinte = 0)
+             Passa se valore >= soglia; recommended = OR, golden = AND.
+
+Nessuna operazione casuale: output identico byte per byte fra esecuzioni e con
+qualunque numero di processi (D10).
+"""
+
+import argparse
+import csv
+import glob
+import gzip
+import json
+import os
+import sys
+import warnings
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from initial_positions import SECTOR_DOMAIN_HALF, SECTOR_GRID  # noqa: E402
+
+VERSION = "offline_metrics 2"
+
+# --------------------------------------------------------------------------- costanti
+HALF = float(SECTOR_DOMAIN_HALF)      # 206 um
+GRID = int(SECTOR_GRID)               # 3
+N_SECTORS = GRID * GRID
+SIDE = 2 * HALF / GRID
+N_FRAMES = 37                         # frame 0..36, max_time 2160 min, ogni 60 min
+CONTACT_TOLERANCE = 1e-6              # relativa: una coppia a esattamente contact_um e' a contatto
+CENTROID_DECIMALS = 2                 # precisione dello store (D5)
+
+SECTOR_COLS = [f"s{k}" for k in range(N_SECTORS)]
+COLUMNS = ["subject", "context", "replicate", "initial_cells", "live_cells",
+           "centroid_x_um", "centroid_y_um", "aggregates"]
+
+STORE_SUFFIX = ".jsonl.gz"
+INDEX_SUFFIX = ".index.csv"
+PARTS = "parts"
+PER_SIMULATION = "per_simulation.csv.gz"
+PARAMETERS = "parameters.json"
+
+
+class MetricsError(RuntimeError):
+    pass
+
+
+def check_measurement_params(contact_um, min_cells):
+    if contact_um is None or not float(contact_um) > 0:
+        raise ValueError(f"offline_filter.fragmentation_contact_um = {contact_um!r}: serve un numero > 0")
+    if min_cells is None or float(min_cells) != int(float(min_cells)) or int(float(min_cells)) < 1:
+        raise ValueError(f"offline_filter.fragmentation_min_cells = {min_cells!r}: serve un intero >= 1")
+    return float(contact_um), int(float(min_cells))
+
+
+def parameters(contact_um, min_cells):
+    return {"version": VERSION, "domain_half_um": HALF, "final_frame": N_FRAMES - 1,
+            "n_frames": N_FRAMES, "live_phase_code": "a",
+            "fragmentation_contact_um": contact_um, "fragmentation_min_cells": min_cells,
+            "contact_tolerance_relative": CONTACT_TOLERANCE,
+            "centroid_decimals": CENTROID_DECIMALS}
+
+
+# --------------------------------------------------------------------------- misure
+def sectors(x, y):
+    i = np.clip(((x + HALF) // SIDE).astype(int), 0, GRID - 1)
+    j = np.clip(((y + HALF) // SIDE).astype(int), 0, GRID - 1)
+    return np.bincount(j * GRID + i, minlength=N_SECTORS)
+
+
+def aggregates(x, y, contact_um, min_cells):
+    """Numero di componenti connesse del grafo di contatto (centri a distanza
+    <= contact_um, tolleranza relativa CONTACT_TOLERANCE) con almeno min_cells cellule."""
+    n = len(x)
+    if n < min_cells:
+        return 0
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    pairs = cKDTree(np.column_stack([x, y])).query_pairs(contact_um * (1 + CONTACT_TOLERANCE),
+                                                         output_type="ndarray")
+    g = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n))
+    _, labels = connected_components(g, directed=False)
+    return int((np.bincount(labels) >= min_cells).sum())
+
+
+def _fmt(v, nd):
+    return "" if v is None else f"{round(float(v), nd):.{nd}f}"
+
+
+def measure_record(rec, contact_um, min_cells):
+    """(subject, context, replicate), vive e settori dell'ultimo frame salvato (per il
+    controllo contro l'indice), riga della tabella come stringhe."""
+    job = rec["job"]
+    try:
+        s, rest = job.replace("subject_", "", 1).split("_context_")
+        c, r = rest.split("_rep_")
+        s, c, r = int(s), int(c), int(r)
+    except ValueError:
+        raise MetricsError(f"nome di job non previsto: {job!r}")
+    frames = rec["frames"]
+    initial = len(frames[0][1])
+    _, _ids, xs, ys, codes = frames[-1]
+    alive = np.frombuffer(codes.encode(), np.uint8) == ord("a")
+    x = np.asarray(xs, float)[alive] / 100
+    y = np.asarray(ys, float)[alive] / 100
+    last_live = len(x)
+    last_sec = sectors(x, y) if len(x) else np.zeros(N_SECTORS, int)
+    if len(frames) != N_FRAMES:          # meno frame del previsto: estinta al frame finale
+        x, y = x[:0], y[:0]
+    n = len(x)
+    cx = cy = None
+    if n >= 1:
+        cx, cy = x.mean(), y.mean()
+    row = [str(s), str(c), str(r), str(initial), str(n),
+           _fmt(cx, CENTROID_DECIMALS), _fmt(cy, CENTROID_DECIMALS),
+           str(aggregates(x, y, contact_um, min_cells))]
+    return (s, c, r), last_live, last_sec, row
+
+
+def _gzip_writer(path):
+    """Testo gzip riproducibile byte per byte: data 0 e nessun nome di file nell'intestazione (D10)."""
+    import io
+    return io.TextIOWrapper(gzip.GzipFile(filename="", mode="wb", fileobj=open(path, "wb"), mtime=0),
+                            encoding="utf-8", newline="")
+
+
+def attempt_names(store_dir):
+    out = []
+    for p in sorted(glob.glob(os.path.join(store_dir, "*" + INDEX_SUFFIX))):
+        name = os.path.basename(p)[:-len(INDEX_SUFFIX)]
+        if os.path.isfile(os.path.join(store_dir, name + STORE_SUFFIX)):
+            out.append(name)
+    return out
+
+
+def measure_attempt(store_dir, name, parts_dir, contact_um, min_cells):
+    """Misura un tentativo e scrive la sua parte (tmp + rename). Errore, e nessuna parte,
+    se vive o settori misurati non coincidono con l'indice o se store e indice non hanno
+    gli stessi job."""
+    with open(os.path.join(store_dir, name + INDEX_SUFFIX), newline="") as f:
+        idx = {row["job"]: row for row in csv.DictReader(f)}
+    rows, seen = [], set()
+    with gzip.open(os.path.join(store_dir, name + STORE_SUFFIX), "rt", encoding="utf-8") as f:
+        for line in f:
+            rec = json.loads(line)
+            job = rec["job"]
+            if job in seen:
+                raise MetricsError(f"{name}: {job} compare due volte nello store")
+            seen.add(job)
+            if job not in idx:
+                raise MetricsError(f"{name}: {job} e' nello store ma non nell'indice")
+            _key, last_live, last_sec, row = measure_record(rec, contact_um, min_cells)
+            if last_live != int(idx[job]["live_last"]):
+                raise MetricsError(f"{name}: {job}: vive misurate {last_live} != indice {idx[job]['live_last']}")
+            want = [int(idx[job][c]) for c in SECTOR_COLS]
+            if last_sec.tolist() != want:
+                raise MetricsError(f"{name}: {job}: settori misurati {last_sec.tolist()} != indice {want}")
+            rows.append(row)
+    missing = set(idx) - seen
+    if missing:
+        raise MetricsError(f"{name}: {len(missing)} job nell'indice ma non nello store, es. {sorted(missing)[0]}")
+    os.makedirs(parts_dir, exist_ok=True)
+    final = os.path.join(parts_dir, name + ".csv.gz")
+    tmp = final + ".tmp"
+    with _gzip_writer(tmp) as f:
+        w = csv.writer(f)
+        w.writerow(COLUMNS)
+        w.writerows(rows)
+    os.replace(tmp, final)
+    return name, len(rows)
+
+
+def _measure_job(args):
+    return measure_attempt(*args)
+
+
+def expected_jobs(subjects_csv, n_contexts, replicates):
+    with open(subjects_csv, newline="") as f:
+        n_subjects = sum(1 for _ in csv.DictReader(f))
+    return {(s, c, r) for s in range(n_subjects) for c in range(n_contexts) for r in range(replicates)}
+
+
+def merge_parts(parts_dir, names, out_csv, expected):
+    """Unisce le parti in out_csv ordinato per (modello, contesto, replica). Errore se
+    una simulazione manca o compare due volte."""
+    rows, where = [], {}
+    for name in names:
+        with gzip.open(os.path.join(parts_dir, name + ".csv.gz"), "rt", encoding="utf-8", newline="") as f:
+            rd = csv.reader(f)
+            if next(rd) != COLUMNS:
+                raise MetricsError(f"{name}: intestazione della parte diversa da {COLUMNS}")
+            for row in rd:
+                key = (int(row[0]), int(row[1]), int(row[2]))
+                if key in where:
+                    raise MetricsError(f"subject_{key[0]}_context_{key[1]}_rep_{key[2]} compare in "
+                                       f"{where[key]} e in {name}")
+                where[key] = name
+                rows.append((key, row))
+    missing = expected - set(where)
+    if missing:
+        k = sorted(missing)[0]
+        raise MetricsError(f"{len(missing)} simulazioni mancanti, es. subject_{k[0]}_context_{k[1]}_rep_{k[2]}")
+    extra = set(where) - expected
+    if extra:
+        k = sorted(extra)[0]
+        raise MetricsError(f"{len(extra)} simulazioni fuori dalla campagna, es. subject_{k[0]}_context_{k[1]}_rep_{k[2]}")
+    rows.sort(key=lambda kr: kr[0])
+    tmp = out_csv + ".tmp"
+    with _gzip_writer(tmp) as f:
+        w = csv.writer(f)
+        w.writerow(COLUMNS)
+        w.writerows(r for _, r in rows)
+    os.replace(tmp, out_csv)
+    return len(rows)
+
+
+def compute(store_dir, out_dir, expected, contact_um, min_cells, workers=16, names=None, log=print):
+    contact_um, min_cells = check_measurement_params(contact_um, min_cells)
+    names = attempt_names(store_dir) if names is None else list(names)
+    parts_dir = os.path.join(out_dir, PARTS)
+    os.makedirs(parts_dir, exist_ok=True)
+    todo = [n for n in names if not os.path.exists(os.path.join(parts_dir, n + ".csv.gz"))]
+    log(f"[offline_metrics] tentativi {len(names)}, da misurare {len(todo)}")
+    if todo:
+        with ProcessPoolExecutor(max(1, workers)) as ex:
+            for i, (n, k) in enumerate(ex.map(_measure_job, [(store_dir, n, parts_dir, contact_um, min_cells) for n in todo])):
+                log(f"[offline_metrics] {i + 1}/{len(todo)} {n} {k}")
+    n_rows = merge_parts(parts_dir, names, os.path.join(out_dir, PER_SIMULATION), expected)
+    tmp = os.path.join(out_dir, PARAMETERS + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(parameters(contact_um, min_cells), f, indent=2)
+        f.write("\n")
+    os.replace(tmp, os.path.join(out_dir, PARAMETERS))
+    log(f"[offline_metrics] {n_rows} simulazioni in {os.path.join(out_dir, PER_SIMULATION)}")
+    return n_rows
+
+
+# --------------------------------------------------------------------------- summarize (D6)
+METRICS = ("population", "position", "fragmentation")
+FILTER_KEYS = ("population_sigma_min", "position_min_max_cells", "position_sd_min_um",
+               "fragmentation_sigma_min")
+MEASUREMENT_KEYS = ("fragmentation_contact_um", "fragmentation_min_cells")
+VALUE_DECIMALS = 6
+
+
+def parse_filter_params(params):
+    """Le quattro chiavi del filtro sono obbligatorie: mancante, None o vuota -> errore
+    che nomina la chiave."""
+    out = {}
+    for k in FILTER_KEYS:
+        v = params.get(k) if params is not None else None
+        if v is None or (isinstance(v, str) and v.strip() in ("", "None", "null")):
+            raise ValueError(f"offline_filter.{k} non impostato: e' obbligatorio")
+        try:
+            out[k] = float(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"offline_filter.{k} = {v!r}: serve un numero")
+        if out[k] < 0:
+            raise ValueError(f"offline_filter.{k} = {v!r}: serve un numero >= 0")
+    return out
+
+
+def load_per_simulation(path):
+    """Array (S, C, R) per colonna; i valori vuoti sono NaN."""
+    with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
+        rd = csv.reader(f)
+        if next(rd) != COLUMNS:
+            raise MetricsError(f"{path}: intestazione diversa da {COLUMNS}")
+        raw = [row for row in rd]
+    key = np.array([[int(r[0]), int(r[1]), int(r[2])] for r in raw])
+    S, C, R = key.max(0) + 1
+    if len(raw) != S * C * R:
+        raise MetricsError(f"{path}: {len(raw)} righe, attese {S}x{C}x{R} = {S * C * R}")
+    data = {}
+    for j, col in enumerate(COLUMNS[3:], start=3):
+        a = np.full((S, C, R), np.nan)
+        a[key[:, 0], key[:, 1], key[:, 2]] = [float(r[j]) if r[j] != "" else np.nan for r in raw]
+        data[col] = a
+    for col in ("initial_cells", "live_cells", "aggregates"):
+        if np.isnan(data[col]).any():
+            raise MetricsError(f"{path}: {col} vuoto in qualche simulazione")
+    return data
+
+
+def summarize(data, params):
+    """data: da load_per_simulation. params: le quattro chiavi del filtro (FILTER_KEYS).
+    -> dict con array per modello."""
+    p = parse_filter_params(params)
+    live, init, agg = data["live_cells"], data["initial_cells"], data["aggregates"]
+    S = live.shape[0]
+    n0 = init[:, 0, 0]
+    bad = np.flatnonzero((init != n0[:, None, None]).any((1, 2)))
+    if len(bad):
+        raise MetricsError(f"modello {bad[0]}: initial_cells diverso fra le sue simulazioni "
+                           f"({len(bad)} modelli in tutto)")
+    if (n0 <= 0).any():
+        raise MetricsError(f"modello {np.flatnonzero(n0 <= 0)[0]}: initial_cells = 0")
+
+    population = (live / n0[:, None, None]).mean(2).std(1)
+    fragmentation = agg.mean(2).std(1)
+
+    has = live >= 1
+    if np.isnan(data["centroid_x_um"][has]).any() or np.isnan(data["centroid_y_um"][has]).any():
+        raise MetricsError("baricentro vuoto in una simulazione con cellule vive")
+    n_rep = has.sum(2)
+    ctx = n_rep >= 1
+    gx = np.where(has, data["centroid_x_um"], 0.0).sum(2) / np.maximum(n_rep, 1)
+    gy = np.where(has, data["centroid_y_um"], 0.0).sum(2) / np.maximum(n_rep, 1)
+    max_cells = live.mean(2).max(1)
+    evaluable = (max_cells >= p["position_min_max_cells"]) & (ctx.sum(1) >= 2)
+    position = np.full(S, np.nan)
+    for s in np.flatnonzero(evaluable):
+        position[s] = np.sqrt(gx[s, ctx[s]].var() + gy[s, ctx[s]].var())
+
+    passes = {"population": population >= p["population_sigma_min"],
+              "position": evaluable & (np.where(evaluable, position, -np.inf) >= p["position_sd_min_um"]),
+              "fragmentation": fragmentation >= p["fragmentation_sigma_min"]}
+    return {"initial_cells": n0.astype(int), "population_sigma": population,
+            "position_evaluable": evaluable, "position_sd_um": position,
+            "fragmentation_sigma": fragmentation, "pass": passes,
+            "recommended": np.any([passes[m] for m in METRICS], 0),
+            "golden": np.all([passes[m] for m in METRICS], 0),
+            "params": p}
+
+
+def read_subjects(subjects_csv):
+    with open(subjects_csv, newline="") as f:
+        rows = list(csv.DictReader(f))
+    for i, r in enumerate(rows):
+        if int(r["index"]) != i:
+            raise MetricsError(f"{subjects_csv}: riga {i} con index {r['index']}")
+    return rows
+
+
+def _val(v):
+    return "" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{float(v):.{VALUE_DECIMALS}f}"
+
+
+FINAL_POOL_COLUMNS = ["model_ID", "family", "model", "interface", "initial_condition", "initial_cells",
+                      "population_sigma", "position_evaluable", "position_sd_um", "fragmentation_sigma",
+                      "population_pass", "position_pass", "fragmentation_pass", "recommended", "golden"]
+
+
+def per_model_rows(summary, subjects):
+    """Righe di final_pool.csv (D8), una per modello in ordine di subjects.csv;
+    model_ID = posizione, come in suite_manifest.write_suite."""
+    if len(subjects) != len(summary["recommended"]):
+        raise MetricsError(f"{len(subjects)} modelli in subjects.csv, {len(summary['recommended'])} nella tabella")
+    rows = []
+    for s, subj in enumerate(subjects):
+        rows.append([s, subj["family"], subj["model"], subj["interface"], subj["initial_condition"],
+                     int(summary["initial_cells"][s]), _val(summary["population_sigma"][s]),
+                     bool(summary["position_evaluable"][s]), _val(summary["position_sd_um"][s]),
+                     _val(summary["fragmentation_sigma"][s])]
+                    + [bool(summary["pass"][m][s]) for m in METRICS]
+                    + [bool(summary["recommended"][s]), bool(summary["golden"][s])])
+    return rows
+
+
+def report(summary, subjects, measurement=None):
+    fam = np.array([s["family"] for s in subjects])
+    P = summary["pass"]
+    rep = {"n_models": len(subjects), "thresholds": summary["params"], "measurement": measurement,
+           "metrics": {}}
+    for m in METRICS:
+        others = np.any([P[o] for o in METRICS if o != m], 0)
+        rep["metrics"][m] = {"pass": int(P[m].sum()), "pass_only_through_this": int((P[m] & ~others).sum())}
+    rep["metrics"]["position"]["not_evaluable"] = int((~summary["position_evaluable"]).sum())
+    rep["recommended"] = int(summary["recommended"].sum())
+    rep["golden"] = int(summary["golden"].sum())
+    rep["by_family"] = {f: {"models": int((fam == f).sum()),
+                            "recommended": int(summary["recommended"][fam == f].sum()),
+                            "golden": int(summary["golden"][fam == f].sum())} for f in sorted(set(fam))}
+    return rep
+
+
+def _write_csv(path, header, rows):
+    tmp = path + ".tmp"
+    with open(tmp, "w", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(header)
+        w.writerows(rows)
+    os.replace(tmp, path)
+
+
+def write_release(summary, subjects, out_dir, measurement=None):
+    """final_pool.csv, recommended_models.csv, golden_models.csv e
+    offline_filter_report.json in out_dir (D8)."""
+    os.makedirs(out_dir, exist_ok=True)
+    rows = per_model_rows(summary, subjects)
+    _write_csv(os.path.join(out_dir, "final_pool.csv"), FINAL_POOL_COLUMNS, rows)
+    for flag in ("recommended", "golden"):
+        _write_csv(os.path.join(out_dir, f"{flag}_models.csv"), ["model_ID", "family", "model"],
+                   [r[:3] for r, ok in zip(rows, summary[flag]) if ok])
+    rep = report(summary, subjects, measurement)
+    tmp = os.path.join(out_dir, "offline_filter_report.json.tmp")
+    with open(tmp, "w") as f:
+        json.dump(rep, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, os.path.join(out_dir, "offline_filter_report.json"))
+    return rep
+
+
+# --------------------------------------------------------------------------- CLI
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="command", required=True)
+    c = sub.add_parser("compute", help="misura tutte le simulazioni dello store")
+    c.add_argument("--store", required=True)
+    c.add_argument("--subjects", required=True, help="subjects.csv dell'offline")
+    c.add_argument("--n-contexts", type=int, required=True)
+    c.add_argument("--replicates", type=int, required=True)
+    c.add_argument("--output-dir", required=True)
+    c.add_argument("--contact-um", type=float, required=True, help="offline_filter.fragmentation_contact_um")
+    c.add_argument("--min-cells", type=int, required=True, help="offline_filter.fragmentation_min_cells")
+    c.add_argument("--workers", type=int, default=16)
+    c.add_argument("--attempts", nargs="*", help="SOLO TEST: tentativi da misurare (default: tutti)")
+    c.add_argument("--expected", help="SOLO TEST: file con una terna 'modello contesto replica' per riga "
+                                      "al posto della campagna intera")
+    a = ap.parse_args(argv)
+    if a.expected:
+        with open(a.expected) as f:
+            expected = {tuple(int(v) for v in line.split()) for line in f if line.strip()}
+    else:
+        expected = expected_jobs(a.subjects, a.n_contexts, a.replicates)
+    compute(a.store, a.output_dir, expected, a.contact_um, a.min_cells, a.workers, a.attempts)
+
+
+if __name__ == "__main__":
+    warnings.simplefilter("default")
+    main()

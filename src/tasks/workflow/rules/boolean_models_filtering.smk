@@ -102,31 +102,79 @@ rule sampling:
             {params.time_limits} {params.subject_range} {params.test_options}
         """
 
+# Tre metriche con soglia, flag recommended (OR) e golden (AND) su tutti i 1995 modelli
+# (change offline-filter-spatial-metrics). Ogni chiave di offline_filter e' obbligatoria:
+# una chiave mancante o vuota arriva vuota e il notebook si ferma con un errore che la
+# nomina. Senza --allow-errors un errore nel notebook fa fallire la regola, e Snakemake
+# toglie le cartelle di output incomplete.
+_OFFLINE_FILTER = config.get("offline_filter") or {}
+
+def _filter_param(key):
+    v = _OFFLINE_FILTER.get(key)
+    return "" if v is None else v
+
+rule offline_metrics:
+    # Change offline-filter-spatial-metrics (D1): cellule al frame 0; vive, baricentro e
+    # aggregati al frame finale di ogni simulazione dello store dell'offline, una riga
+    # per simulazione, senza soglie.
+    # Riprendibile: le parti per tentativo in <offline_metrics_dir>/parts restano.
+    input:
+        sampling_done = config["sampling_done_file"],
+    output:
+        per_simulation = config["offline_metrics_dir"] + "/per_simulation.csv.gz",
+        parameters = config["offline_metrics_dir"] + "/parameters.json",
+    params:
+        store = config["sampling_dir"] + "/store",
+        subjects = config["sampling_dir"] + "/subjects.csv",
+        n_contexts = config["sampling_number_of_contexts"],
+        replicates = config.get("REPLICATES", 3),
+        output_dir = config["offline_metrics_dir"],
+        workers = config.get("offline_metrics_workers", 16),
+        contact_um = _filter_param("fragmentation_contact_um"),
+        min_cells = _filter_param("fragmentation_min_cells"),
+    shell:
+        """
+        python workflow/scripts/offline_metrics.py compute \
+            --store "{params.store}" \
+            --subjects "{params.subjects}" \
+            --n-contexts {params.n_contexts} \
+            --replicates {params.replicates} \
+            --output-dir "{params.output_dir}" \
+            --contact-um "{params.contact_um}" \
+            --min-cells "{params.min_cells}" \
+            --workers {params.workers}
+        """
+
 rule filtering:
     input:
         sampling_done = config["sampling_done_file"],
+        per_simulation = config["offline_metrics_dir"] + "/per_simulation.csv.gz",
+        metrics_parameters = config["offline_metrics_dir"] + "/parameters.json",
     output:
         filtering = directory(config["filtering_output_dir"]),
         filtered_models = directory(config["filtered_output_dir"]),
     params:
-        mean_threshold = config["mean_threshold"],
-        abs_std_threshold = config["abs_std_threshold"],
-        norm_std_threshold = config["norm_std_threshold"],
+        population_sigma_min = _filter_param("population_sigma_min"),
+        position_min_max_cells = _filter_param("position_min_max_cells"),
+        position_sd_min_um = _filter_param("position_sd_min_um"),
+        fragmentation_sigma_min = _filter_param("fragmentation_sigma_min"),
         output_dir = config["filtering_output_dir"],
         filtered_output_dir = config["filtered_output_dir"],
         mutated_models_pool = config["selected_pool_dir"],
         sampling_dir = config["sampling_dir"],
+        offline_metrics_dir = config["offline_metrics_dir"],
     shell:
         """
         export OUTPUT_DIR="{params.output_dir}" && \
         export MAIN_DIR="{params.sampling_dir}" && \
-        export MEAN_THRESHOLD="{params.mean_threshold}" && \
-        export ABS_STD_THRESHOLD="{params.abs_std_threshold}" && \
-        export NORM_STD_THRESHOLD="{params.norm_std_threshold}" && \
+        export OFFLINE_METRICS_DIR="{params.offline_metrics_dir}" && \
+        export POPULATION_SIGMA_MIN="{params.population_sigma_min}" && \
+        export POSITION_MIN_MAX_CELLS="{params.position_min_max_cells}" && \
+        export POSITION_SD_MIN_UM="{params.position_sd_min_um}" && \
+        export FRAGMENTATION_SIGMA_MIN="{params.fragmentation_sigma_min}" && \
         export FILTERED_OUTPUT_DIR="{params.filtered_output_dir}" && \
         export MUTATED_BOOLEAN_MODELS_DIR="{params.mutated_models_pool}" && \
         jupyter nbconvert --to notebook --execute \
-        --allow-errors \
         --ExecutePreprocessor.timeout=-1 \
         --output-dir="{params.output_dir}" \
         --output=sensitivity_analysis_output.ipynb \

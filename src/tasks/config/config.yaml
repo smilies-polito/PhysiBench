@@ -390,15 +390,23 @@ EXTRACTION_HPC:
 filtering_output_dir: "../../output/filtering" # Store there filtering related
 filtered_output_dir: "../../data/boolean_models/benchmark_suite" # Store the final, filtered dataset and a manifest file
 filtered_output_dir_flattened: "../../data/boolean_models/filtered"
-# Le soglie di sensitivity giudicano la MAGNITUDINE della risposta, non la sua
-# direzione: diverse funzioni di valutazione misurano uno scostamento spaziale
-# firmato (celle fuori meno celle dentro la regione), quindi una media negativa
-# indica concentrazione dentro la regione, non assenza di risposta. Applicare
-# test dipendenti dal segno rendeva impossibile superare il filtro alle due
-# funzioni Squared, strutturalmente non positive, svuotando l'intersezione.
-mean_threshold: 0.0        # su |media|; esclude solo una media esattamente nulla
-abs_std_threshold: 30.0    # su std (gia' non-negativa per definizione)
-norm_std_threshold: 0.2    # su |std/media|
+# Metriche dell'offline filtering (change offline-filter-spatial-metrics, 2026-12-09):
+# misure per simulazione dallo store dell'offline (cellule al frame 0; vive, baricentro
+# e aggregati al frame finale), una riga per simulazione, senza soglie.
+offline_metrics_dir: "../../output/offline_metrics"
+offline_metrics_workers: 16
+# Nessun modello viene tolto: tutti i 1995 sono rilasciati. Tre metriche per modello
+# (media delle repliche per contesto, poi sigma con ddof = 0 sui contesti); passa se
+# valore >= soglia. recommended = almeno una (OR), golden = tutte e tre (AND).
+# Tutte le chiavi sono obbligatorie. Le due fragmentation_contact_um e
+# fragmentation_min_cells cambiano la misura: cambiarle rifa' offline_metrics.
+offline_filter:
+  population_sigma_min: 0.1          # sigma di vive/iniziali sui contesti
+  position_min_max_cells: 9          # sotto, in tutti i contesti: posizione non valutabile
+  position_sd_min_um: 50.46          # standard distance; 3 diametri di cellula (3 x 16.82)
+  fragmentation_contact_um: 16.82    # distanza fra centri per il contatto (1 diametro); misura
+  fragmentation_min_cells: 6         # cellule minime per contare un aggregato; misura
+  fragmentation_sigma_min: 1         # sigma del numero di aggregati sui contesti
 
 # R1.2.a rebuttal (caratterizzazione strutturale del pool, tenuti vs scartati dall'offline filtering)
 resource_characterization_csv: "../../output/resource_characterization/model_characterization.csv"
