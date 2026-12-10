@@ -499,20 +499,30 @@ Trajectory extraction needs none of this: it is split by handing each site a tri
 the per-model directories, because nothing in it is positional. The manifest is then
 generated once, on the merged dataset, with the full list.
 
-#### 4. Model Filtering (`rule filtering`)
-**Description**: Discards weakly informative models by analyzing their population-level responses to a set of evaluation functions across the sampled parameter space. Models are retained only if they demonstrate sufficient absolute and relative variability. The subset is thus filtered down to the final 612 structurally and dynamically diverse Boolean regulatory networks.
-**Inputs**: `output/sampling` (plus the selected pool)
-**Outputs**: `output/filtering` (statistics and notebook), `data/boolean_models/filtered` (final models)
-**Config Hyperparameters**:
-- `mean_threshold`: 0.0 -- applied to `|mean|`
-- `abs_std_threshold`: 30.0 -- applied to the standard deviation
-- `norm_std_threshold`: 0.2 -- applied to `|std / mean|` (coefficient of variation)
+#### 4. Model Filtering (`rule offline_metrics`, `rule filtering`)
+**Description**: `offline_metrics` measures every offline simulation at its final frame, on the live cells. `filtering` computes four metrics per model, flags the models and selects those of the trajectory dataset. No model is removed: all 1,995 candidates are released with their metric values.
 
-All three conditions must hold for **every** one of the nine evaluation functions.
-They test the *magnitude* of a model's response, not its direction: several evaluation
-functions measure a signed spatial deviation, so a negative average response means the
-cell population concentrates inside the target region rather than outside it, and is
-not evidence that the model is unresponsive.
+For each context the replicates are averaged; σ is the standard deviation across the 215 contexts.
+
+| Metric | Value | Passes if |
+|---|---|---|
+| population | in each of the 9 sectors of the domain, σ of live cells / (initial cells / 9) | ≥ 0.15 in at least 8 sectors |
+| position | standard distance of the centroid, over the contexts with at least 9 live cells (at least 30 needed) | ≥ 33.64 µm (2 cell diameters) |
+| fragmentation | σ of the number of aggregates (at least 6 cells in contact) | ≥ 1 |
+| shape | σ of the elongation 1 − b²/a² of the cells in aggregates, over the contexts with an aggregate (at least 30 needed) | ≥ 0.20 |
+
+`recommended` marks the models that pass at least one metric (944). `passes_all_metrics` marks those that pass all four (63) and is information only.
+
+**Dataset models**: 60 recommended models, 15 per metric: 8 with the largest σ and 7 with the largest outlier strength, among the models that pass that metric. A model already selected is skipped. So is a model with |r| above 0.85, on that metric, with one already selected for it; models with fewer than 30 contexts in common are not compared.
+
+**Inputs**: `output/sampling` (plus the selected pool)
+**Outputs**:
+- `output/offline_metrics`: `per_simulation.csv.gz` (one row per simulation) and `parameters.json`
+- `output/filtering`: `final_pool.csv` (one row per model), `recommended_models.csv`, `all_metrics_models.csv`, `offline_filter_report.json`
+- `output/filtering/model_selection.json`: for each dataset model, `reference_model`, `variant_ID`, `model_ID`, `selection_metric`, `selection_criterion` (`standard_deviation` or `outlier_strength`) and `selection_score`; `model_selection_report.json` says how each list was filled
+- `data/boolean_models/benchmark_suite`: the model files and their manifest
+
+**Config Hyperparameters**: the `offline_filter` block (thresholds and measurement) and the `dataset_selection` block. Every key is required. No step uses random numbers.
 
 ## 5. Static Distance Validation (`rule static_distances`)
 **Description**: Quantifies the true structural diversity of the curated model collection by converting the Boolean rules into graph representations. Calculates pairwise global distance metrics across models -- Ipsen-Mikhailov (undirected, OR-semantics), DeltaCon (union-of-names alignment with isolated-node padding), and network Gromov-Wasserstein (directed and signed, alignment-free) -- to ensure topological distinction.

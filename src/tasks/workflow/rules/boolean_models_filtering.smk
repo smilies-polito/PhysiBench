@@ -102,7 +102,7 @@ rule sampling:
             {params.time_limits} {params.subject_range} {params.test_options}
         """
 
-# Quattro metriche con soglia, flag recommended (OR) e golden (AND) su tutti i 1995 modelli
+# Quattro metriche con soglia, flag recommended (OR) e passes_all_metrics (AND) su tutti i 1995 modelli
 # (change offline-filter-spatial-metrics). Ogni chiave di offline_filter e' obbligatoria:
 # una chiave mancante o vuota arriva vuota e il notebook si ferma con un errore che la
 # nomina. Senza --allow-errors un errore nel notebook fa fallire la regola, e Snakemake
@@ -112,6 +112,10 @@ _OFFLINE_FILTER = config.get("offline_filter") or {}
 def _filter_param(key):
     v = _OFFLINE_FILTER.get(key)
     return "" if v is None else v
+
+# Scelta dei modelli del dataset (change dataset-model-selection): anche qui le
+# chiavi sono obbligatorie; passate al notebook in JSON.
+DATASET_SELECTION = _json_offline.dumps(config.get("dataset_selection") or {})
 
 rule offline_metrics:
     # Change offline-filter-spatial-metrics (D1): cellule al frame 0; vive (anche per
@@ -162,6 +166,7 @@ rule filtering:
         fragmentation_sigma_min = _filter_param("fragmentation_sigma_min"),
         shape_min_contexts = _filter_param("shape_min_contexts"),
         shape_sigma_min = _filter_param("shape_sigma_min"),
+        dataset_selection = DATASET_SELECTION,
         output_dir = config["filtering_output_dir"],
         filtered_output_dir = config["filtered_output_dir"],
         mutated_models_pool = config["selected_pool_dir"],
@@ -180,6 +185,7 @@ rule filtering:
         export FRAGMENTATION_SIGMA_MIN="{params.fragmentation_sigma_min}" && \
         export SHAPE_MIN_CONTEXTS="{params.shape_min_contexts}" && \
         export SHAPE_SIGMA_MIN="{params.shape_sigma_min}" && \
+        export DATASET_SELECTION='{params.dataset_selection}' && \
         export FILTERED_OUTPUT_DIR="{params.filtered_output_dir}" && \
         export MUTATED_BOOLEAN_MODELS_DIR="{params.mutated_models_pool}" && \
         jupyter nbconvert --to notebook --execute \

@@ -31,7 +31,8 @@ Metriche dell'offline filtering (change offline-filter-spatial-metrics, disegno 
                fragmentation  sigma del numero di aggregati sui 215 contesti (estinte = 0)
                shape          sigma di elongation sui contesti con almeno un aggregato;
                               non valutabile se questi contesti sono meno del minimo
-             Passa se valore >= soglia; recommended = OR, golden = AND.
+             Passa se valore >= soglia; recommended = OR,
+             passes_all_metrics = AND (solo informazione).
 
 Nessuna operazione casuale: output identico byte per byte fra esecuzioni e con
 qualunque numero di processi (D10).
@@ -398,6 +399,18 @@ def summarize(data, params):
     for s in np.flatnonzero(shape_evaluable):
         shape[s] = ec[s, n_el[s] >= 1].std()
 
+    # Un valore per contesto e metrica, con i contesti usati: servono alla scelta dei
+    # modelli del dataset (dataset_selection.py). Popolosita': vive/iniziali, cioe' la
+    # media dei 9 settori. Posizione: distanza dal centro medio del modello.
+    every = np.ones(ctx.shape, bool)
+    pos_used, shape_used = ctx & evaluable[:, None], (n_el >= 1) & shape_evaluable[:, None]
+    dist = np.zeros(ctx.shape)
+    for s in np.flatnonzero(evaluable):
+        u = pos_used[s]
+        dist[s, u] = np.hypot(gx[s, u] - gx[s, u].mean(), gy[s, u] - gy[s, u].mean())
+    profiles = {"population": ((live / n0[:, None, None]).mean(2), every), "position": (dist, pos_used),
+                "fragmentation": (agg.mean(2), every), "shape": (ec, shape_used)}
+
     passes = {"population": population_sectors >= p["population_min_sectors"],
               "position": evaluable & (np.where(evaluable, position, -np.inf) >= p["position_sd_min_um"]),
               "fragmentation": fragmentation >= p["fragmentation_sigma_min"],
@@ -408,7 +421,7 @@ def summarize(data, params):
             "fragmentation_sigma": fragmentation, "shape_evaluable": shape_evaluable,
             "shape_sigma": shape, "pass": passes,
             "recommended": np.any([passes[m] for m in METRICS], 0),
-            "golden": np.all([passes[m] for m in METRICS], 0),
+            "passes_all_metrics": np.all([passes[m] for m in METRICS], 0), "profiles": profiles,
             "params": p}
 
 
@@ -429,7 +442,7 @@ FINAL_POOL_COLUMNS = (["model_ID", "family", "model", "interface", "initial_cond
                       + [f"population_sigma_s{k}" for k in range(N_SECTORS)]
                       + ["population_sectors", "position_evaluable", "position_sd_um", "fragmentation_sigma",
                          "shape_evaluable", "shape_sigma"]
-                      + [f"{m}_pass" for m in METRICS] + ["recommended", "golden"])
+                      + [f"{m}_pass" for m in METRICS] + ["recommended", "passes_all_metrics"])
 
 
 def per_model_rows(summary, subjects):
@@ -447,7 +460,7 @@ def per_model_rows(summary, subjects):
                        _val(summary["fragmentation_sigma"][s]),
                        bool(summary["shape_evaluable"][s]), _val(summary["shape_sigma"][s])]
                     + [bool(summary["pass"][m][s]) for m in METRICS]
-                    + [bool(summary["recommended"][s]), bool(summary["golden"][s])])
+                    + [bool(summary["recommended"][s]), bool(summary["passes_all_metrics"][s])])
     return rows
 
 
@@ -462,10 +475,10 @@ def report(summary, subjects, measurement=None):
     for m in ("position", "shape"):
         rep["metrics"][m]["not_evaluable"] = int((~summary[f"{m}_evaluable"]).sum())
     rep["recommended"] = int(summary["recommended"].sum())
-    rep["golden"] = int(summary["golden"].sum())
+    rep["passes_all_metrics"] = int(summary["passes_all_metrics"].sum())
     rep["by_family"] = {f: {"models": int((fam == f).sum()),
                             "recommended": int(summary["recommended"][fam == f].sum()),
-                            "golden": int(summary["golden"][fam == f].sum())} for f in sorted(set(fam))}
+                            "passes_all_metrics": int(summary["passes_all_metrics"][fam == f].sum())} for f in sorted(set(fam))}
     return rep
 
 
@@ -479,13 +492,13 @@ def _write_csv(path, header, rows):
 
 
 def write_release(summary, subjects, out_dir, measurement=None):
-    """final_pool.csv, recommended_models.csv, golden_models.csv e
+    """final_pool.csv, recommended_models.csv, all_metrics_models.csv e
     offline_filter_report.json in out_dir (D8)."""
     os.makedirs(out_dir, exist_ok=True)
     rows = per_model_rows(summary, subjects)
     _write_csv(os.path.join(out_dir, "final_pool.csv"), FINAL_POOL_COLUMNS, rows)
-    for flag in ("recommended", "golden"):
-        _write_csv(os.path.join(out_dir, f"{flag}_models.csv"), ["model_ID", "family", "model"],
+    for flag, name in (("recommended", "recommended_models.csv"), ("passes_all_metrics", "all_metrics_models.csv")):
+        _write_csv(os.path.join(out_dir, name), ["model_ID", "family", "model"],
                    [r[:3] for r, ok in zip(rows, summary[flag]) if ok])
     rep = report(summary, subjects, measurement)
     tmp = os.path.join(out_dir, "offline_filter_report.json.tmp")
