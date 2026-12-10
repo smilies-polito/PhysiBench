@@ -21,8 +21,8 @@ Metriche dell'offline filtering (change offline-filter-spatial-metrics, disegno 
              le tre metriche per modello (D6), sigma con ddof = 0 sui contesti:
                population     sigma di live/initial sui 215 contesti (estinte = 0)
                position       standard distance sqrt(sx^2 + sy^2) dei baricentri di
-                              contesto; non valutabile se max_c mean_r live < minimo o
-                              meno di 2 contesti con baricentro
+                              contesto, solo sui contesti con mean_r live >= minimo;
+                              non valutabile se questi contesti sono meno del minimo
                fragmentation  sigma del numero di aggregati sui 215 contesti (estinte = 0)
              Passa se valore >= soglia; recommended = OR, golden = AND.
 
@@ -264,14 +264,14 @@ def compute(store_dir, out_dir, expected, contact_um, min_cells, workers=16, nam
 
 # --------------------------------------------------------------------------- summarize (D6)
 METRICS = ("population", "position", "fragmentation")
-FILTER_KEYS = ("population_sigma_min", "position_min_max_cells", "position_sd_min_um",
-               "fragmentation_sigma_min")
+FILTER_KEYS = ("population_sigma_min", "position_min_cells", "position_min_contexts",
+               "position_sd_min_um", "fragmentation_sigma_min")
 MEASUREMENT_KEYS = ("fragmentation_contact_um", "fragmentation_min_cells")
 VALUE_DECIMALS = 6
 
 
 def parse_filter_params(params):
-    """Le quattro chiavi del filtro sono obbligatorie: mancante, None o vuota -> errore
+    """Le cinque chiavi del filtro sono obbligatorie: mancante, None o vuota -> errore
     che nomina la chiave."""
     out = {}
     for k in FILTER_KEYS:
@@ -310,7 +310,7 @@ def load_per_simulation(path):
 
 
 def summarize(data, params):
-    """data: da load_per_simulation. params: le quattro chiavi del filtro (FILTER_KEYS).
+    """data: da load_per_simulation. params: le cinque chiavi del filtro (FILTER_KEYS).
     -> dict con array per modello."""
     p = parse_filter_params(params)
     live, init, agg = data["live_cells"], data["initial_cells"], data["aggregates"]
@@ -330,11 +330,12 @@ def summarize(data, params):
     if np.isnan(data["centroid_x_um"][has]).any() or np.isnan(data["centroid_y_um"][has]).any():
         raise MetricsError("baricentro vuoto in una simulazione con cellule vive")
     n_rep = has.sum(2)
-    ctx = n_rep >= 1
+    # Contesti con poche vive (media delle repliche): baricentro quasi casuale, fuori
+    # dalla posizione (regola del 2026-12-10, per contesto e non per modello).
+    ctx = (live.mean(2) >= p["position_min_cells"]) & (n_rep >= 1)
     gx = np.where(has, data["centroid_x_um"], 0.0).sum(2) / np.maximum(n_rep, 1)
     gy = np.where(has, data["centroid_y_um"], 0.0).sum(2) / np.maximum(n_rep, 1)
-    max_cells = live.mean(2).max(1)
-    evaluable = (max_cells >= p["position_min_max_cells"]) & (ctx.sum(1) >= 2)
+    evaluable = ctx.sum(1) >= max(2, p["position_min_contexts"])
     position = np.full(S, np.nan)
     for s in np.flatnonzero(evaluable):
         position[s] = np.sqrt(gx[s, ctx[s]].var() + gy[s, ctx[s]].var())

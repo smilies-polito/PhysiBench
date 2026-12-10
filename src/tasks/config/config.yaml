@@ -402,8 +402,9 @@ offline_metrics_workers: 16
 # fragmentation_min_cells cambiano la misura: cambiarle rifa' offline_metrics.
 offline_filter:
   population_sigma_min: 0.1          # sigma di vive/iniziali sui contesti
-  position_min_max_cells: 9          # sotto, in tutti i contesti: posizione non valutabile
-  position_sd_min_um: 50.46          # standard distance; 3 diametri di cellula (3 x 16.82)
+  position_min_cells: 9              # contesti sotto (media delle repliche): fuori dalla posizione
+  position_min_contexts: 30          # contesti rimasti necessari per valutare la posizione (su 215)
+  position_sd_min_um: 33.64          # standard distance; 2 diametri di cellula (2 x 16.82)
   fragmentation_contact_um: 16.82    # distanza fra centri per il contatto (1 diametro); misura
   fragmentation_min_cells: 6         # cellule minime per contare un aggregato; misura
   fragmentation_sigma_min: 1         # sigma del numero di aggregati sui contesti

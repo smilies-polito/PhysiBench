@@ -155,7 +155,8 @@ rule filtering:
         filtered_models = directory(config["filtered_output_dir"]),
     params:
         population_sigma_min = _filter_param("population_sigma_min"),
-        position_min_max_cells = _filter_param("position_min_max_cells"),
+        position_min_cells = _filter_param("position_min_cells"),
+        position_min_contexts = _filter_param("position_min_contexts"),
         position_sd_min_um = _filter_param("position_sd_min_um"),
         fragmentation_sigma_min = _filter_param("fragmentation_sigma_min"),
         output_dir = config["filtering_output_dir"],
@@ -169,7 +170,8 @@ rule filtering:
         export MAIN_DIR="{params.sampling_dir}" && \
         export OFFLINE_METRICS_DIR="{params.offline_metrics_dir}" && \
         export POPULATION_SIGMA_MIN="{params.population_sigma_min}" && \
-        export POSITION_MIN_MAX_CELLS="{params.position_min_max_cells}" && \
+        export POSITION_MIN_CELLS="{params.position_min_cells}" && \
+        export POSITION_MIN_CONTEXTS="{params.position_min_contexts}" && \
         export POSITION_SD_MIN_UM="{params.position_sd_min_um}" && \
         export FRAGMENTATION_SIGMA_MIN="{params.fragmentation_sigma_min}" && \
         export FILTERED_OUTPUT_DIR="{params.filtered_output_dir}" && \
