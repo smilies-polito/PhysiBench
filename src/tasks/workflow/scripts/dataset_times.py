@@ -65,23 +65,32 @@ def read_rows(times_csv: str) -> List[Dict[str, str]]:
         return [r for r in csv.DictReader(f) if (r.get("job_name") or "") != TOTAL]
 
 
-def append_times_row(times_csv: str, row: Dict[str, Optional[str]]) -> bool:
-    """Aggiunge la riga, creando il file con l'intestazione. False (e niente scritto) se
-    il suo sim_id c'e' gia'."""
+def append_times_rows(times_csv: str, rows: List[Dict[str, Optional[str]]]) -> int:
+    """Aggiunge le righe con una sola apertura del file (un chunk del dataset ne porta
+    migliaia), creando il file con l'intestazione. Salta i sim_id gia' presenti; ritorna
+    quante ne ha scritte."""
     known = _known.get(times_csv)
     if known is None:
         known = {r.get("sim_id") for r in read_rows(times_csv)}
         _known[times_csv] = known
-    if row.get("sim_id") in known:
-        return False
-    file_exists = os.path.isfile(times_csv)
-    with open(times_csv, "a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=HEADER)
-        if not file_exists:
-            w.writeheader()
-        w.writerow({k: row.get(k) for k in HEADER})
-    known.add(row.get("sim_id"))
-    return True
+    new = []
+    for row in rows:
+        if row.get("sim_id") not in known:
+            known.add(row.get("sim_id"))
+            new.append({k: row.get(k) for k in HEADER})
+    if new:
+        file_exists = os.path.isfile(times_csv)
+        with open(times_csv, "a", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=HEADER)
+            if not file_exists:
+                w.writeheader()
+            w.writerows(new)
+    return len(new)
+
+
+def append_times_row(times_csv: str, row: Dict[str, Optional[str]]) -> bool:
+    """Una riga sola. False (e niente scritto) se il suo sim_id c'e' gia'."""
+    return append_times_rows(times_csv, [row]) == 1
 
 
 def update_total_row(times_csv: str) -> None:

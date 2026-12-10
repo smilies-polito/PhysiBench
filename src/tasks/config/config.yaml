@@ -294,11 +294,10 @@ max_jobs_resume: 210
 #     quando lo sbatch dedicato per local-pool non e' ancora configurato
 #     sull'HPC di destinazione.
 execution_backend: "local-pool"
-local_pool_chunk_total: 10   # fallback, se una delle due chiavi sotto manca
+local_pool_chunk_total: 10   # fallback, se manca local_pool_sampling_chunk_total
 
-# Il chunk giusto e' diverso fra le due fasi, perche' lo e' il volume: il
-# sampling e' 1995 x 215 x 3 = 1.286.775 simulazioni in totale, l'estrazione
-# 2000 x 3 meno i 215 x 3 riusati = 5.355 PER MODELLO.
+# Solo per il sampling (1995 x 215 x 3 = 1.286.775 simulazioni). L'estrazione non ha un
+# numero di fette: un chunk e' un modello x 500 contesti (vedi sotto).
 # Valore fisso, scelto a mano. Durata stimata dai tempi del pilota a 215
 # contesti (novembre 2026, in locale): in media ~11 s a simulazione, ~33 s
 # per i modelli di prostate, 5-8 s per le altre famiglie; su HPC si conta
@@ -334,7 +333,17 @@ local_pool_sampling_slow_families: ["prostate_cancer", "macrophage", "gastric_ca
 # condiviso dell'HPC) dura 13-24 min: con 300 s il job veniva ucciso prima del tar e del
 # marker, e il client scaricava file per file. Assente: resta quello dello script.
 local_pool_sampling_signal_margin: 1800
-local_pool_extraction_chunk_total: 24   # ~2 min di calcolo/chunk per modello, tempi del pilota (5.355/24 = ~225 simulazioni su 30 worker)
+# Estrazione (change dataset-campaign-continuous-queue): un chunk = un modello x un blocco di
+# 500 contesti x 5 condizioni x 3 repliche = 7.500 simulazioni meno quelle gia' presenti;
+# 60 modelli x 2000 contesti = 240 chunk, in una coda sola ordinata per blocco, senza attese
+# fra un blocco e l'altro. Stessi limiti dell'offline: dai tempi misurati nell'offline un
+# chunk dura in mediana 0,6 h (famiglie veloci) e 0,8 h (lente, al massimo 4,4 h) per i
+# modelli che passano tutte le metriche. Chi supera il limite viene raccolto e
+# risottomesso solo per il resto.
+local_pool_extraction_time_limit: "02:30:00"
+local_pool_extraction_time_limit_slow: "09:00:00"
+local_pool_extraction_slow_families: ["prostate_cancer", "macrophage", "gastric_cancer"]
+local_pool_extraction_signal_margin: 1800
 
 # Nota sui core: cpu_sapphire ha nodi da 96 core, e gli sbatch chiedono
 # --cpus-per-task=32, quindi un nodo ospita TRE chunk. Il numero di fette e'
@@ -431,7 +440,7 @@ STATIC_DISTANCE_MEASURES:
 # Data extraction                                  #
 #--------------------------------------------------#
 extraction_grid_size: 2000            # righe della griglia (numerazione unica 1-2000)
-extraction_number_of_contexts: 500    # blocco del dataset: 500, 1000, 1500 o 2000 (i primi N contesti)
+extraction_number_of_contexts: 2000   # blocco del dataset: 500, 1000, 1500 o 2000 (i primi N contesti); per fermarsi prima si abbassa e si riavvia il client
 extraction_max_concurrent: 90
 extraction_save_time: 60
 extraction_max_retries: 1

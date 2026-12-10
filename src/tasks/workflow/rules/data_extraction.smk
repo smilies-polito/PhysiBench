@@ -138,7 +138,17 @@ rule data_extraction_hpc:
         times_dir = config["extraction_times_dir"],
         base_output_dir = config["extraction_results_dir"],
         backend = config.get("execution_backend", "local-pool"),
-        chunk_total = config.get("local_pool_extraction_chunk_total", config.get("local_pool_chunk_total", 10)),
+        # Limite SLURM per famiglia e preavviso, come nell'offline (change
+        # dataset-campaign-continuous-queue). Chiavi assenti: quelli dello script del pool.
+        time_limits = (
+            (f"--time-limit '{config['local_pool_extraction_time_limit']}' "
+             if config.get("local_pool_extraction_time_limit") else "")
+            + (f"--time-limit-slow '{config['local_pool_extraction_time_limit_slow']}' "
+               if config.get("local_pool_extraction_time_limit_slow") else "")
+            + (f"--slow-families '{','.join(config['local_pool_extraction_slow_families'])}' "
+               if config.get("local_pool_extraction_slow_families") else "")
+            + (f"--signal-margin {int(config['local_pool_extraction_signal_margin'])}"
+               if config.get("local_pool_extraction_signal_margin") else "")),
         pool_script_name = config.get("local_pool_extraction_script_name", "extraction_pool_job.sh"),
         accounts = EXTRACTION_ACCOUNTS,
         poll_interval = config.get("local_pool_poll_interval", 30),
@@ -172,7 +182,7 @@ rule data_extraction_hpc:
             --input-pool {params.input_pool} \\
             --times-dir '{params.times_dir}' \\
             --backend '{params.backend}' \\
-            --chunk-total {params.chunk_total} \\
+            {params.time_limits} \\
             --pool-script-name '{params.pool_script_name}' \\
             --accounts '{params.accounts}' \\
             --poll-interval {params.poll_interval} \\

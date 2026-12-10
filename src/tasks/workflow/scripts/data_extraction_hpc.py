@@ -56,6 +56,7 @@ MAX_LIVE_CELLS: Optional[int] = None   # --max-live-cells (OFFLINE_EXTRACTION_MA
 # numerazione unica (design D3). GRID_SIZE resta 2000 per costruire la griglia;
 # se ne pianificano solo i primi N_CONTEXTS.
 ALLOWED_NUMBER_OF_CONTEXTS = (500, 1000, 1500, 2000)
+CONTEXT_BLOCK   = 500               # contesti per chunk (change dataset-campaign-continuous-queue, D2)
 N_CONTEXTS      = None
 SUBSAMPLE_SEED  = None
 N_OFFLINE       = None
@@ -228,10 +229,6 @@ def _parse_cpu_time_csv(csv_path: str) -> Dict[str, Optional[str]]:
     return dataset_times.parse_cpu_time_csv(csv_path)
 
 
-def _append_times_row(times_csv: str, row: Dict[str, Optional[str]]) -> None:
-    dataset_times.append_times_row(times_csv, row)
-
-
 def _update_total_row(times_csv: str) -> None:
     dataset_times.update_total_row(times_csv)
 
@@ -319,11 +316,9 @@ def check_if_featched(condition: int, context_id: int, replicate: int, base_mode
 def _append_times_rows(base_model_dir: str, cpu_texts: Dict[str, Tuple[str, List[str]]]) -> None:
     """Righe dei tempi, come prima, dal testo dei CPU_time_*.csv. cpu_texts:
     {job: (sim_id, [testi])}."""
-    times_csv_path = _times_csv_path(base_model_dir)
-    for job, (stem, texts) in sorted(cpu_texts.items()):
-        for text in texts:
-            _append_times_row(times_csv_path, {"job_name": job, "sim_id": stem,
-                                               **dataset_times.parse_cpu_time_text(text)})
+    dataset_times.append_times_rows(_times_csv_path(base_model_dir), [
+        {"job_name": job, "sim_id": stem, **dataset_times.parse_cpu_time_text(text)}
+        for job, (stem, texts) in sorted(cpu_texts.items()) for text in texts])
 
 def fetch_jsons(job_name: str, sim_id: Tuple[int, int, int], base_model_dir: str) -> None:
     """
@@ -618,31 +613,55 @@ def _stage_extraction_model_pool(model: ModelParameters, staging_dir: str) -> No
         shutil.copyfile(src, dst)
 
 
-def _chunk_ranges(n_tasks: int, chunk_total: int):
-    chunk_total = max(1, min(chunk_total, max(n_tasks, 1)))
-    base, rem = divmod(n_tasks, chunk_total)
-    ranges = []
-    start = 0
-    for c in range(chunk_total):
-        size = base + (1 if c < rem else 0)
-        ranges.append((start, start + size))
-        start += size
-    return ranges
+@dataclass
+class ExtractionChunk:
+    """Un chunk del dataset: un modello e un blocco di contesti (change
+    dataset-campaign-continuous-queue, D1-D3). units: [(condizione, contesto, replica, combo)]."""
+    family: str
+    version: str
+    model_id: Optional[str]
+    label: str          # dal blocco ("c501_1000"), non da un indice: non dipende da N_CONTEXTS
+    units: list
+
+    @property
+    def model_tag(self) -> str:
+        return _model_tag(self.family, self.version, self.model_id)
+
+    @property
+    def prefix(self) -> str:
+        return f"{self.model_tag}_extract_{self.label}"
 
 
-def _pending_extraction_sim_indices(base_model_dir: str, task_range, model_tag: Optional[str] = None,
-                                     abandoned=None) -> List[int]:
-    """Le unita' di lavoro del range ancora senza cell_data: estendere il blocco
-    da 500 a 1000 pianifica solo i contesti nuovi, il resto e' gia' presente.
-    Con model_tag e abandoned esclude le simulazioni abbandonate (D2)."""
-    out = []
-    for sim_idx in range(*task_range):
-        condition, context_id, replicate, combo = WORK_UNITS[sim_idx]
+def _model_tag(family: str, version: str, model_id: Optional[str]) -> str:
+    return f"{family}_{version}" if model_id is None else f"{family}_{version}_{model_id}"
+
+
+def build_chunks(models, contexts_by_number, n_replicates: int,
+                 n_conditions: int = N_INITIAL_CONDITIONS) -> List[ExtractionChunk]:
+    """La coda unica (D2, D4): prima il blocco 1-500 di tutti i modelli, nell'ordine di
+    model_selection.json, poi 501-1000 e cosi' via. Nessun sorteggio."""
+    blocks: Dict[int, dict] = {}
+    for number, combo in contexts_by_number.items():
+        blocks.setdefault((number - 1) // CONTEXT_BLOCK, {})[number] = combo
+    chunks = []
+    for b in sorted(blocks):
+        units = build_work_units(blocks[b], n_replicates, n_conditions)
+        label = f"c{b * CONTEXT_BLOCK + 1}_{(b + 1) * CONTEXT_BLOCK}"
+        chunks += [ExtractionChunk(fam, mod, model_id, label, units) for fam, mod, model_id in models]
+    return chunks
+
+
+def _pending_units(chunk: ExtractionChunk, base_model_dir: str, excluded=()) -> Dict[str, tuple]:
+    """{job: unita'} del chunk ancora senza risultato, tolti i job di excluded (abbandonati
+    D2, in volo): estendere il blocco da 500 a 1000 pianifica solo i contesti nuovi."""
+    out = {}
+    for unit in chunk.units:
+        condition, context_id, replicate, combo = unit
         if check_if_featched(condition, context_id, replicate, base_model_dir):
             continue
-        if abandoned and _extraction_job_name(model_tag, condition, context_id, combo, replicate) in abandoned:
-            continue
-        out.append(sim_idx)
+        job = _extraction_job_name(chunk.model_tag, condition, context_id, combo, replicate)
+        if job not in excluded:
+            out[job] = unit
     return out
 
 
@@ -652,9 +671,8 @@ def _records_root() -> str:
     return os.path.join(times_dir, "chunk_logs")
 
 
-def _prepare_extraction_chunk_payload(chunk_dir_local: str, sim_indices: List[int],
-                                       model: ModelParameters, model_id: Optional[str], model_tag: str,
-                                       sim_params: SimParams) -> None:
+def _prepare_extraction_chunk_payload(chunk_dir_local: str, pending: Dict[str, tuple],
+                                       model: ModelParameters, sim_params: SimParams) -> None:
     os.makedirs(chunk_dir_local, exist_ok=True)
     model_pool_dir = os.path.join(chunk_dir_local, "model_pool")
     if os.path.exists(model_pool_dir):
@@ -662,8 +680,7 @@ def _prepare_extraction_chunk_payload(chunk_dir_local: str, sim_indices: List[in
     _stage_extraction_model_pool(model, model_pool_dir)
 
     tasks = []
-    for sim_idx in sim_indices:
-        condition, context_id, replicate, combo = WORK_UNITS[sim_idx]
+    for job_name, (condition, context_id, replicate, combo) in pending.items():
         replicate_idx = replicate - 1   # seed PhysiCell, 0-based
         tp, td, xmin, xmax, ymin, ymax = combo
         init_pos = get_initial_condition(CONDITIONS, condition)
@@ -673,12 +690,8 @@ def _prepare_extraction_chunk_payload(chunk_dir_local: str, sim_indices: List[in
             xmin=xmin, xmax=xmax, ymin=ymin, ymax=ymax,
             initial_positions=init_pos,
         )
-        # Il nome del job DEVE essere costruito da (condizione, contesto, replica), gli stessi
-        # con cui run_for_one_model_local_pool costruisce sim_id_by_job_name: e' la
-        # sola chiave che lega la cartella jobs/<job_name> prodotta dal worker sull'HPC
-        # alla simulazione da cui viene. Con l'indice piatto le due mappe non
-        # combaciavano e il merge scartava ogni job.
-        job_name = _extraction_job_name(model_tag, condition, context_id, combo, replicate)
+        # job_name viene da (condizione, contesto, replica), come job_index nel record: e' la
+        # sola chiave che lega la cartella jobs/<job_name> dell'HPC alla sua simulazione.
         tasks.append((job_name, model, protocol, sim_params, replicate_idx))
 
     with open(os.path.join(chunk_dir_local, "tasks.pickle"), "wb") as f:
@@ -790,109 +803,117 @@ def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, account, chunk_dir
     account.remove(chunk_remote_name)
 
 
-def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_id: Optional[str],
-                                  chunk_total: int, pool_script_name: str, poll_interval_seconds: int,
-                                  work_units=None, poll_hook=None) -> None:
-    """work_units: solo per reuse_test.py, che rifa' poche unita' scelte invece del
-    piano intero (stesso percorso: payload, worker, postprocess, merge).
+def run_chunks_local_pool(chunks: List[ExtractionChunk], poll_interval_seconds: int, poll_hook=None,
+                          time_limit=None, time_limit_slow=None, slow_families=(), signal_margin=None) -> bool:
+    """Una coda sola su tutti i modelli (change dataset-campaign-continuous-queue), con lo
+    stesso comportamento dell'ultima versione dell'offline. True se c'era lavoro da fare.
 
-    Account (change two-hpc-accounts-offline): ACCOUNTS (prepare_accounts). Ogni
-    tentativo va sull'account con piu' posti liberi e resta li' finche' non e'
-    raccolto; i record times/chunk_logs/<tentativo>/submitted.json, di tutti i
-    modelli, contano per i tetti e permettono di riprendere i tentativi in volo
-    dopo un riavvio. poll_hook: solo test, (records_root, accounts) a ogni giro."""
+    - Ordine: quello di chunks. Un posto libero va sempre al primo chunk con simulazioni
+      mancanti e nessun tentativo in volo, anche se i blocchi prima non sono finiti.
+    - I posti si riempiono a inizio giro e subito dopo ogni chunk raccolto.
+    - Account (change two-hpc-accounts-offline): ACCOUNTS (prepare_accounts). Ogni tentativo
+      va sull'account con piu' posti liberi e resta li' finche' non e' raccolto.
+    - All'avvio si riprendono TUTTI i tentativi aperti in times/chunk_logs, anche di blocchi o
+      modelli fuori dal piano (ritorno a 500 contesti): si raccolgono e non si rimettono in coda.
+    - Limite SLURM: time_limit_slow per le famiglie di slow_families, time_limit per le altre;
+      signal_margin = preavviso del walltime in secondi. None lascia i valori dello script.
+    poll_hook: solo test, (records_root, accounts) a ogni giro."""
     if ACCOUNTS is None:
         raise RuntimeError("local-pool extraction without accounts: call prepare_accounts() first")
-    print(f"\n=== MODEL (local-pool): {boolean_family}/{boolean_model} ===")
-    model = ModelParameters(boolean_family=boolean_family, boolean_model=boolean_model)
-    model_tag = f"{boolean_family}_{boolean_model}" if model_id is None else f"{boolean_family}_{boolean_model}_{model_id}"
-    base_model_dir = os.path.join(base_mount_path, model_tag)
-    data_dir = os.path.join(base_model_dir, "data")
-    os.makedirs(data_dir, exist_ok=True)
-
-    global WORK_UNITS
-    WORK_UNITS = (list(work_units) if work_units is not None else
-                  build_work_units(planned_contexts(GRID_SEED, SUBSAMPLE_SEED, N_OFFLINE, GRID_SIZE, CONTEXT_NUMBERS),
-                                   N_REPLICATES))
     sim_params = extraction_sim_params(SAVE_TIME, MAX_LIVE_CELLS)
     # Forzato a 1: local_pool_backend.compute_workers() dimensiona i worker
     # assumendo 1 thread OpenMP per simulazione (vedi local_pool_backend.py).
     sim_params.num_threads = 1
 
+    def model_dir(model_tag):
+        return os.path.join(base_mount_path, model_tag)
+
     records_root = _records_root()
-    plan_prefix = f"{model_tag}_extract_chunk_"
+    by_name = {a.name: a for a in ACCOUNTS}
+    by_prefix = {c.prefix: c for c in chunks}
+    if len(by_prefix) != len(chunks):
+        raise ValueError("duplicated chunks in the extraction plan")
     in_flight: Dict[str, dict] = {}   # tentativo -> record
-    for rec in pa.open_submissions(records_root, lambda r: r.get("prefix", "").startswith(plan_prefix)):
+    for rec in pa.open_submissions(records_root):
         in_flight[rec["attempt"]] = rec
         print(f"[local-pool] ripreso {rec['attempt']} (account {rec['account']}, job {rec.get('job_id')}, "
-              f"{len(rec['job_names'])} sim) da un'esecuzione precedente")
+              f"{len(rec['job_names'])} sim) da un'esecuzione precedente"
+              f"{'' if rec['prefix'] in by_prefix else ', fuori dal piano: solo raccolta'}")
 
-    ranges = _chunk_ranges(len(WORK_UNITS), chunk_total)
     abandoned = lpb.abandoned_simulations(records_root)
-    if not in_flight and not any(_pending_extraction_sim_indices(base_model_dir, r, model_tag, abandoned)
-                                 for r in ranges):
-        # Niente da simulare: non si crea ne' si riscrive niente (nemmeno la riga
-        # dei totali dei tempi, che Snakemake protegge in sola lettura).
-        print(f"✅ {boolean_family}/{boolean_model}: tutte le {len(WORK_UNITS)} simulazioni gia' presenti.")
-        return False
-    if not any(a.cap for a in ACCOUNTS):
+    # In coda solo i chunk con qualcosa da fare: un modello completo non si tocca (nemmeno la
+    # riga dei totali dei tempi). L'ordine e' quello di chunks.
+    waiting = {c.prefix for c in chunks if _pending_units(c, model_dir(c.model_tag), abandoned)}
+    print(f"[local-pool] {len(chunks)} chunk nel piano, {len(waiting)} con simulazioni da fare, "
+          f"{len(in_flight)} tentativi in volo", flush=True)
+    worked = bool(waiting or in_flight)
+    if worked and not any(a.cap for a in ACCOUNTS):
         raise RuntimeError("EXTRACTION_HPC: every account has max_chunks 0, nothing can be submitted")
-    chunks_root = os.path.join(base_model_dir, "chunks")
-    os.makedirs(chunks_root, exist_ok=True)
-    by_name = {a.name: a for a in ACCOUNTS}
-    pending_chunks = set(range(len(ranges)))
+    open_models = {by_prefix[p].model_tag for p in waiting} | {r["model"] for r in in_flight.values()}
 
-    while pending_chunks or in_flight:
+    def submit_waiting():
+        """Riempie i posti liberi dall'inizio della coda. Lo stato (abbandonate, in volo,
+        tentativi aperti per account) si ricalcola dai record a ogni chiamata."""
         abandoned = lpb.abandoned_simulations(records_root)
-        busy = {rec["chunk_id"] for rec in in_flight.values()}
-        flying = {j for rec in in_flight.values() for j in rec["job_names"]}
+        busy = {rec["prefix"] for rec in in_flight.values()}
+        excluded = set(abandoned).union(*(rec["job_names"] for rec in in_flight.values()))
         counts = pa.open_counts(records_root)
-        for chunk_id in sorted(pending_chunks):
-            if chunk_id in busy:
-                continue          # un tentativo di questo chunk e' ancora in volo
-            pending_sim_indices = [
-                i for i in _pending_extraction_sim_indices(base_model_dir, ranges[chunk_id], model_tag, abandoned)
-                if _extraction_job_name(model_tag, WORK_UNITS[i][0], WORK_UNITS[i][1], WORK_UNITS[i][3],
-                                        WORK_UNITS[i][2]) not in flying]
-            if not pending_sim_indices:
-                pending_chunks.discard(chunk_id)
+        for chunk in chunks:
+            if chunk.prefix not in waiting or chunk.prefix in busy:
                 continue
             account = pa.choose_account(ACCOUNTS, counts)
             if account is None:
-                break             # nessun posto libero: si riprova al prossimo giro
-            chunk_dir_local = os.path.join(chunks_root, f"chunk_{chunk_id}")
-            _prepare_extraction_chunk_payload(chunk_dir_local, pending_sim_indices,
-                                               model, model_id, model_tag, sim_params)
-            sim_id_by_job_name = {}
-            for sim_idx in pending_sim_indices:
-                condition, context_id, replicate, combo = WORK_UNITS[sim_idx]
-                job_name = _extraction_job_name(model_tag, condition, context_id, combo, replicate)
-                # (condizione, contesto, replica), non l'indice piatto: e' cio' che
-                # _process_local_post_json usa per nominare i file finali.
-                sim_id_by_job_name[job_name] = (condition, context_id, replicate)
+                break             # nessun posto libero: si riprova dopo la prossima raccolta
+            base_model_dir = model_dir(chunk.model_tag)
+            pending = _pending_units(chunk, base_model_dir, excluded)
+            if not pending:
+                waiting.discard(chunk.prefix)
+                continue
+            os.makedirs(os.path.join(base_model_dir, "data"), exist_ok=True)
+            chunk_dir_local = os.path.join(base_model_dir, "chunks", chunk.label)
+            _prepare_extraction_chunk_payload(
+                chunk_dir_local, pending,
+                ModelParameters(boolean_family=chunk.family, boolean_model=chunk.version), sim_params)
             # Tentativo dal contatore su disco: mai lo stesso nome dopo un riavvio.
-            prefix = f"{plan_prefix}{chunk_id}"
-            chunk_remote_name = f"{prefix}_a{lpb.claim_chunk_attempt(records_root, prefix)}"
-            print(f"➡️ submitting chunk {chunk_id} ({len(pending_sim_indices)} sim) as {chunk_remote_name} "
-                  f"on {account.name}")
+            chunk_remote_name = f"{chunk.prefix}_a{lpb.claim_chunk_attempt(records_root, chunk.prefix)}"
+            limit = time_limit_slow if chunk.family in slow_families else time_limit
+            print(f"➡️ submitting {chunk_remote_name} ({len(pending)} sim) on {account.name}, "
+                  f"limite {limit or 'dello script'}")
             account.ship(chunk_dir_local, chunk_remote_name)
-            slurm_job_id = account.submit(POOL_SCRIPT, chunk_remote_name)
-            # job_index nel record (non piu' in un pickle accanto al payload): un client
-            # riavviato ritrova (condizione, contesto, replica) di ogni job in volo.
+            slurm_job_id = account.submit(POOL_SCRIPT, chunk_remote_name, time_limit=limit,
+                                          signal_margin=signal_margin)
+            # job_index nel record: un client riavviato ritrova (condizione, contesto,
+            # replica) di ogni job in volo.
             in_flight[chunk_remote_name] = pa.write_submission(records_root, chunk_remote_name, {
-                "stage": "extraction", "model": model_tag, "prefix": prefix, "chunk_id": chunk_id,
-                "account": account.name, "job_id": slurm_job_id, "job_names": sorted(sim_id_by_job_name),
-                "job_index": {j: list(v) for j, v in sim_id_by_job_name.items()},
-                "submitted_at": time.time()})
+                "stage": "extraction", "model": chunk.model_tag, "prefix": chunk.prefix, "label": chunk.label,
+                "account": account.name, "job_id": slurm_job_id, "job_names": sorted(pending),
+                "job_index": {j: list(u[:3]) for j, u in pending.items()},
+                "time_limit": limit, "signal_margin": signal_margin, "submitted_at": time.time()})
             counts[account.name] = counts.get(account.name, 0) + 1
-            pending_chunks.discard(chunk_id)
+            waiting.discard(chunk.prefix)
+
+    def close_finished_models():
+        """Riga dei totali dei tempi quando un modello non ha piu' niente in coda ne' in volo (D7)."""
+        still = {by_prefix[p].model_tag for p in waiting} | {r["model"] for r in in_flight.values()}
+        for model_tag in sorted(open_models - still):
+            open_models.discard(model_tag)
+            _update_total_row(_times_csv_path(model_dir(model_tag)))
+            try:
+                os.rmdir(os.path.join(model_dir(model_tag), "chunks"))   # nel modello restano solo i dati
+            except OSError:
+                pass
+            print(f"🎉 {model_tag}: niente piu' in coda. Data in: {os.path.join(model_dir(model_tag), 'data')}")
+
+    while waiting or in_flight:
+        submit_waiting()
+        close_finished_models()
 
         if poll_hook is not None:
             poll_hook(records_root, ACCOUNTS)
         if not in_flight:
-            if not pending_chunks:
+            if not waiting:
                 break
-            time.sleep(poll_interval_seconds)    # posti presi da tentativi di altri modelli
+            time.sleep(poll_interval_seconds)
             continue
 
         time.sleep(poll_interval_seconds)
@@ -921,42 +942,52 @@ def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_
                 continue
 
             print(f"📥 {chunk_remote_name} ({account.name}) da recuperare: {reason}")
-            chunk_dir_local = os.path.join(chunks_root, f"chunk_{meta['chunk_id']}")
-            sim_id_by_job_name = {j: tuple(v) for j, v in meta["job_index"].items()}
-            _fetch_and_merge_extraction_chunk(chunk_remote_name, account, chunk_dir_local, base_model_dir,
-                                              sim_id_by_job_name)
+            t0 = time.time()
+            base_model_dir = model_dir(meta["model"])
+            _fetch_and_merge_extraction_chunk(
+                chunk_remote_name, account, os.path.join(base_model_dir, "chunks", meta["label"]), base_model_dir,
+                {j: tuple(v) for j, v in meta["job_index"].items()})
             pa.close_submission(records_root, chunk_remote_name, reason)
             del in_flight[chunk_remote_name]
-            # Rimesso fra i pending: al giro dopo _pending_extraction_sim_indices
-            # ricalcola cosa manca davvero e risottomette solo quello. Se non
-            # manca niente, il chunk viene semplicemente scartato.
-            if meta["chunk_id"] < len(ranges):
-                pending_chunks.add(meta["chunk_id"])
+            print(f"[local-pool] {chunk_remote_name}: raccolto in {time.time() - t0:.0f} s", flush=True)
+            # Di nuovo in coda, al suo posto nell'ordine: submit_waiting ricalcola cosa manca
+            # e risottomette solo quello, o lo toglie se non manca niente.
+            if meta["prefix"] in by_prefix:
+                waiting.add(meta["prefix"])
+            # Il posto appena liberato si riempie prima dello scarico successivo.
+            submit_waiting()
 
-    # Le abbandonate di questo modello (D3): si va avanti con gli altri modelli,
-    # l'elenco e l'errore arrivano alla fine dell'invocazione.
-    abandoned = lpb.abandoned_simulations(_records_root())
-    for sim_idx in range(len(WORK_UNITS)):
-        condition, context_id, replicate, combo = WORK_UNITS[sim_idx]
-        job = _extraction_job_name(model_tag, condition, context_id, combo, replicate)
-        if job in abandoned and not check_if_featched(condition, context_id, replicate, base_model_dir):
-            ABANDONED.append((model_tag, job, abandoned[job]["attempts"], abandoned[job]["reason"]))
-    _update_total_row(_times_csv_path(base_model_dir))
-    try:
-        os.rmdir(chunks_root)   # vuota se ogni chunk e' stato unito: nel modello restano solo i dati
-    except OSError:
-        pass
-    print(f"🎉 Completed (local-pool) {boolean_family}/{boolean_model}. Data in: {data_dir}")
-    return True
-
-
-def main_local_pool(chunk_total: int, pool_script_name: str, poll_interval_seconds: int) -> bool:
-    """True se almeno un modello aveva simulazioni da fare."""
-    worked = False
-    for fam, mod, model_id in reversed(MODELS):
-        worked |= run_for_one_model_local_pool(fam, mod, model_id, chunk_total, pool_script_name,
-                                               poll_interval_seconds)
+    # Le abbandonate (D3 di offline-dataset-failures-cell-cap): elenco ed errore a fine invocazione.
+    close_finished_models()
+    abandoned = lpb.abandoned_simulations(records_root)
+    for chunk in chunks if abandoned else ():
+        for job in _pending_units(chunk, model_dir(chunk.model_tag)):
+            if job in abandoned:
+                ABANDONED.append((chunk.model_tag, job, abandoned[job]["attempts"], abandoned[job]["reason"]))
     return worked
+
+
+def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_id: Optional[str],
+                                  poll_interval_seconds: int, work_units, label: str) -> bool:
+    """Solo per reuse_test.py: poche unita' scelte di un modello, in un chunk solo, sullo
+    stesso percorso della campagna (payload, worker, postprocess, merge)."""
+    return run_chunks_local_pool(
+        [ExtractionChunk(boolean_family, boolean_model, model_id, label, list(work_units))], poll_interval_seconds)
+
+
+def main_local_pool(poll_interval_seconds: int, **limits) -> bool:
+    """True se almeno un modello aveva simulazioni da fare."""
+    contexts = planned_contexts(GRID_SEED, SUBSAMPLE_SEED, N_OFFLINE, GRID_SIZE, CONTEXT_NUMBERS)
+    return run_chunks_local_pool(build_chunks(MODELS, contexts, N_REPLICATES), poll_interval_seconds, **limits)
+
+
+def _slurm_time(value: str) -> str:
+    """Limite SLURM "HH:MM:SS" (argparse type), al massimo 24:00:00; come nell'offline."""
+    m = re.fullmatch(r"(\d{1,2}):([0-5]\d):([0-5]\d)", str(value).strip())
+    if not m or not (0 < int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)) <= 24 * 3600):
+        raise argparse.ArgumentTypeError(f"time limit must be \"HH:MM:SS\", > 0 and <= 24:00:00, got {value!r}")
+    return str(value).strip()
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Data extraction HPC")
@@ -1001,12 +1032,18 @@ if __name__ == "__main__":
     parser.add_argument("--input-pool", help="Where to find boolean models")
     parser.add_argument("--times-dir", help="Directory to store times")
     parser.add_argument("--backend", choices=["remote-per-job", "local-pool"], default="local-pool",
-                        help="local-pool (default): pochi job SLURM (--chunk-total), ciascuno esegue le sue "
+                        help="local-pool (default): un job SLURM per modello e blocco di 500 contesti, ciascuno esegue le sue "
                              "simulazioni con un pool di worker locali su un nodo intero (stile tubulomodel "
                              "Morris/Sobol). remote-per-job: un job SLURM per simulazione -- selezionabile "
                              "esplicitamente se lo sbatch dedicato per local-pool non e' ancora pronto sull'HPC.")
-    parser.add_argument("--chunk-total", type=int, default=10,
-                        help="Solo --backend local-pool: in quante fette dividere la griglia per modello (default: 10)")
+    parser.add_argument("--time-limit", type=_slurm_time, default=None,
+                        help="Solo --backend local-pool: limite SLURM (HH:MM:SS) dei chunk. Assente: quello dello script")
+    parser.add_argument("--time-limit-slow", type=_slurm_time, default=None,
+                        help="Solo --backend local-pool: limite SLURM dei chunk delle famiglie di --slow-families")
+    parser.add_argument("--slow-families", default="",
+                        help="Solo --backend local-pool: famiglie lente, separate da virgola")
+    parser.add_argument("--signal-margin", type=int, default=None,
+                        help="Solo --backend local-pool: preavviso del walltime in secondi (sbatch --signal=B:TERM@<s>)")
     parser.add_argument("--pool-script-name", default="extraction_pool_job.sh",
                         help="Solo --backend local-pool: script sbatch remoto per un chunk")
     parser.add_argument("--accounts", default=None,
@@ -1096,7 +1133,10 @@ if __name__ == "__main__":
     worked = True
     if args.backend == "local-pool":
         prepare_accounts(args.accounts, args.pool_script_name, preflight=not args.no_preflight)
-        worked = main_local_pool(args.chunk_total, args.pool_script_name, args.poll_interval)
+        worked = main_local_pool(args.poll_interval, time_limit=args.time_limit,
+                                 time_limit_slow=args.time_limit_slow or args.time_limit,
+                                 slow_families=tuple(f.strip() for f in args.slow_families.split(",") if f.strip()),
+                                 signal_margin=args.signal_margin)
     else:
         main()
     total = time.time() - start

@@ -130,9 +130,8 @@ def run_extraction_path(sample, args, conditions):
                             os.path.join(d.base_mount_path, family, f"{model}.{ext}"))
         model_tag = f"{family}_{model}"
         base_model_dir = os.path.join(d.base_mount_path, model_tag)
-        d.run_for_one_model_local_pool(family, model, None, chunk_total=1,
-                                       pool_script_name=args.pool_script_name,
-                                       poll_interval_seconds=args.poll_interval, work_units=units)
+        d.run_for_one_model_local_pool(family, model, None, poll_interval_seconds=args.poll_interval,
+                                       work_units=units, label="reuse_test")
         out.update({(family, model, *key): v for key, v in extraction_runs(
             base_model_dir, [(cond, ctx, rep) for cond, ctx, rep, _ in units]).items()})
     return out

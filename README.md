@@ -283,6 +283,7 @@ BASE/
 
 - **Submission.** The client runs `cd BASE && sbatch <pool script> <attempt>`, so the script is found and its Slurm logs stay in `BASE`.
 - **Choice of the account.** Each new attempt goes to the account with the most free places (cap minus attempts in flight), ties broken by config order. With no free place it waits on the client. An attempt stays on its account until it is fetched; the next attempt of the same chunk may go elsewhere, because it carries only the missing simulations.
+- **Extraction queue.** One chunk is one model on one block of 500 contexts, with all conditions and replicates, minus the simulations already present. All models share one queue: contexts 1-500 of every model first, then 501-1000, and so on. A free place takes the next chunk without waiting for the earlier blocks to end.
 - **Records.** After `sbatch` the client writes `chunk_logs/<attempt>/submitted.json` (account, Slurm job id, simulations), and closes it after the fetch. A restarted client adopts the open records: it follows those attempts to the end instead of submitting them again, and counts them against the caps. An open record on an account no longer in the config stops the client, naming it. `max_chunks: 0` drains an account.
 - **Preflight.** At start the client checks every account over ssh: the directories exist; `base=` in the stage's pool script equals the account's `remote_base`; the sha256 of the script (without its `base=` line), `tools/`, `config_template/` and `container.sif` equal those of the default account. `--no-preflight` skips it (tests only).
 
@@ -524,11 +525,12 @@ not evidence that the model is unresponsive.
 - `STATIC_DISTANCE_MEASURES`: DeltaCon, IpsenMikhailov, NetworkGW
 
 ## 6. Multiscale Simulation Extraction (`rule data_extraction_hpc`)
-**Description**: Generates the dataset on the HPC for the 60 selected models: the first `extraction_number_of_contexts` contexts × 5 initial conditions × 3 replicates, i.e. 450,000 time-resolved trajectories with the block of 500. The chain is `reuse_test` (14 offline runs re-simulated through the extraction path, which must be identical) → `convert_sampling_to_dataset` (offline runs of the selected models, under their assigned condition, copied into the dataset) → `data_extraction_hpc` (simulates only what is missing) → `data_extraction_generate_manifest` (fails on missing or extra simulations).
+**Description**: Generates the dataset on the HPC for the 60 selected models: the first `extraction_number_of_contexts` contexts × 5 initial conditions × 3 replicates, i.e. 1,800,000 time-resolved trajectories with all 2,000 contexts. The chain is `reuse_test` (14 offline runs re-simulated through the extraction path, which must be identical) → `convert_sampling_to_dataset` (offline runs of the selected models, under their assigned condition, copied into the dataset) → `data_extraction_hpc` (simulates only what is missing) → `data_extraction_generate_manifest` (fails on missing or extra simulations).
 **Inputs**: `model_selection.json` (from `rule filtering`), `initial_conditions.json` (`rule initial_conditions`), `extraction_contexts.json` (`rule extraction_contexts`)
 **Outputs**: `data/simulation_dataset`: per model `data/cell_data`, `data/input_parameters` and `data/run_info`, named `<condition>_<context>_<replicate>`; per-simulation compute times in `times/` (one row per simulation, reused offline runs included; the manifest checks it); `multiscale_simulations_manifest.json`
 **Config Hyperparameters**:
-- `extraction_number_of_contexts`: 500 (allowed: 500, 1000, 1500, 2000; raising it simulates only the new contexts)
+- `extraction_number_of_contexts`: 2000 (allowed: 500, 1000, 1500, 2000; raising it simulates only the new contexts; to stop earlier, lower it and restart the client)
+- `local_pool_extraction_time_limit`, `local_pool_extraction_time_limit_slow`, `local_pool_extraction_slow_families`, `local_pool_extraction_signal_margin`: Slurm time limit of a chunk by family and walltime notice
 - `extraction_grid_size`: 2000
 - `extraction_max_concurrent`: 90
 - `extraction_save_time`: 60
