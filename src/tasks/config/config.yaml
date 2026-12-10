@@ -410,13 +410,16 @@ offline_metrics_workers: 16
 # Tutte le chiavi sono obbligatorie. Le due fragmentation_contact_um e
 # fragmentation_min_cells cambiano la misura: cambiarle rifa' offline_metrics.
 offline_filter:
-  population_sigma_min: 0.1          # sigma di vive/iniziali sui contesti
+  population_sector_sigma_min: 0.15  # per settore: sigma di vive/(iniziali/9) sui contesti
+  population_min_sectors: 8          # settori (su 9) che devono arrivarci
   position_min_cells: 9              # contesti sotto (media delle repliche): fuori dalla posizione
   position_min_contexts: 30          # contesti rimasti necessari per valutare la posizione (su 215)
   position_sd_min_um: 33.64          # standard distance; 2 diametri di cellula (2 x 16.82)
   fragmentation_contact_um: 16.82    # distanza fra centri per il contatto (1 diametro); misura
   fragmentation_min_cells: 6         # cellule minime per contare un aggregato; misura
   fragmentation_sigma_min: 1         # sigma del numero di aggregati sui contesti
+  shape_min_contexts: 30             # contesti con almeno un aggregato necessari per valutare la forma (su 215)
+  shape_sigma_min: 0.20              # sigma dell'allungamento (1 - b^2/a^2) sui contesti
 
 # R1.2.a rebuttal (caratterizzazione strutturale del pool, tenuti vs scartati dall'offline filtering)
 resource_characterization_csv: "../../output/resource_characterization/model_characterization.csv"

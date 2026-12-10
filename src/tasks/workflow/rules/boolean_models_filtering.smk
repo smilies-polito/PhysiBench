@@ -102,7 +102,7 @@ rule sampling:
             {params.time_limits} {params.subject_range} {params.test_options}
         """
 
-# Tre metriche con soglia, flag recommended (OR) e golden (AND) su tutti i 1995 modelli
+# Quattro metriche con soglia, flag recommended (OR) e golden (AND) su tutti i 1995 modelli
 # (change offline-filter-spatial-metrics). Ogni chiave di offline_filter e' obbligatoria:
 # una chiave mancante o vuota arriva vuota e il notebook si ferma con un errore che la
 # nomina. Senza --allow-errors un errore nel notebook fa fallire la regola, e Snakemake
@@ -114,10 +114,10 @@ def _filter_param(key):
     return "" if v is None else v
 
 rule offline_metrics:
-    # Change offline-filter-spatial-metrics (D1): cellule al frame 0; vive, baricentro e
-    # aggregati al frame finale di ogni simulazione dello store dell'offline, una riga
+    # Change offline-filter-spatial-metrics (D1): cellule al frame 0; vive (anche per
+    # settore), baricentro, aggregati e allungamento al frame finale di ogni simulazione dello store dell'offline, una riga
     # per simulazione, senza soglie.
-    # Riprendibile: le parti per tentativo in <offline_metrics_dir>/parts restano.
+    # Riprendibile: le parti per tentativo in <offline_metrics_dir>/parts/<id dei parametri> restano.
     input:
         sampling_done = config["sampling_done_file"],
     output:
@@ -154,11 +154,14 @@ rule filtering:
         filtering = directory(config["filtering_output_dir"]),
         filtered_models = directory(config["filtered_output_dir"]),
     params:
-        population_sigma_min = _filter_param("population_sigma_min"),
+        population_sector_sigma_min = _filter_param("population_sector_sigma_min"),
+        population_min_sectors = _filter_param("population_min_sectors"),
         position_min_cells = _filter_param("position_min_cells"),
         position_min_contexts = _filter_param("position_min_contexts"),
         position_sd_min_um = _filter_param("position_sd_min_um"),
         fragmentation_sigma_min = _filter_param("fragmentation_sigma_min"),
+        shape_min_contexts = _filter_param("shape_min_contexts"),
+        shape_sigma_min = _filter_param("shape_sigma_min"),
         output_dir = config["filtering_output_dir"],
         filtered_output_dir = config["filtered_output_dir"],
         mutated_models_pool = config["selected_pool_dir"],
@@ -169,11 +172,14 @@ rule filtering:
         export OUTPUT_DIR="{params.output_dir}" && \
         export MAIN_DIR="{params.sampling_dir}" && \
         export OFFLINE_METRICS_DIR="{params.offline_metrics_dir}" && \
-        export POPULATION_SIGMA_MIN="{params.population_sigma_min}" && \
+        export POPULATION_SECTOR_SIGMA_MIN="{params.population_sector_sigma_min}" && \
+        export POPULATION_MIN_SECTORS="{params.population_min_sectors}" && \
         export POSITION_MIN_CELLS="{params.position_min_cells}" && \
         export POSITION_MIN_CONTEXTS="{params.position_min_contexts}" && \
         export POSITION_SD_MIN_UM="{params.position_sd_min_um}" && \
         export FRAGMENTATION_SIGMA_MIN="{params.fragmentation_sigma_min}" && \
+        export SHAPE_MIN_CONTEXTS="{params.shape_min_contexts}" && \
+        export SHAPE_SIGMA_MIN="{params.shape_sigma_min}" && \
         export FILTERED_OUTPUT_DIR="{params.filtered_output_dir}" && \
         export MUTATED_BOOLEAN_MODELS_DIR="{params.mutated_models_pool}" && \
         jupyter nbconvert --to notebook --execute \

@@ -2,28 +2,35 @@
 offline_metrics.py
 ------------------
 Metriche dell'offline filtering (change offline-filter-spatial-metrics, disegno del
-2026-12-09). Due passi (design D1):
+2026-12-09, popolosita' a settori e forma del 2026-12-10). Due passi (design D1):
 
   compute    lettura dello store dell'offline (output/sampling/store), una riga per
              simulazione:
                initial_cells   cellule al frame 0
                live_cells      cellule vive al frame finale (frame 36, t = 2160 min)
+               live_s0..live_s8  vive nei 9 settori (3x3) del dominio
                centroid_x_um   baricentro delle vive (um, 2 decimali); vuoto se 0 vive
                centroid_y_um
                aggregates      componenti connesse del grafo di contatto delle vive
                                (centri a distanza <= contact_um) con >= min_cells cellule
-             I 9 settori sono misurati solo per il controllo contro l'indice dello store.
-             Il risultato non dipende da nessuna soglia. Scrive <out>/parts/<tentativo>.csv.gz
-             (uno per tentativo, riprendibile), poi <out>/per_simulation.csv.gz e
+               elongation      1 - b^2/a^2 dell'ellisse delle cellule di questi aggregati,
+                               tutti insieme (4 decimali); vuoto senza aggregati
+             Vive e settori sono controllati contro l'indice dello store.
+             Il risultato non dipende da nessuna soglia. Scrive
+             <out>/parts/<id dei parametri>/<tentativo>.csv.gz (uno per tentativo,
+             riprendibile: D11), poi <out>/per_simulation.csv.gz e
              <out>/parameters.json.
 
   summarize  dalla tabella per simulazione (valori arrotondati, quelli rilasciati: D5)
-             le tre metriche per modello (D6), sigma con ddof = 0 sui contesti:
-               population     sigma di live/initial sui 215 contesti (estinte = 0)
+             le quattro metriche per modello (D6), sigma con ddof = 0 sui contesti:
+               population     per settore, sigma di live_sk/(initial/9) sui 215 contesti
+                              (estinte = 0); passa con abbastanza settori sopra soglia
                position       standard distance sqrt(sx^2 + sy^2) dei baricentri di
                               contesto, solo sui contesti con mean_r live >= minimo;
                               non valutabile se questi contesti sono meno del minimo
                fragmentation  sigma del numero di aggregati sui 215 contesti (estinte = 0)
+               shape          sigma di elongation sui contesti con almeno un aggregato;
+                              non valutabile se questi contesti sono meno del minimo
              Passa se valore >= soglia; recommended = OR, golden = AND.
 
 Nessuna operazione casuale: output identico byte per byte fra esecuzioni e con
@@ -34,6 +41,7 @@ import argparse
 import csv
 import glob
 import gzip
+import hashlib
 import json
 import os
 import sys
@@ -45,7 +53,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from initial_positions import SECTOR_DOMAIN_HALF, SECTOR_GRID  # noqa: E402
 
-VERSION = "offline_metrics 2"
+VERSION = "offline_metrics 3"
 
 # --------------------------------------------------------------------------- costanti
 HALF = float(SECTOR_DOMAIN_HALF)      # 206 um
@@ -55,10 +63,12 @@ SIDE = 2 * HALF / GRID
 N_FRAMES = 37                         # frame 0..36, max_time 2160 min, ogni 60 min
 CONTACT_TOLERANCE = 1e-6              # relativa: una coppia a esattamente contact_um e' a contatto
 CENTROID_DECIMALS = 2                 # precisione dello store (D5)
+ELONGATION_DECIMALS = 4
 
 SECTOR_COLS = [f"s{k}" for k in range(N_SECTORS)]
-COLUMNS = ["subject", "context", "replicate", "initial_cells", "live_cells",
-           "centroid_x_um", "centroid_y_um", "aggregates"]
+LIVE_SECTOR_COLS = [f"live_s{k}" for k in range(N_SECTORS)]
+COLUMNS = (["subject", "context", "replicate", "initial_cells", "live_cells"] + LIVE_SECTOR_COLS
+           + ["centroid_x_um", "centroid_y_um", "aggregates", "elongation"])
 
 STORE_SUFFIX = ".jsonl.gz"
 INDEX_SUFFIX = ".index.csv"
@@ -84,7 +94,18 @@ def parameters(contact_um, min_cells):
             "n_frames": N_FRAMES, "live_phase_code": "a",
             "fragmentation_contact_um": contact_um, "fragmentation_min_cells": min_cells,
             "contact_tolerance_relative": CONTACT_TOLERANCE,
-            "centroid_decimals": CENTROID_DECIMALS}
+            "centroid_decimals": CENTROID_DECIMALS, "elongation_decimals": ELONGATION_DECIMALS}
+
+
+def parameters_text(contact_um, min_cells):
+    return json.dumps(parameters(contact_um, min_cells), indent=2) + "\n"
+
+
+def parts_path(out_dir, contact_um, min_cells):
+    """Cartella delle parti di questa misura (D11): versione e parametri diversi hanno
+    cartelle diverse, quindi una ripresa non riusa mai parti di un'altra misura."""
+    return os.path.join(out_dir, PARTS,
+                        hashlib.sha256(parameters_text(contact_um, min_cells).encode()).hexdigest()[:12])
 
 
 # --------------------------------------------------------------------------- misure
@@ -95,11 +116,12 @@ def sectors(x, y):
 
 
 def aggregates(x, y, contact_um, min_cells):
-    """Numero di componenti connesse del grafo di contatto (centri a distanza
-    <= contact_um, tolleranza relativa CONTACT_TOLERANCE) con almeno min_cells cellule."""
+    """Componenti connesse del grafo di contatto (centri a distanza <= contact_um,
+    tolleranza relativa CONTACT_TOLERANCE) con almeno min_cells cellule: quante sono e
+    quali cellule ne fanno parte (maschera)."""
     n = len(x)
     if n < min_cells:
-        return 0
+        return 0, np.zeros(n, bool)
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
     from scipy.spatial import cKDTree
@@ -107,7 +129,19 @@ def aggregates(x, y, contact_um, min_cells):
                                                          output_type="ndarray")
     g = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n))
     _, labels = connected_components(g, directed=False)
-    return int((np.bincount(labels) >= min_cells).sum())
+    counted = np.bincount(labels) >= min_cells
+    return int(counted.sum()), counted[labels]
+
+
+def elongation(x, y):
+    """1 - b^2/a^2, con a^2 e b^2 autovalori maggiore e minore della covarianza delle
+    posizioni: 0 = rotonda, vicino a 1 = una linea. Forma chiusa per la matrice 2x2."""
+    dx, dy = x - x.mean(), y - y.mean()
+    sxx, syy, sxy = (dx * dx).mean(), (dy * dy).mean(), (dx * dy).mean()
+    t, d = sxx + syy, np.sqrt((sxx - syy) ** 2 + 4 * sxy ** 2)
+    if not t > 0:
+        raise MetricsError("elongation: cellule tutte nello stesso punto")
+    return 2 * d / (t + d)
 
 
 def _fmt(v, nd):
@@ -135,12 +169,18 @@ def measure_record(rec, contact_um, min_cells):
     if len(frames) != N_FRAMES:          # meno frame del previsto: estinta al frame finale
         x, y = x[:0], y[:0]
     n = len(x)
+    final_sec = sectors(x, y) if n else np.zeros(N_SECTORS, int)
+    n_agg, member = aggregates(x, y, contact_um, min_cells)
+    try:
+        elong = elongation(x[member], y[member]) if n_agg else None
+    except MetricsError as e:
+        raise MetricsError(f"{job}: {e}")
     cx = cy = None
     if n >= 1:
         cx, cy = x.mean(), y.mean()
-    row = [str(s), str(c), str(r), str(initial), str(n),
-           _fmt(cx, CENTROID_DECIMALS), _fmt(cy, CENTROID_DECIMALS),
-           str(aggregates(x, y, contact_um, min_cells))]
+    row = ([str(s), str(c), str(r), str(initial), str(n)] + [str(v) for v in final_sec]
+           + [_fmt(cx, CENTROID_DECIMALS), _fmt(cy, CENTROID_DECIMALS), str(n_agg),
+              _fmt(elong, ELONGATION_DECIMALS)])
     return (s, c, r), last_live, last_sec, row
 
 
@@ -244,7 +284,7 @@ def merge_parts(parts_dir, names, out_csv, expected):
 def compute(store_dir, out_dir, expected, contact_um, min_cells, workers=16, names=None, log=print):
     contact_um, min_cells = check_measurement_params(contact_um, min_cells)
     names = attempt_names(store_dir) if names is None else list(names)
-    parts_dir = os.path.join(out_dir, PARTS)
+    parts_dir = parts_path(out_dir, contact_um, min_cells)
     os.makedirs(parts_dir, exist_ok=True)
     todo = [n for n in names if not os.path.exists(os.path.join(parts_dir, n + ".csv.gz"))]
     log(f"[offline_metrics] tentativi {len(names)}, da misurare {len(todo)}")
@@ -255,23 +295,23 @@ def compute(store_dir, out_dir, expected, contact_um, min_cells, workers=16, nam
     n_rows = merge_parts(parts_dir, names, os.path.join(out_dir, PER_SIMULATION), expected)
     tmp = os.path.join(out_dir, PARAMETERS + ".tmp")
     with open(tmp, "w") as f:
-        json.dump(parameters(contact_um, min_cells), f, indent=2)
-        f.write("\n")
+        f.write(parameters_text(contact_um, min_cells))
     os.replace(tmp, os.path.join(out_dir, PARAMETERS))
     log(f"[offline_metrics] {n_rows} simulazioni in {os.path.join(out_dir, PER_SIMULATION)}")
     return n_rows
 
 
 # --------------------------------------------------------------------------- summarize (D6)
-METRICS = ("population", "position", "fragmentation")
-FILTER_KEYS = ("population_sigma_min", "position_min_cells", "position_min_contexts",
-               "position_sd_min_um", "fragmentation_sigma_min")
+METRICS = ("population", "position", "fragmentation", "shape")
+FILTER_KEYS = ("population_sector_sigma_min", "population_min_sectors", "position_min_cells",
+               "position_min_contexts", "position_sd_min_um", "fragmentation_sigma_min",
+               "shape_min_contexts", "shape_sigma_min")
 MEASUREMENT_KEYS = ("fragmentation_contact_um", "fragmentation_min_cells")
 VALUE_DECIMALS = 6
 
 
 def parse_filter_params(params):
-    """Le cinque chiavi del filtro sono obbligatorie: mancante, None o vuota -> errore
+    """Le chiavi del filtro sono obbligatorie: mancante, None o vuota -> errore
     che nomina la chiave."""
     out = {}
     for k in FILTER_KEYS:
@@ -284,6 +324,9 @@ def parse_filter_params(params):
             raise ValueError(f"offline_filter.{k} = {v!r}: serve un numero")
         if out[k] < 0:
             raise ValueError(f"offline_filter.{k} = {v!r}: serve un numero >= 0")
+    if out["population_min_sectors"] not in range(1, N_SECTORS + 1):
+        raise ValueError(f"offline_filter.population_min_sectors = {params['population_min_sectors']!r}: "
+                         f"serve un intero fra 1 e {N_SECTORS}")
     return out
 
 
@@ -303,14 +346,14 @@ def load_per_simulation(path):
         a = np.full((S, C, R), np.nan)
         a[key[:, 0], key[:, 1], key[:, 2]] = [float(r[j]) if r[j] != "" else np.nan for r in raw]
         data[col] = a
-    for col in ("initial_cells", "live_cells", "aggregates"):
+    for col in ["initial_cells", "live_cells", "aggregates"] + LIVE_SECTOR_COLS:
         if np.isnan(data[col]).any():
             raise MetricsError(f"{path}: {col} vuoto in qualche simulazione")
     return data
 
 
 def summarize(data, params):
-    """data: da load_per_simulation. params: le cinque chiavi del filtro (FILTER_KEYS).
+    """data: da load_per_simulation. params: le chiavi del filtro (FILTER_KEYS).
     -> dict con array per modello."""
     p = parse_filter_params(params)
     live, init, agg = data["live_cells"], data["initial_cells"], data["aggregates"]
@@ -323,7 +366,11 @@ def summarize(data, params):
     if (n0 <= 0).any():
         raise MetricsError(f"modello {np.flatnonzero(n0 <= 0)[0]}: initial_cells = 0")
 
-    population = (live / n0[:, None, None]).mean(2).std(1)
+    sec = np.stack([data[c] for c in LIVE_SECTOR_COLS], axis=-1)          # (S, C, R, 9)
+    if (sec.sum(-1) != live).any():
+        raise MetricsError("le vive dei 9 settori non sommano a live_cells in qualche simulazione")
+    population = (sec.mean(2) / (n0[:, None, None] / N_SECTORS)).std(1)   # (S, 9)
+    population_sectors = (population >= p["population_sector_sigma_min"]).sum(1)
     fragmentation = agg.mean(2).std(1)
 
     has = live >= 1
@@ -340,12 +387,26 @@ def summarize(data, params):
     for s in np.flatnonzero(evaluable):
         position[s] = np.sqrt(gx[s, ctx[s]].var() + gy[s, ctx[s]].var())
 
-    passes = {"population": population >= p["population_sigma_min"],
+    # Forma: contesti con almeno una replica con aggregati, media di queste repliche.
+    el = data["elongation"]
+    if (np.isnan(el) != (agg == 0)).any():
+        raise MetricsError("elongation vuota con aggregati, o presente senza aggregati")
+    n_el = (agg >= 1).sum(2)
+    ec = np.where(agg >= 1, el, 0.0).sum(2) / np.maximum(n_el, 1)
+    shape_evaluable = (n_el >= 1).sum(1) >= max(2, p["shape_min_contexts"])
+    shape = np.full(S, np.nan)
+    for s in np.flatnonzero(shape_evaluable):
+        shape[s] = ec[s, n_el[s] >= 1].std()
+
+    passes = {"population": population_sectors >= p["population_min_sectors"],
               "position": evaluable & (np.where(evaluable, position, -np.inf) >= p["position_sd_min_um"]),
-              "fragmentation": fragmentation >= p["fragmentation_sigma_min"]}
+              "fragmentation": fragmentation >= p["fragmentation_sigma_min"],
+              "shape": shape_evaluable & (np.where(shape_evaluable, shape, -np.inf) >= p["shape_sigma_min"])}
     return {"initial_cells": n0.astype(int), "population_sigma": population,
+            "population_sectors": population_sectors,
             "position_evaluable": evaluable, "position_sd_um": position,
-            "fragmentation_sigma": fragmentation, "pass": passes,
+            "fragmentation_sigma": fragmentation, "shape_evaluable": shape_evaluable,
+            "shape_sigma": shape, "pass": passes,
             "recommended": np.any([passes[m] for m in METRICS], 0),
             "golden": np.all([passes[m] for m in METRICS], 0),
             "params": p}
@@ -364,9 +425,11 @@ def _val(v):
     return "" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{float(v):.{VALUE_DECIMALS}f}"
 
 
-FINAL_POOL_COLUMNS = ["model_ID", "family", "model", "interface", "initial_condition", "initial_cells",
-                      "population_sigma", "position_evaluable", "position_sd_um", "fragmentation_sigma",
-                      "population_pass", "position_pass", "fragmentation_pass", "recommended", "golden"]
+FINAL_POOL_COLUMNS = (["model_ID", "family", "model", "interface", "initial_condition", "initial_cells"]
+                      + [f"population_sigma_s{k}" for k in range(N_SECTORS)]
+                      + ["population_sectors", "position_evaluable", "position_sd_um", "fragmentation_sigma",
+                         "shape_evaluable", "shape_sigma"]
+                      + [f"{m}_pass" for m in METRICS] + ["recommended", "golden"])
 
 
 def per_model_rows(summary, subjects):
@@ -377,9 +440,12 @@ def per_model_rows(summary, subjects):
     rows = []
     for s, subj in enumerate(subjects):
         rows.append([s, subj["family"], subj["model"], subj["interface"], subj["initial_condition"],
-                     int(summary["initial_cells"][s]), _val(summary["population_sigma"][s]),
-                     bool(summary["position_evaluable"][s]), _val(summary["position_sd_um"][s]),
-                     _val(summary["fragmentation_sigma"][s])]
+                     int(summary["initial_cells"][s])]
+                    + [_val(v) for v in summary["population_sigma"][s]]
+                    + [int(summary["population_sectors"][s]),
+                       bool(summary["position_evaluable"][s]), _val(summary["position_sd_um"][s]),
+                       _val(summary["fragmentation_sigma"][s]),
+                       bool(summary["shape_evaluable"][s]), _val(summary["shape_sigma"][s])]
                     + [bool(summary["pass"][m][s]) for m in METRICS]
                     + [bool(summary["recommended"][s]), bool(summary["golden"][s])])
     return rows
@@ -393,7 +459,8 @@ def report(summary, subjects, measurement=None):
     for m in METRICS:
         others = np.any([P[o] for o in METRICS if o != m], 0)
         rep["metrics"][m] = {"pass": int(P[m].sum()), "pass_only_through_this": int((P[m] & ~others).sum())}
-    rep["metrics"]["position"]["not_evaluable"] = int((~summary["position_evaluable"]).sum())
+    for m in ("position", "shape"):
+        rep["metrics"][m]["not_evaluable"] = int((~summary[f"{m}_evaluable"]).sum())
     rep["recommended"] = int(summary["recommended"].sum())
     rep["golden"] = int(summary["golden"].sum())
     rep["by_family"] = {f: {"models": int((fam == f).sum()),
