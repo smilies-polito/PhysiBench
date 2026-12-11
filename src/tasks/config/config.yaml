@@ -392,6 +392,10 @@ EXTRACTION_HPC:
       remote_url: "smilies@hpc-legionlogin.polito.it"
       remote_base: "/home/smilies/smeriglio/PhysiBench_new_submission"
       max_chunks: 15
+    - name: rbardini
+      remote_url: "rbardini@hpc-legionlogin.polito.it"
+      remote_base: "/home/rbardini/smeriglio/PhysiBench_new_submission"
+      max_chunks: 15
 
 #--------------------------------------------------#
 # Filtering of models                              #
