@@ -152,7 +152,7 @@ def write_tables(out, rows, versions):
         f.write(f"Base graph of the distance cases: {base}\n\n")
         f.write("| " + " | ".join(header) + " |\n|" + "---|" * len(header) + "\n")
         for r in rows:
-            f.write("| " + " | ".join(str(x) for x in r) + " |\n")
+            f.write("| " + " | ".join(str(x).replace("|", "\\|") for x in r) + " |\n")
 
 
 def main():
