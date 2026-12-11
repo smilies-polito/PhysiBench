@@ -439,14 +439,16 @@ resource_characterization_csv: "../../output/resource_characterization/model_cha
 # Static distance measures                         #
 #--------------------------------------------------#
 static_distance_dir: "../../output/static_distances"
-STATIC_DISTANCE_NUM_PROCESSES: 32
-STATIC_DISTANCE_MAX_GRAPHS: -1 # -1 to use all graphs
-STATIC_DISTANCE_GW_RESTARTS: 5 # riavvii casuali per NetworkGW (problema non convesso)
-STATIC_DISTANCE_SEED: 42 # sottocampionamento e test di protocols_distance_static.py (prima era il default dello script)
-STATIC_DISTANCE_MEASURES:
-    - "DeltaCon"
-    - "IpsenMikhailov"
-    - "NetworkGW"
+static_distance_test_dir: "../../output/static_distances_test" # test su reti giocattolo (tabella per i supplementary)
+static_distance_partial_dir: "../../output/static_distances_partial" # blocchi di righe per riprendere un calcolo interrotto (fuori dall'output di snakemake)
+STATIC_DISTANCE_NUM_PROCESSES: 28
+STATIC_DISTANCE_MAX_PER_FAMILY: -1 # -1 = tutti i modelli; altrimenti sottocampione con seme per famiglia (prove)
+STATIC_DISTANCE_CONTROL_COPIES: 8 # copie con nodi permutati per ogni modello di riferimento (controllo)
+STATIC_DISTANCE_SEED: 42 # permutazioni del controllo e sottocampionamento
+STATIC_DISTANCE_MEASURES: # funzioni di libreria con parametri di default: netrd 0.3.0, POT 0.9.7
+    - "IpsenMikhailov"     # netrd, grafo non orientato senza segno (P|N)
+    - "PortraitDivergence" # netrd, grafo orientato senza segno, archi regolatore -> bersaglio
+    - "NetworkGW"          # POT ot.batch.solve_gromov_batch, vettore (P, N) per coppia ordinata di nodi
 
 
 #--------------------------------------------------#

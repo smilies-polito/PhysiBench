@@ -5,6 +5,7 @@ rule all:
     input:
         filtering = config["filtering_output_dir"],
         static_distances = config["static_distance_dir"],
+        static_distance_test = f'{config["static_distance_test_dir"]}/toy_results.csv',
         # Fino all'estrazione (change extraction-compact-storage): export e manifest
         # solo alla release, con `snakemake data_extraction_generate_manifest`.
         extraction = config["extraction_done_file"]

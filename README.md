@@ -60,7 +60,7 @@ The workflow consists of several key stages designed to generate and validate a 
 
 4. **Model Filtering** (rule `filtering`): Discards weakly informative models by analyzing their population-level responses in a set of evaluation functions across the sampled parameter space. Models are retained only if they demonstrate sufficient absolute and relative variability, evaluated via standard deviation and coefficient of variation thresholds.
 
-5. **Static Distance Validation** (rule `static_distances`): Quantifies the true structural diversity of the curated model collection by converting the Boolean rules into graph representations. It calculates pairwise global distance metrics—DeltaCon, Ipsen-Mikhailov, and network Gromov-Wasserstein—to ensure topological distinction.
+5. **Static Distance Validation** (rules `static_distances`, `structural_distance_test`): Converts each released model into its signed, directed regulatory graph and computes three library distances on every pair of models: Ipsen-Mikhailov (structure only), Portrait Divergence (structure and direction) and network Gromov-Wasserstein (structure, direction and sign). A control set of permuted reference models and a test on small networks with known arcs come with it.
 
 6. **Multiscale Simulation Extraction** (rule `data_extraction_hpc`): Executes the final, large-scale dataset generation across High-Performance Computing (HPC) resources. It runs a massive grid of parameterizations to extract and save precomputed, time-resolved simulation trajectories for downstream analysis.
 
@@ -93,7 +93,9 @@ The repository is organized as follows:
 │   │                           # replicate counts, distance matrices, selections, reports
 │   ├── sampling/               # Raw data (sensitivity analysis)
 │   ├── filtering/              # Statistics for the sampling step (sensitivity analysis)
-│   └── static_distances/       # Raw results and plots for the static distance measures
+│   ├── static_distances/       # Regulatory graphs, distance matrices, control set and figures
+│   ├── static_distances_partial/ # Row blocks of the distance matrices (resume)
+│   └── static_distances_test/  # Test on small networks (table for the supplementary materials)
 ├── singularity/
 │   └── container.def           # Definition file to build the Singularity container
 └── src/
@@ -187,7 +189,7 @@ Individual steps of the pipeline can be run using specific rule names:
 * `python workflow/scripts/seed_variation_check.py --container ../../remote_container.sif --model-dir <models dir> --model <model id>` (from `src/tasks`): run one protocol with the real simulator and several seeds, and check that different seeds give different simulations and that a seed above `2³¹ − 1` is refused. The fake simulator of the selection reproducibility test never reads the XML, so it cannot catch a seed the simulator ignores.
 * `snakemake -j<n> sampling`: extract sampling of multiscale simulation outputs from the pool of models. Note: this step is time-consuming.
 * `snakemake -j<n> filtering`: use the output of the sampling step to run the sensitivity analysis and filter the models pool.
-* `snakemake -j<n> static_distances`: compute structural diversity measures on the filtered pool.
+* `snakemake -j<n> static_distances`: compute the structural distances between the released models (`structural_distance_test` runs the test on small networks).
 * `snakemake -j<n> data_extraction_generate_manifest`: extract the multi-scale simulation dataset.
 
 
@@ -525,14 +527,33 @@ For each context the replicates are averaged; σ is the standard deviation acros
 **Config Hyperparameters**: the `offline_filter` block (thresholds and measurement) and the `dataset_selection` block. Every key is required. No step uses random numbers.
 
 ## 5. Static Distance Validation (`rule static_distances`)
-**Description**: Quantifies the true structural diversity of the curated model collection by converting the Boolean rules into graph representations. Calculates pairwise global distance metrics across models -- Ipsen-Mikhailov (undirected, OR-semantics), DeltaCon (union-of-names alignment with isolated-node padding), and network Gromov-Wasserstein (directed and signed, alignment-free) -- to ensure topological distinction.
-**Inputs**: `data/boolean_models/filtered`
-**Outputs**: `output/static_distances`
+**Description**: Measures the structural diversity of the released models. Each model becomes its regulatory graph (Richard 2019), computed from the logical rules of its `.bnd` without rewriting them (`regulatory_graph.py`): node j has a positive arc to node i if, in some state, switching j from 0 to 1 raises the value of the update function of i, and a negative arc if it lowers it; a regulator that does both has both arcs. The graph has exactly the nodes of the model. It is stored as two 0/1 matrices P and N, rows = targets, columns = regulators, self-regulation on the diagonal. Three library distances are computed on every pair of models, with the library's default parameters:
+- Ipsen-Mikhailov (`netrd` 0.3.0, `IpsenMikhailov`): undirected, unsigned graph, i and j connected if either regulates the other (P|N). Ignores direction and sign.
+- Portrait Divergence (`netrd` 0.3.0, `PortraitDivergence`, as implemented there): directed, unsigned graph, arcs regulator → target. Uses direction, ignores sign.
+- Network Gromov-Wasserstein (`POT` 0.9.7, `ot.batch.solve_gromov_batch`, loss `sqeuclidean`, `symmetric=False`): each ordered pair of nodes carries the vector (P, N), so direction and sign are both used. Value as returned by POT (one node coupling, local solver).
+
+No measure matches nodes by name. All three are deterministic. Library warnings are not silenced. The control set is the reference model of each family plus `STATIC_DISTANCE_CONTROL_COPIES` copies with node order permuted (seeded); its values are reported as they come out. Row blocks of the suite matrices are kept in `static_distance_partial_dir`, so an interrupted run resumes without recomputing them.
+
+The rule `structural_distance_test` runs the test on small networks with known signed, directed arcs: activation, inhibition, dual regulator, self-regulation, regulator without effect, arcs in both triangles of the matrix (the rule fails on any mismatch), and the response of each distance to a reversed arc, a changed sign, an added opposite sign and renamed nodes.
+
+**Inputs**: `data/boolean_models/benchmark_suite`, `data/reference_models`
+**Outputs**: `output/static_distances`:
+- `regulatory_graphs.csv`: one row per arc of every released model, columns `model`, `regulator`, `target`, `sign` (`+`/`-`); a dual regulator has two rows
+- `models.csv`: row order of the matrices (`index`, `model`, `family`, `nodes`, `arcs`, `dual_regulations`)
+- `distances_<IpsenMikhailov|PortraitDivergence|NetworkGW>.npy`: full symmetric matrices, zero diagonal; figures on any subset of models are made from these, by model id
+- `within_between.csv`: per set (suite, control) and measure, mean within-family and between-family distance and their ratio
+- `control/`: matrices, `models.csv` and `control_summary.csv` (largest reference-to-copy distance next to the mean and median within-family distance of the released models)
+- `figures/`: heatmaps ordered by family and within- versus between-family distributions with the ratio of means, for suite and control
+- `run_info.json`: library versions, seed, sizes, time
+
+`output/static_distances_test`: `toy_results.csv` and `toy_results.md` (case, expected, obtained, library versions), for the supplementary materials.
+
 **Config Hyperparameters**:
-- `STATIC_DISTANCE_NUM_PROCESSES`: 32
-- `STATIC_DISTANCE_MAX_GRAPHS`: -1 (uses all graphs)
-- `STATIC_DISTANCE_GW_RESTARTS`: 5 (random restarts for network Gromov-Wasserstein, a non-convex problem)
-- `STATIC_DISTANCE_MEASURES`: DeltaCon, IpsenMikhailov, NetworkGW
+- `STATIC_DISTANCE_NUM_PROCESSES`: 28
+- `STATIC_DISTANCE_MAX_PER_FAMILY`: -1 (all models; otherwise a seeded subsample per family, for tests)
+- `STATIC_DISTANCE_CONTROL_COPIES`: 8
+- `STATIC_DISTANCE_SEED`: 42 (control permutations and subsampling)
+- `STATIC_DISTANCE_MEASURES`: IpsenMikhailov, PortraitDivergence, NetworkGW
 
 ## 6. Multiscale Simulation Extraction (`rule data_extraction_hpc`)
 **Description**: Generates the dataset on the HPC for the 60 selected models: the first `extraction_number_of_contexts` contexts × 5 initial conditions × 3 replicates, i.e. 1,800,000 time-resolved trajectories with all 2,000 contexts. The chain is `reuse_test` (14 offline runs re-simulated through the extraction path, which must be identical) → `convert_sampling_to_dataset` (offline runs of the selected models, under their assigned condition, copied into the dataset) → `data_extraction_hpc` (simulates only what is missing) → `data_extraction_generate_manifest` (fails on missing or extra simulations).

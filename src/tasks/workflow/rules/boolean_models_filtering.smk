@@ -227,25 +227,50 @@ rule filtered_flattened:
         python workflow/scripts/make_benchmark_suite_flat.py {input.filtered_models} {output.filtered_models_flattened}
         """
 
-rule static_distances:
+rule structural_distance_test:
+    # Small networks with known signed, directed arcs: checks the regulatory graph
+    # (fails on any mismatch) and records the response of the three distances.
     input:
-        mutated_models = config["filtered_output_dir_flattened"]
+        script = "workflow/scripts/structural_distance_test.py",
+        graph = "workflow/scripts/regulatory_graph.py",
+        distances = "workflow/scripts/protocols_distance_static.py"
+    output:
+        csv = f'{config["static_distance_test_dir"]}/toy_results.csv',
+        md = f'{config["static_distance_test_dir"]}/toy_results.md'
+    params:
+        out_dir = config["static_distance_test_dir"]
+    shell:
+        """
+        OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+            python workflow/scripts/structural_distance_test.py --out {params.out_dir}
+        """
+
+rule static_distances:
+    # Structural distances between the released models (regulatory graph, three
+    # library distances), control set of permuted reference models, figures.
+    input:
+        released_models = config["filtered_output_dir"],
+        reference_models = config["source_boolean_models_dir"]
     output:
         static_distances_dir = directory(config["static_distance_dir"])
     params:
+        partial_dir = config["static_distance_partial_dir"],
         num_processes = config["STATIC_DISTANCE_NUM_PROCESSES"],
-        max_graphs = config["STATIC_DISTANCE_MAX_GRAPHS"],
-        gw_restarts = config["STATIC_DISTANCE_GW_RESTARTS"],
+        max_per_family = config["STATIC_DISTANCE_MAX_PER_FAMILY"],
+        control_copies = config["STATIC_DISTANCE_CONTROL_COPIES"],
         distance_types = config["STATIC_DISTANCE_MEASURES"],
         seed = config["STATIC_DISTANCE_SEED"],
     shell:
         """
+        OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
             python workflow/scripts/protocols_distance_static.py \
-                {input.mutated_models} \
-                {output.static_distances_dir} \
-                {params.num_processes} \
-                {params.max_graphs} \
-                {params.gw_restarts} \
-                {params.distance_types} \
-                --seed {params.seed}
+                --suite {input.released_models} \
+                --references {input.reference_models} \
+                --out {output.static_distances_dir} \
+                --partial {params.partial_dir} \
+                --processes {params.num_processes} \
+                --seed {params.seed} \
+                --copies {params.control_copies} \
+                --max-per-family {params.max_per_family} \
+                --measures {params.distance_types}
         """
