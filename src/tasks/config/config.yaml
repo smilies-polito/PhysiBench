@@ -4,7 +4,7 @@
 
 source_boolean_models_dir: "../../data/reference_models"
 # Pool finale della selezione (fase mutation: 57 interfacce x 35 = 1995 modelli): lo leggono le
-# rule sampling, filtering e resource_characterization. Sostituisce il vecchio
+# rule sampling, filtering e resource_characterization (mutation_counts.jsonl). Sostituisce il vecchio
 # mutated_boolean_models_dir (data/boolean_models/mutated, pool di settembre).
 selected_pool_dir: "../../data/boolean_models/selected_pool"
 # Numero di modelli del paper originale. Non piu' usato dalla selezione, che punta a
@@ -340,8 +340,12 @@ local_pool_sampling_signal_margin: 1800
 # chunk dura in mediana 0,6 h (famiglie veloci) e 0,8 h (lente, al massimo 4,4 h) per i
 # modelli che passano tutte le metriche. Chi supera il limite viene raccolto e
 # risottomesso solo per il resto.
-local_pool_extraction_time_limit: "02:30:00"
-local_pool_extraction_time_limit_slow: "09:00:00"
+# 2026-12-11 (utente): limiti ridotti da 2:30/9:00 a 2:00/6:00 per partire prima nei buchi
+# della coda. Dai 18 chunk misurati e dai tempi dell'offline: nessun chunk veloce supera
+# 1,5 h di calcolo utile; 4 modelli lenti per blocco vengono interrotti e ripresi.
+# Applicati anche ai job gia' in coda (scontrol update) lo stesso giorno.
+local_pool_extraction_time_limit: "02:00:00"
+local_pool_extraction_time_limit_slow: "06:00:00"
 local_pool_extraction_slow_families: ["prostate_cancer", "macrophage", "gastric_cancer"]
 local_pool_extraction_signal_margin: 1800
 
@@ -435,8 +439,10 @@ dataset_selection:
   min_common_contexts: 30            # contesti in comune perche' r sia definita
   outlier_z: 3.5                     # z modificato oltre cui un contesto e' un outlier
 
-# R1.2.a rebuttal (caratterizzazione strutturale del pool, tenuti vs scartati dall'offline filtering)
-resource_characterization_csv: "../../output/resource_characterization/model_characterization.csv"
+# R1.2.a rebuttal (change resource-characterization): struttura, regole cambiate rispetto
+# all'interfaccia madre, output offline; per famiglia e raccomandati vs nessuna metrica.
+resource_characterization_dir: "../../output/resource_characterization"
+RESOURCE_CHARACTERIZATION_NUM_PROCESSES: 4
 
 
 #--------------------------------------------------#

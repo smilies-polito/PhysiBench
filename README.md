@@ -58,11 +58,13 @@ The workflow consists of several key stages designed to generate and validate a 
 
 3. **Sensitivity Analysis & Sampling** (rule `sampling`): Conducts an off-line sensitivity evaluation by simulating the variant models across hundreds of biological contexts. This step uses the PhysiBoSS multiscale framework to evaluate each model under distinct combinations of stimulation and spatial parameters.
 
-4. **Model Filtering** (rule `filtering`): Discards weakly informative models by analyzing their population-level responses in a set of evaluation functions across the sampled parameter space. Models are retained only if they demonstrate sufficient absolute and relative variability, evaluated via standard deviation and coefficient of variation thresholds.
+4. **Offline Sensitivity Screening** (rules `offline_metrics`, `filtering`): Measures, on the offline simulations, four properties of the live cells at the final frame (population per sector, position, fragmentation, shape) and flags as recommended the models whose response varies enough across contexts for at least one of them. No model is removed: all 1,995 models are released with their metric values.
 
 5. **Static Distance Validation** (rules `static_distances`, `structural_distance_test`): Converts each released model into its signed, directed regulatory graph and computes three library distances on every pair of models: Ipsen-Mikhailov (structure only), Portrait Divergence (structure and direction) and network Gromov-Wasserstein (structure, direction and sign). A control set of permuted reference models and a test on small networks with known arcs come with it.
 
 6. **Multiscale Simulation Extraction** (rule `data_extraction_hpc`): Executes the final, large-scale dataset generation across High-Performance Computing (HPC) resources. It runs a massive grid of parameterizations to extract and save precomputed, time-resolved simulation trajectories for downstream analysis.
+
+7. **Resource Characterization** (rule `resource_characterization`): Describes the released suite: network size and node degrees, how the rules of each model differ from its parent interface model, and the offline outputs, per family and for recommended versus non-recommended models.
 
 <br>
 <br>
@@ -95,7 +97,8 @@ The repository is organized as follows:
 │   ├── filtering/              # Statistics for the sampling step (sensitivity analysis)
 │   ├── static_distances/       # Regulatory graphs, distance matrices, control set and figures
 │   ├── static_distances_partial/ # Row blocks of the distance matrices (resume)
-│   └── static_distances_test/  # Test on small networks (table for the supplementary materials)
+│   ├── static_distances_test/  # Test on small networks (table for the supplementary materials)
+│   └── resource_characterization/ # Descriptive tables and figures of the released suite (R1.2.a)
 ├── singularity/
 │   └── container.def           # Definition file to build the Singularity container
 └── src/
@@ -577,3 +580,25 @@ These rules apply to offline filtering (`rule sampling`) and to the extraction (
 - **Cell cap.** Offline and extraction stop a simulation above `OFFLINE_EXTRACTION_MAX_LIVE_CELLS` (20,000) live cells. A stopped simulation is kept. Its `run_info` (`data/run_info/run_info_<condition>_<context>_<replicate>.json`, and `stop` and `n_frames` in the manifest) records `stop: cell_cap` and the number of frames written, which is fewer than 37; missing frames are not padded. In offline its scores are NaN, and `output/sampling/cell_cap_report.csv` counts, per model, completed and stopped simulations.
 - **HPC directories of a chunk.** They are deleted once the HPC holds no cell file that is missing locally. With the chunk archive fetched, this needs no extra request; without it (job killed before its harvest), one request per chunk lists what is left. Otherwise they are kept and the client logs it.
 - **Completion files.** The two rules declare only `output/sampling.done` and `data/simulation_dataset/extraction.done` as outputs; the result directories are parameters. Snakemake therefore never removes results, after a failed rule or with `--rerun-incomplete`. A completion file is written last, only when nothing is missing or abandoned.
+
+## 7. Resource Characterization (`rule resource_characterization`)
+**Description**: Descriptive statistics of the 1,995 released models, with no statistical test and no randomness.
+- **Structure.** The regulatory graph of section 5 (`regulatory_graph.py`), with A = P | N: nodes, arcs (a regulator acting both ways on a target counts once), dual pairs, self-loops, and for every node the in-degree (number of regulators) and out-degree (number of targets).
+- **Rules.** `n_mutations` is the number of mutation operations applied along the lineage, as recorded by the generation step (`mutation_counts.jsonl`); it includes `randomize_parameter`, which changes no rule. Each rule is also compared with the same node of the parent interface model. A rule counts as changed only if its Boolean function differs: a rule is active when its value is non-zero (MaBoSS semantics). Exact steps: no rule in both models = unchanged, in one only = changed; same text without whitespace = unchanged; different essential variables (the regulators with an arc in the regulatory graph) = changed; same essential variables = all their states are compared, equal = rewritten (written differently, same function), otherwise changed; more than 22 essential variables = error. Added and removed nodes are counted apart. Rules may contain arithmetic operators, so no Boolean rewriting is used.
+- **Offline outputs.** Live cells at the final frame divided by the cells at frame 0, mean over the 3 replicates of each of the 215 offline-screening contexts (`output/offline_metrics/per_simulation.csv.gz`).
+- **Groups.** Recommended by offline screening (passes at least one metric) versus no metric passed (`recommended` in `output/filtering/final_pool.csv`).
+
+**Inputs**: `output/filtering/final_pool.csv`, `data/boolean_models/benchmark_suite` (and its manifest), `output/interface/<family>/models`, `data/boolean_models/selected_pool/mutation_counts.jsonl`, `output/offline_metrics/per_simulation.csv.gz`. The step stops, naming the model IDs, if a released model lacks any of them.
+**Outputs**: `output/resource_characterization`:
+- `models.csv`: one row per model (family, group, structure, degree summaries, rule counts, mutation count, offline output summaries)
+- `node_degrees.csv.gz`: one row per node of every model (in-degree, out-degree)
+- `offline_outputs.csv.gz`: one row per model and offline context (replicates, mean live/initial cells)
+- `summary.csv`: n, mean, std, min, quartiles, max of every per-model quantity, for the suite, per family, per group and per family × group
+- `figures/`: network size, node degrees, rule changes, offline outputs, recommended versus no metric (PDF and PNG)
+- `run_info.json`: inputs, counts, rule-comparison note, time, library versions
+
+**Config Hyperparameters**:
+- `resource_characterization_dir`: `../../output/resource_characterization`
+- `RESOURCE_CHARACTERIZATION_NUM_PROCESSES`: 4
+
+Run: `snakemake resource_characterization` (part of `rule all`).

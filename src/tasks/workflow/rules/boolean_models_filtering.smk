@@ -196,25 +196,38 @@ rule filtering:
         """
 
 rule resource_characterization:
-    # R1.2.a rebuttal letter (reviewer 1): dimensione rete, grado nodi,
-    # diversita' regole logiche, tenuti vs scartati dall'offline filtering,
-    # e -- via sampling_dir -- distribuzione degli output di simulazione
-    # per modello (vedi docstring dello script per i dettagli/limiti).
+    # Change resource-characterization (R1.2.a): structure (regulatory graph), rule changes
+    # against the parent interface model, offline outputs (live / initial cells on the 215
+    # contexts), per family and recommended vs no metric. Descriptive only, deterministic.
     input:
-        mutated_pool = config["selected_pool_dir"],
-        filtered_pool = config["filtered_output_dir"],
-        sampling_done = config["sampling_done_file"],
+        filtering = config["filtering_output_dir"],
+        suite = config["filtered_output_dir"],
+        interfaces = config["interface_output_dir"],
+        selected_pool = config["selected_pool_dir"],
+        offline_metrics = config["offline_metrics_dir"] + "/per_simulation.csv.gz",
+        script = "workflow/scripts/resource_characterization.py",
+        graph = "workflow/scripts/regulatory_graph.py"
     output:
-        csv = config["resource_characterization_csv"],
+        models = config["resource_characterization_dir"] + "/models.csv",
+        nodes = config["resource_characterization_dir"] + "/node_degrees.csv.gz",
+        outputs = config["resource_characterization_dir"] + "/offline_outputs.csv.gz",
+        summary = config["resource_characterization_dir"] + "/summary.csv",
+        figures = directory(config["resource_characterization_dir"] + "/figures"),
+        info = config["resource_characterization_dir"] + "/run_info.json"
     params:
-        sampling_dir = config["sampling_dir"],
+        out_dir = config["resource_characterization_dir"],
+        processes = config["RESOURCE_CHARACTERIZATION_NUM_PROCESSES"]
     shell:
         """
-        python workflow/scripts/resource_characterization.py \
-            --mutated-pool "{input.mutated_pool}" \
-            --filtered-pool "{input.filtered_pool}" \
-            --sampling-dir "{params.sampling_dir}" \
-            --output-csv "{output.csv}"
+        OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/resource_characterization.py \
+            --final-pool "{input.filtering}/final_pool.csv" \
+            --suite "{input.suite}" \
+            --manifest "{input.suite}/variant_models_manifest.json" \
+            --interface-dir "{input.interfaces}" \
+            --mutation-counts "{input.selected_pool}/mutation_counts.jsonl" \
+            --offline-metrics "{input.offline_metrics}" \
+            --out "{params.out_dir}" \
+            --processes {params.processes}
         """
 
 rule filtered_flattened:
