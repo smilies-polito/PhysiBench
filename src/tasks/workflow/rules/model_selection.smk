@@ -36,6 +36,34 @@ rule interface_assignment:
         SEL_SCRIPT + " interface-assignment " + SEL_CONFIG
 
 
+# Cosa cambia l'assegnazione dell'interfaccia (change interface-effect-quantification, R3.3.a):
+# A) grafo regolatorio del modello sorgente contro quello con interfaccia, per le 57 interfacce
+# (archi tolti al nodo di input, nessun altro cambiamento); B) distanze sui 48 protocolli della
+# fase 1 fra le interfacce della stessa famiglia, con la distanza della selezione usata com'e'.
+# Solo lettura di output/interface; nessuna simulazione, nessuna casualita'.
+rule interface_effect:
+    input:
+        done = f"{INTERFACE_DIR}/done.json",
+        assignment = f"{INTERFACE_DIR}/interface_assignment.jsonl",
+        script = "workflow/scripts/interface_effect.py",
+        graph = "workflow/scripts/regulatory_graph.py",
+        distance = "workflow/scripts/selection_maxmin.py",
+    output:
+        input_cut = config["interface_effect_dir"] + "/input_cut.csv",
+        distances = config["interface_effect_dir"] + "/interface_distances.csv",
+        pairs = config["interface_effect_dir"] + "/interface_pairs.csv.gz",
+        figure = config["interface_effect_dir"] + "/figure_interface_distances.pdf",
+        run_info = config["interface_effect_dir"] + "/run_info.json",
+    params:
+        reference_dir = config["source_boolean_models_dir"],
+        out = config["interface_effect_dir"],
+    shell:
+        """
+        OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/interface_effect.py \
+            --interface-dir "{INTERFACE_DIR}" --reference-dir "{params.reference_dir}" --out "{params.out}"
+        """
+
+
 rule mutation_selection:
     input:
         interface_done = f"{INTERFACE_DIR}/done.json",

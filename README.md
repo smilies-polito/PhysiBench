@@ -66,6 +66,8 @@ The workflow consists of several key stages designed to generate and validate a 
 
 7. **Resource Characterization** (rule `resource_characterization`): Describes the released suite: network size and node degrees, how the rules of each model differ from its parent interface model, and the offline outputs, per family and for recommended versus non-recommended models.
 
+8. **Interface Effect** (rule `interface_effect`): Measures what the interface assignment changes in each source model: the arcs removed at the input node, and the distances between interfaces of the same family on the 48 phase-1 protocols.
+
 <br>
 <br>
 <br>
@@ -98,7 +100,8 @@ The repository is organized as follows:
 │   ├── static_distances/       # Regulatory graphs, distance matrices, control set and figures
 │   ├── static_distances_partial/ # Row blocks of the distance matrices (resume)
 │   ├── static_distances_test/  # Test on small networks (table for the supplementary materials)
-│   └── resource_characterization/ # Descriptive tables and figures of the released suite (R1.2.a)
+│   ├── resource_characterization/ # Descriptive tables and figures of the released suite (R1.2.a)
+│   └── interface_effect/       # What the interface assignment changes (R3.3.a)
 ├── singularity/
 │   └── container.def           # Definition file to build the Singularity container
 └── src/
@@ -602,3 +605,22 @@ These rules apply to offline filtering (`rule sampling`) and to the extraction (
 - `RESOURCE_CHARACTERIZATION_NUM_PROCESSES`: 4
 
 Run: `snakemake resource_characterization` (part of `rule all`).
+
+## 8. Interface Effect (`rule interface_effect`)
+**Description**: What the interface assignment changes in each source model, with no randomness. Assigning an interface renames the four role nodes and sets the input rule to itself (`input_sub = input_sub`) so that the simulator can set its value from the substrate. The arcs that entered the input node are therefore removed. Nothing else in the network changes.
+- **Structure (57 parent interfaces).** The regulatory graph of section 5 of the source reference model is compared with that of the interface model, arc by arc, after renaming the four source nodes as in `interface_assignment.jsonl`. Arcs carry their sign: a regulator acting both ways on a target gives two arcs. For each interface: arcs entering the input node before the assignment, regulators of the input node, arcs removed, arcs added (the self-regulation of the input), and arcs removed or added elsewhere.
+- **Behaviour (per family).** Pairwise distances between the interface candidates of the same source network on the 48 phase-1 protocols, with the distance of the batch max-min selection used as it is (square root of the energy distance between replicate signatures). The candidates are the selection pool: complete candidates in draw order, the rows of `output/interface/<family>/D.npy`. A fixed set of pairs (first, last, kept interfaces) is recomputed from the signatures and must match `D.npy`. Families whose interfaces were all taken (macrophage) are computed from their phase-1 signatures with the same function. `tnf_cell_fate` has one interface and no distance. The kept interfaces are marked. No other reference scale is included.
+
+**Inputs**: `output/interface/interface_assignment.jsonl`, `output/interface/<family>/models`, `D.npy`, `kept.json` and `sim/` (states and counts), `data/reference_models/<family>/<family>.bnd|.cfg`. The step stops, naming the interface, if a model or record is missing.
+**Outputs**: `output/interface_effect`:
+- `input_cut.csv`: one row per interface (role source nodes, reused or drawn, arc counts, removed and added arcs)
+- `interface_distances.csv`: one row per family (candidates, pairs, min, quartiles and max of the distances, for all pairs and for the pairs of kept interfaces)
+- `interface_pairs.csv.gz`: one row per pair of candidates (family, the two IDs, both kept, distance)
+- `figure_interface_distances.pdf|png`: distances per family, kept pairs marked
+- `run_info.json`: inputs with sha256, check of the recomputed distances, library versions
+
+**Config Hyperparameters**:
+- `interface_effect_dir`: `../../output/interface_effect`
+
+Run: `snakemake interface_effect` (part of `rule all`). The same command, from `src/tasks`, without Snakemake:
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/interface_effect.py --interface-dir "../../output/interface" --reference-dir "../../data/reference_models" --out "../../output/interface_effect"`

@@ -443,6 +443,9 @@ dataset_selection:
 # all'interfaccia madre, output offline; per famiglia e raccomandati vs nessuna metrica.
 resource_characterization_dir: "../../output/resource_characterization"
 RESOURCE_CHARACTERIZATION_NUM_PROCESSES: 4
+# R3.3.a rebuttal (change interface-effect-quantification): archi tolti al nodo di input dalle
+# 57 interfacce e distanze fra interfacce della stessa famiglia sui 48 protocolli della fase 1.
+interface_effect_dir: "../../output/interface_effect"
 
 
 #--------------------------------------------------#
