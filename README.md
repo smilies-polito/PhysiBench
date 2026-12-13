@@ -98,6 +98,7 @@ The repository is organized as follows:
 │   ├── sampling/               # Raw data (sensitivity analysis)
 │   ├── filtering/              # Statistics for the sampling step (sensitivity analysis)
 │   ├── static_distances/       # Regulatory graphs, distance matrices, control set and figures
+│   ├── static_distances_subsets/ # The same figures on the recommended and the dataset models
 │   ├── static_distances_partial/ # Row blocks of the distance matrices (resume)
 │   ├── static_distances_test/  # Test on small networks (table for the supplementary materials)
 │   ├── resource_characterization/ # Descriptive tables and figures of the released suite (R1.2.a)
@@ -560,6 +561,10 @@ The rule `structural_distance_test` runs the test on small networks with known s
 - `STATIC_DISTANCE_CONTROL_COPIES`: 8
 - `STATIC_DISTANCE_SEED`: 42 (control permutations and subsampling)
 - `STATIC_DISTANCE_MEASURES`: IpsenMikhailov, PortraitDivergence, NetworkGW
+
+**Subsets** (`rule structural_distance_subsets`): the same heatmaps and within/between-family distributions, with the ratio of means, for the 944 models recommended by offline screening (`final_pool.csv`) and the 60 models of the trajectory dataset (`model_selection.json`). The values are read from the saved matrices: no distance is recomputed, and the suite rows of the table equal `within_between.csv`. The step stops, naming the models, if a model of a subset is not in the matrices.
+`output/static_distances_subsets`: `within_between_subsets.csv` (suite, recommended, dataset × three distances: pairs, means, ratio), `subset_models.csv` (subset, row in the full matrix, model, family), `figures/<subset>_heatmaps.png`, `figures/<subset>_within_between.png`, `run_info.json`. Config key: `static_distance_subsets_dir`. Run: `snakemake structural_distance_subsets` (part of `rule all`), or from `src/tasks`:
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/structural_distance_subsets.py --static-dir "../../output/static_distances" --final-pool "../../output/filtering/final_pool.csv" --selection "../../output/filtering/model_selection.json" --out "../../output/static_distances_subsets"`
 
 ## 6. Multiscale Simulation Extraction (`rule data_extraction_hpc`)
 **Description**: Generates the dataset on the HPC for the 60 selected models: the first `extraction_number_of_contexts` contexts × 5 initial conditions × 3 replicates, i.e. 1,800,000 time-resolved trajectories with all 2,000 contexts. The chain is `reuse_test` (14 offline runs re-simulated through the extraction path, which must be identical) → `convert_sampling_to_dataset` (offline runs of the selected models, under their assigned condition, copied into the dataset) → `data_extraction_hpc` (simulates only what is missing) → `data_extraction_generate_manifest` (fails on missing or extra simulations).

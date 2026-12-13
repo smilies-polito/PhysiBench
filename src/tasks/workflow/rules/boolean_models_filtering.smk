@@ -287,3 +287,26 @@ rule static_distances:
                 --max-per-family {params.max_per_family} \
                 --measures {params.distance_types}
         """
+
+rule structural_distance_subsets:
+    # Change structural-distance-subset-figures: the same heatmaps and within/between-family
+    # figures as for the suite, on the 944 recommended and the 60 dataset models, read from
+    # the saved matrices (no distance recomputed). No randomness.
+    input:
+        static = config["static_distance_dir"],
+        final_pool = config["filtering_output_dir"] + "/final_pool.csv",
+        selection = config["filtering_output_dir"] + "/model_selection.json",
+        script = "workflow/scripts/structural_distance_subsets.py",
+        figures = "workflow/scripts/protocols_distance_static.py",
+    output:
+        table = config["static_distance_subsets_dir"] + "/within_between_subsets.csv",
+        models = config["static_distance_subsets_dir"] + "/subset_models.csv",
+        run_info = config["static_distance_subsets_dir"] + "/run_info.json",
+    params:
+        out = config["static_distance_subsets_dir"],
+    shell:
+        """
+        OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/structural_distance_subsets.py \
+            --static-dir "{input.static}" --final-pool "{input.final_pool}" \
+            --selection "{input.selection}" --out "{params.out}"
+        """

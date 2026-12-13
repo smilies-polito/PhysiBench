@@ -452,6 +452,8 @@ interface_effect_dir: "../../output/interface_effect"
 # Static distance measures                         #
 #--------------------------------------------------#
 static_distance_dir: "../../output/static_distances"
+# Change structural-distance-subset-figures: figure e rapporti sui 944 raccomandati e sui 60.
+static_distance_subsets_dir: "../../output/static_distances_subsets"
 static_distance_test_dir: "../../output/static_distances_test" # test su reti giocattolo (tabella per i supplementary)
 static_distance_partial_dir: "../../output/static_distances_partial" # blocchi di righe per riprendere un calcolo interrotto (fuori dall'output di snakemake)
 STATIC_DISTANCE_NUM_PROCESSES: 28
