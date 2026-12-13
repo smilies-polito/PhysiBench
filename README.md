@@ -97,6 +97,7 @@ The repository is organized as follows:
 │   │                           # replicate counts, distance matrices, selections, reports
 │   ├── sampling/               # Raw data (sensitivity analysis)
 │   ├── filtering/              # Statistics for the sampling step (sensitivity analysis)
+│   ├── filtering_figures/      # Supplementary figure of the screening thresholds
 │   ├── static_distances/       # Regulatory graphs, distance matrices, control set and figures
 │   ├── static_distances_subsets/ # The same figures on the recommended and the dataset models
 │   ├── static_distances_partial/ # Row blocks of the distance matrices (resume)
@@ -529,6 +530,7 @@ For each context the replicates are averaged; σ is the standard deviation acros
 - `output/offline_metrics`: `per_simulation.csv.gz` (one row per simulation) and `parameters.json`
 - `output/filtering`: `final_pool.csv` (one row per model), `recommended_models.csv`, `all_metrics_models.csv`, `offline_filter_report.json`
 - `output/filtering/model_selection.json`: for each dataset model, `reference_model`, `variant_ID`, `model_ID`, `selection_metric`, `selection_criterion` (`standard_deviation` or `outlier_strength`) and `selection_score`; `model_selection_report.json` says how each list was filled
+- `output/filtering_figures` (`rule screening_threshold_figure`, supplementary figure S2): `supp_thresholds.pdf|png`, the distribution of each of the four metrics with its threshold (values above the 99th percentile left out of the range), and `supp_thresholds_table.csv` (panel, rule, unit, evaluable, pass, shown, above the 99th percentile, the percentile). Made only from `final_pool.csv` and `offline_filter_report.json`: thresholds and counts are read from the report, and the step stops if the pass counts recomputed from `final_pool.csv` differ. It does not rerun `filtering`. Command, from `src/tasks`: `python workflow/scripts/screening_threshold_figure.py --final-pool "../../output/filtering/final_pool.csv" --report "../../output/filtering/offline_filter_report.json" --out "../../output/filtering_figures"`
 - `data/boolean_models/benchmark_suite`: the model files and their manifest
 
 **Config Hyperparameters**: the `offline_filter` block (thresholds and measurement) and the `dataset_selection` block. Every key is required. No step uses random numbers.

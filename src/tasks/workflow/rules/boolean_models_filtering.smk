@@ -195,6 +195,27 @@ rule filtering:
         workflow/scripts/sensitivity_analysis.ipynb
         """
 
+rule screening_threshold_figure:
+    # Change screening-threshold-figure: supplementary figure of the four offline-screening
+    # metrics with their thresholds, from the released outputs of rule filtering only (no
+    # rerun of filtering). Thresholds and counts read from the report, counts checked
+    # against final_pool.csv. No randomness.
+    input:
+        filtering = config["filtering_output_dir"],
+        script = "workflow/scripts/screening_threshold_figure.py",
+    output:
+        pdf = config["filtering_figures_dir"] + "/supp_thresholds.pdf",
+        png = config["filtering_figures_dir"] + "/supp_thresholds.png",
+        table = config["filtering_figures_dir"] + "/supp_thresholds_table.csv",
+    params:
+        out = config["filtering_figures_dir"],
+    shell:
+        """
+        python workflow/scripts/screening_threshold_figure.py \
+            --final-pool "{input.filtering}/final_pool.csv" \
+            --report "{input.filtering}/offline_filter_report.json" --out "{params.out}"
+        """
+
 rule resource_characterization:
     # Change resource-characterization (R1.2.a): structure (regulatory graph), rule changes
     # against the parent interface model, offline outputs (live / initial cells on the 215

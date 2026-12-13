@@ -4,6 +4,7 @@ configfile: "config/config.yaml"
 rule all:
     input:
         filtering = config["filtering_output_dir"],
+        screening_threshold_figure = config["filtering_figures_dir"] + "/supp_thresholds_table.csv",
         static_distances = config["static_distance_dir"],
         static_distance_test = f'{config["static_distance_test_dir"]}/toy_results.csv',
         static_distance_subsets = config["static_distance_subsets_dir"] + "/within_between_subsets.csv",

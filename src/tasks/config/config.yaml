@@ -405,6 +405,8 @@ EXTRACTION_HPC:
 # Filtering of models                              #
 #--------------------------------------------------#
 filtering_output_dir: "../../output/filtering" # Store there filtering related
+# Change screening-threshold-figure: figura delle soglie (supplementari, S2).
+filtering_figures_dir: "../../output/filtering_figures"
 filtered_output_dir: "../../data/boolean_models/benchmark_suite" # Store the final, filtered dataset and a manifest file
 filtered_output_dir_flattened: "../../data/boolean_models/filtered"
 # Metriche dell'offline filtering (change offline-filter-spatial-metrics, 2026-12-09):
