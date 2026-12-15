@@ -1,19 +1,19 @@
 """
 seed_variation_check.py
 -----------------------
-Controllo con il simulatore VERO (change three-replicates-kcenter-clustering, spec
-replicate-count, "Replicate seeds are fixed in advance and recorded"): seed diversi
-nel range [0, 2^31 - 1] devono dare simulazioni diverse, e un seed >= 2^31 deve
-essere rifiutato prima che parta qualsiasi simulazione.
+Check with the REAL simulator (change three-replicates-kcenter-clustering, spec
+replicate-count, "Replicate seeds are fixed in advance and recorded"): different seeds
+in the range [0, 2^31 - 1] must give different simulations, and a seed >= 2^31 must
+be refused before any simulation starts.
 
-Perche' serve: la run del 2026-11-07 usava seed fino a 2^32 - 1; PhysiCell li legge
-come int con pugixml as_int(), che satura a 2^31 - 1, e circa meta' delle ripetizioni
-erano la stessa simulazione. Il test di riproducibilita' usa un simulatore finto che
-non legge l'XML, quindi non poteva accorgersene.
+Why it is needed: the 2026-11-07 run used seeds up to 2^32 - 1. PhysiCell reads them
+as int with pugixml as_int(), which saturates at 2^31 - 1, and about half of the replicates
+were the same simulation. The reproducibility test uses a fake simulator that does
+not read the XML, so it could not notice this.
 
-Usa lo stesso percorso del worker del clustering (prepare_isolated_job ->
-run_isolated_simulation -> classificazione -> postprocess.py -> conteggi), con
-max_time ridotto. Da eseguire da src/tasks:
+It uses the same path as the clustering worker (prepare_isolated_job ->
+run_isolated_simulation -> classification -> postprocess.py -> counts), with a
+reduced max_time. Run it from src/tasks:
 
   python workflow/scripts/seed_variation_check.py --container ../../remote_container.sif \
       --model-dir ../../output/interface/cell_cycle/models --model cell_cycle__I031 --protocol 9 \
@@ -44,8 +44,8 @@ def run_one(job_dir, model, protocol, sim_params, pool_path, seed, container, ru
     outcome, reason = rr.classify_simulation(job_dir, 0 if ok else 1, frames)
     if outcome != "ok":
         raise RuntimeError(f"seed {seed}: {outcome} ({reason}), see {job_dir}")
-    # postprocess.py (hpc_setup_helper/tools) montato esplicitamente: in locale la home non e'
-    # visibile nel container
+    # postprocess.py (hpc_setup_helper/tools) is mounted explicitly: locally the home is not
+    # visible inside the container
     cmd = [runtime, "exec", "--cleanenv", "--env", "PYTHONNOUSERSITE=1", "--bind", f"{job_dir}:/mounted", "--bind", f"{tools}:/tools",
            container, "python3", "/tools/postprocess.py", "--job-dir", "/mounted", "--suffix", "SIM"]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -53,9 +53,9 @@ def run_one(job_dir, model, protocol, sim_params, pool_path, seed, container, ru
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Seed diversi -> simulazioni diverse (simulatore vero)")
+    ap = argparse.ArgumentParser(description="Different seeds -> different simulations (real simulator)")
     ap.add_argument("--container", required=True)
-    ap.add_argument("--model-dir", required=True, help="cartella con <model>.bnd/.cfg")
+    ap.add_argument("--model-dir", required=True, help="folder with <model>.bnd/.cfg")
     ap.add_argument("--model", required=True)
     ap.add_argument("--family", default=None)
     ap.add_argument("--protocol", type=int, default=0)
@@ -64,10 +64,10 @@ def main():
     ap.add_argument("--replicate-seed", type=int, required=True, help="REPLICATE_SEED del config")
     ap.add_argument("--max-time", type=int, default=360)
     ap.add_argument("--seeds", type=int, nargs="+", default=None,
-                    help="default: 1, 2 e i 3 seed del modello con --replicate-seed (due erano > INT_MAX prima della maschera)")
+                    help="default: 1, 2 and the 3 model seeds from --replicate-seed (two were > INT_MAX before the mask)")
     ap.add_argument("--postprocess-dir", default="../../hpc_setup_helper/tools",
-                    help="cartella che contiene postprocess.py")
-    ap.add_argument("--out", default=None, help="file JSON con i risultati")
+                    help="folder that contains postprocess.py")
+    ap.add_argument("--out", default=None, help="JSON file with the results")
     args = ap.parse_args()
 
     family = args.family or args.model.split("__")[0]
@@ -86,18 +86,18 @@ def main():
     os.makedirs(pool)
     os.symlink(os.path.abspath(args.model_dir), os.path.join(pool, family))
 
-    # 1. un seed fuori range viene rifiutato prima di qualsiasi simulazione
+    # 1. an out-of-range seed is refused before any simulation
     refused = False
     try:
         physiboss.LocalPhysiboss.prepare_isolated_job(os.path.join(tmp, "out_of_range"), model, protocol,
                                                       sim_params, pool, random_seed=2 ** 31)
     except ValueError as e:
         refused = True
-        print(f"seed 2^31 rifiutato: {e}")
+        print(f"seed 2^31 refused: {e}")
     if not refused:
         raise SystemExit("FAIL: seed 2^31 not refused")
 
-    # 2. seed diversi -> serie diverse
+    # 2. different seeds -> different series
     series = {}
     for s in seeds:
         series[s] = run_one(os.path.join(tmp, f"seed_{s}"), model, protocol, sim_params, pool, s,

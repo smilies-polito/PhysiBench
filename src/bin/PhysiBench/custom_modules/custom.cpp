@@ -129,9 +129,9 @@ void create_cell_types( void )
 	cell_defaults.functions.update_phenotype = phenotype_function; 
 	cell_defaults.functions.custom_cell_rule = custom_function; 
 	cell_defaults.functions.contact_function = contact_function; 
-	// Consumo binario della sostanza internalizzata dopo ogni chiamata a MaBoSS
-	// (vedi post_update_intracellular). L'input del mapping legge
-	// "intracellular input_sub" (accumulo dall'ultima chiamata / volume).
+	// Binary consumption of the internalized substance after each call to MaBoSS
+	// (see post_update_intracellular). The input of the mapping reads
+	// "intracellular input_sub" (accumulation since the last call / volume).
 	cell_defaults.functions.post_update_intracellular = post_update_intracellular; 
 	
 	/*
@@ -216,13 +216,13 @@ void contact_function( Cell* pMe, Phenotype& phenoMe , Cell* pOther, Phenotype& 
 
 void post_update_intracellular( Cell* pCell, Phenotype& phenotype, double dt )
 {
-	// Uptake e consumo binari: la cellula assorbe tutto il substrato del suo
-	// voxel (uptake_rate "pozzo" nell'XML), MaBoSS legge l'accumulo dall'ultima
-	// chiamata (segnale "intracellular input_sub"), e qui, subito dopo che gli
-	// output sono stati applicati, l'accumulo viene azzerato. PhysiCell non
-	// consuma mai da solo gli internalizzati (release notes 1.5.0); questo e'
-	// l'equivalente del "digest" di sample_projects/virus_macrophage, ridotto
-	// a un reset.
+	// Binary uptake and consumption: the cell absorbs all the substrate of its
+	// voxel ("sink" uptake_rate in the XML), MaBoSS reads the accumulation since the last
+	// call (signal "intracellular input_sub"), and here, right after the
+	// outputs have been applied, the accumulation is reset to zero. PhysiCell never
+	// consumes the internalized substances by itself (release notes 1.5.0); this is
+	// the equivalent of the "digest" of sample_projects/virus_macrophage, reduced
+	// to a reset.
 	static int nSub = microenvironment.find_density_index( "input_sub" );
 
 	phenotype.molecular.internalized_total_substrates[nSub] = 0.0;

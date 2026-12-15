@@ -1,15 +1,15 @@
 """
 selection_candidates.py
 ------------------------
-Candidati del clustering a due livelli (change two-level-signature-clustering,
+Candidates of the two-level clustering (change two-level-signature-clustering,
 spec structural-candidate-filter):
 
-- livello 1: interfacce di un modello di base il cui input raggiunge tutti e 3
-  gli output; conteggio esatto |V_b|, enumerazione completa quando |V_b| <= k,
-  altrimenti estrazione seedata con rifiuto, prefix-stable;
-- livello 2 (vedi sotto, draw_mutants): mutanti indipendenti dell'interfaccia.
+- level 1: interfaces of a base model whose input reaches all 3
+  outputs; exact count |V_b|, full enumeration when |V_b| <= k,
+  otherwise seeded draw with rejection, prefix-stable;
+- level 2 (see below, draw_mutants): independent mutants of the interface.
 
-Gira sul client (numpy disponibile), non sul nodo HPC.
+Runs on the client (numpy available), not on the HPC node.
 """
 
 import hashlib
@@ -24,18 +24,18 @@ from boolean_model_mutation import (BooleanModel, INPUT_ROLE, OUTPUT_ROLES,
                                     input_path, reachable_from, reached_outputs,
                                     regulatory_edges)
 
-ROLES = (INPUT_ROLE,) + OUTPUT_ROLES          # stesso ordine di make_generic()
+ROLES = (INPUT_ROLE,) + OUTPUT_ROLES          # same order as make_generic()
 RESERVED = {n for names in BooleanModel.INTERFACE_ALIASES.values() for n in names}
 
 
 def derived_seed(*parts):
-    """Seed intero a 64 bit, funzione fissa delle parti (es. INTERFACE_SEED, famiglia)."""
+    """64-bit integer seed, fixed function of the parts (e.g. INTERFACE_SEED, family)."""
     text = ":".join(str(p) for p in parts)
     return int(hashlib.sha256(text.encode()).hexdigest()[:16], 16)
 
 
 def load_reference(reference_dir, family):
-    """Il modello di riferimento della famiglia (<family>/<family>.bnd/.cfg)."""
+    """The reference model of the family (<family>/<family>.bnd/.cfg)."""
     model = BooleanModel()
     base = os.path.join(reference_dir, family, family)
     with open(base + ".bnd") as bnd, open(base + ".cfg") as cfg:
@@ -44,17 +44,17 @@ def load_reference(reference_dir, family):
 
 
 def reference_families(reference_dir):
-    """Le famiglie di riferimento (cartelle con <family>/<family>.bnd), in ordine alfabetico."""
+    """The reference families (folders with <family>/<family>.bnd), in alphabetical order."""
     return sorted(f for f in os.listdir(reference_dir)
                   if os.path.isfile(os.path.join(reference_dir, f, f + ".bnd")))
 
 
 class InterfaceSpace:
-    """Lo spazio delle interfacce di un modello di riferimento, con le regole di make_generic().
+    """The space of the interfaces of a reference model, with the rules of make_generic().
 
-    fixed: ruolo -> nodo gia' presente (nome o alias), riusato sempre.
-    free:  nodi non riservati, nell'ordine del modello: i ruoli non fissi li
-           prendono, distinti, in ordine input_sub, Survival, Apoptosis, NonACD.
+    fixed: role -> node already present (name or alias), always reused.
+    free:  non-reserved nodes, in the order of the model: the non-fixed roles take them,
+           distinct, in the order input_sub, Survival, Apoptosis, NonACD.
     """
 
     def __init__(self, model):
@@ -75,7 +75,7 @@ class InterfaceSpace:
         return self._reach[source]
 
     def outputs_reached(self, assignment):
-        """O(G) per l'assegnazione ruolo -> nodo sorgente, nei nomi dei ruoli."""
+        """O(G) for the assignment role -> source node, in the names of the roles."""
         r = self.reach(assignment[INPUT_ROLE])
         return {role for role in OUTPUT_ROLES if assignment[role] in r}
 
@@ -86,7 +86,7 @@ class InterfaceSpace:
         return [self.fixed[INPUT_ROLE]] if INPUT_ROLE in self.fixed else list(self.free)
 
     def count_valid(self):
-        """|V_b| esatto: per ogni input, disposizioni dei ruoli di output liberi dentro il suo reach."""
+        """Exact |V_b|: for each input, arrangements of the free output roles inside its reach."""
         open_outputs = [r for r in OUTPUT_ROLES if r not in self.fixed]
         fixed_outputs = [self.fixed[r] for r in OUTPUT_ROLES if r in self.fixed]
         total = 0
@@ -99,7 +99,7 @@ class InterfaceSpace:
         return total
 
     def enumerate_valid(self):
-        """Tutte le interfacce valide, in ordine canonico (ordine dei nodi nel modello)."""
+        """All the valid interfaces, in canonical order (order of the nodes in the model)."""
         open_outputs = [r for r in OUTPUT_ROLES if r not in self.fixed]
         out = []
         for i in self._inputs():
@@ -114,7 +114,7 @@ class InterfaceSpace:
         return out
 
     def random_assignment(self, rng):
-        """Un'estrazione come make_generic(): ogni ruolo libero, in ordine, un nodo libero non ancora usato."""
+        """A draw like make_generic(): each free role, in order, a free node not yet used."""
         a, used = dict(self.fixed), set()
         for role in ROLES:
             if role in a:
@@ -127,11 +127,11 @@ class InterfaceSpace:
 
 
 def draw_interfaces(model, family, m, k, interface_seed):
-    """Candidati interfaccia di una famiglia (spec structural-candidate-filter).
+    """Interface candidates of a family (spec structural-candidate-filter).
 
-    Ritorna un dict pronto per il JSON: seed, |V_b|, se tutte prese, e la lista
-    dei candidati con draw_index, assegnazione e O(G). Prefix-stable: con m
-    piu' grande i primi m restano gli stessi.
+    Returns a dict ready for JSON: seed, |V_b|, whether all were taken, and the list
+    of the candidates with draw_index, assignment and O(G). Prefix-stable: with a larger
+    m the first m stay the same.
     """
     space = InterfaceSpace(model)
     n_valid = space.count_valid()
@@ -172,7 +172,7 @@ def interface_id(family, draw_index):
 
 
 def build_generic(reference_model_loader, assignment):
-    """Il modello generico per un'assegnazione (make_generic con assignment esplicito)."""
+    """The generic model for an assignment (make_generic with explicit assignment)."""
     model = reference_model_loader()
     model.make_generic(assignment=assignment)
     return model
@@ -187,7 +187,7 @@ def write_json(path, payload):
 
 
 # ---------------------------------------------------------------------------
-# Livello 2: mutanti di un'interfaccia
+# Level 2: mutants of an interface
 # ---------------------------------------------------------------------------
 
 def mutant_id(interface, draw_index):
@@ -195,13 +195,13 @@ def mutant_id(interface, draw_index):
 
 
 def node_rules(model):
-    """{nodo: testo della regola (logic, rate_up, rate_down)}: base del confronto per V_mod."""
+    """{node: text of the rule (logic, rate_up, rate_down)}: basis of the comparison for V_mod."""
     return {name: tuple(e.export() if e is not None else None for e in (n.logic, n.up, n.down))
             for name, n in model.nodes.items()}
 
 
 def model_hash(model):
-    """Hash canonico: regole e stati iniziali ordinati per nodo, parametri ordinati."""
+    """Canonical hash: rules and initial states sorted by node, parameters sorted."""
     rules = sorted((name, r, str(model.nodes[name].value)) for name, r in node_rules(model).items())
     params = sorted((k, str(v.value)) for k, v in model.variables.items())
     return hashlib.sha256(json.dumps([rules, params]).encode()).hexdigest()
@@ -218,37 +218,37 @@ def load_model_files(base):
     return model
 
 
-FILTER_VERSION = 2          # 2 = confronto LOGICO delle regole (change budget-batch-maxmin-selection)
+FILTER_VERSION = 2          # 2 = LOGICAL comparison of the rules (change budget-batch-maxmin-selection)
 
 
 def draw_mutants(interface_base, interface, out_dir, m, mutation_seed, mutation_probs,
                  min_mutations, max_mutations, max_created_nodes, log=print, state=None, max_attempts=None,
                  canon_max_vars=None):
-    """Candidati mutanti di un'interfaccia (spec structural-candidate-filter).
+    """Mutant candidates of an interface (spec structural-candidate-filter).
 
-    interface_base: percorso senza estensione del .bnd/.cfg generico dell'interfaccia.
-    Ogni tentativo j e' indipendente: n e la sequenza delle mutazioni vengono da
-    seed = derived_seed(mutation_seed, interface, j), per random (n) e per
-    np.random (operatori, come in mutate()). I primi m tentativi accettati, in
-    ordine di j, sono i candidati: prefix-stable. I modelli accettati vengono
-    scritti in out_dir come <mutant id>.bnd/.cfg (un file gia' presente non si riscrive:
-    il contenuto e' lo stesso, il tentativo e' deterministico).
+    interface_base: path without extension of the generic .bnd/.cfg of the interface.
+    Each attempt j is independent: n and the sequence of the mutations come from
+    seed = derived_seed(mutation_seed, interface, j), for random (n) and for
+    np.random (operators, as in mutate()). The first m accepted attempts, in
+    order of j, are the candidates: prefix-stable. The accepted models are
+    written in out_dir as <mutant id>.bnd/.cfg (a file already present is not rewritten:
+    the content is the same, the attempt is deterministic).
 
-    state (change level2-campaign): il record di una chiamata precedente sulla stessa
-    interfaccia e con gli stessi parametri. L'estrazione riprende dal tentativo
-    state["attempts"] con seen = {hash del genitore} + hash accettati: i tentativi sono
-    indipendenti e il controllo dei duplicati vede solo gli accettati, quindi il risultato
-    e' identico a un'estrazione da zero della stessa lunghezza.
-    max_attempts: tetto ai tentativi di QUESTA chiamata. Se lo si raggiunge prima di m
-    accettati, il record ha exhausted = True e tiene gli accettati fin li'.
+    state (change level2-campaign): the record of a previous call on the same
+    interface and with the same parameters. The draw resumes from the attempt
+    state["attempts"] with seen = {hash of the parent} + accepted hashes: the attempts are
+    independent and the duplicate check sees only the accepted ones, so the result
+    is identical to a draw from scratch of the same length.
+    max_attempts: cap on the attempts of THIS call. If it is reached before m
+    are accepted, the record has exhausted = True and keeps the accepted ones up to there.
 
-    Filtro versione 2 (change budget-batch-maxmin-selection, spec structural-candidate-
-    filter): V_mod, duplicati e grafo usano la forma CANONICA delle regole (variabili
-    essenziali + tabella di verita' con la semantica di MaBoSS, bmm.node_canon), quindi
-    due regole logicamente uguali scritte in modo diverso contano come uguali. Una regola
-    con piu' di canon_max_vars variabili (default bmm.CANON_MAX_VARS) si confronta come
-    testo: il numero di questi nodi e' in canon_fallback. Uno stato salvato con un'altra
-    versione del filtro non si estende.
+    Filter version 2 (change budget-batch-maxmin-selection, spec structural-candidate-
+    filter): V_mod, duplicates and graph use the CANONICAL form of the rules (essential
+    variables + truth table with the MaBoSS semantics, bmm.node_canon), so
+    two logically equal rules written differently count as equal. A rule
+    with more than canon_max_vars variables (default bmm.CANON_MAX_VARS) is compared as
+    text: the number of these nodes is in canon_fallback. A state saved with another
+    version of the filter is not extended.
     """
     import numpy as np
     import tempfile
@@ -289,7 +289,7 @@ def draw_mutants(interface_base, interface, out_dir, m, mutation_seed, mutation_
             try:
                 n_added, counts = bmm.mutate(interface_base, tmp, n, 0, max_created_nodes)
                 child = load_model_files(os.path.join(tmp, "tmp_boolean_model"))
-            except Exception as e:                       # operatore non applicabile a questo modello
+            except Exception as e:                       # operator not applicable to this model
                 rejected["mutation_error"] += 1
                 log(f"[{interface}] attempt {attempt}: mutation error {type(e).__name__}: {e}")
                 attempt += 1

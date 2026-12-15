@@ -26,16 +26,16 @@ from scipy import stats
 
 # Helper function
 def load_alive_cells(output_path):
-    """Posizioni (x, y) delle cellule vive.
+    """Positions (x, y) of the alive cells.
 
-    cells[(1,2), :] e' (2, N): prima riga tutte le x, seconda tutte le y.
-    Serve la TRASPOSTA per ottenere le coppie (x, y) di ciascuna cellula.
-    Era .reshape(-1, 2), che su un (2, N) non traspone: appiattisce per riga e
-    accoppia elementi consecutivi, quindi restituiva coppie di ascisse e coppie
-    di ordinate di cellule diverse. Il numero di punti risultava comunque N,
-    per cui l'errore non si manifestava come crash o conteggio sbagliato, ma
-    tutte e otto le funzioni spaziali lavoravano su posizioni inesistenti.
-    Verificato contro il lettore pctk, che espone le colonne per nome.
+    cells[(1,2), :] is (2, N): the first row holds all the x, the second all the y.
+    The TRANSPOSE is needed to get the (x, y) pair of each cell.
+    It used to be .reshape(-1, 2), which does not transpose a (2, N): it flattens by row and
+    pairs consecutive elements, so it returned pairs of x values and pairs
+    of y values of different cells. The number of points was still N,
+    so the error did not show up as a crash or a wrong count, but
+    all eight spatial functions worked on positions that do not exist.
+    Checked against the pctk reader, which exposes the columns by name.
     """
     cells = scipy.io.loadmat(output_path)['cells']
     alive_mask = cells[7, :] == 14
@@ -186,22 +186,22 @@ if __name__== "__main__":
     print(f"Function score: {score}")
 
 
-# ==================== VALUTAZIONE DA UN FRAME IN MEMORIA ====================
-# Le nove funzioni leggono da un file MultiCellDS, ma lo stesso contenuto e'
-# disponibile nel json.gz prodotto da postprocess -- 2 KB contro ~6 MB, per la
-# stessa informazione. Qui si  SOLO il caricamento: la logica delle
-# funzioni resta quella condivisa, invece di essere riscritta una seconda volta
-# e poter divergere.
+# ==================== EVALUATION FROM AN IN-MEMORY FRAME ====================
+# The nine functions read from a MultiCellDS file, but the same content is
+# available in the json.gz produced by postprocess -- 2 KB against ~6 MB, for the
+# same information. Here ONLY the loading is replaced: the logic of the
+# functions stays the shared one, instead of being written a second time
+# and being able to diverge.
 #
-# AliveCells e' a parte perche' e' l'unica che legge la matrice grezza invece
-# di passare da load_alive_cells: sul frame in memoria e' semplicemente il
-# numero di cellule vive.
+# AliveCells is separate because it is the only one that reads the raw matrix instead
+# of going through load_alive_cells: on the in-memory frame it is simply the
+# number of alive cells.
 
-SPATIAL_EVALUATION_FUNCTIONS = None   # inizializzato in fondo al modulo
+SPATIAL_EVALUATION_FUNCTIONS = None   # initialised at the end of the module
 
 
 def evaluate_frame(x, y, phase):
-    """Le nove funzioni su un frame (liste x, y, phase), nell'ordine di
+    """The nine functions on one frame (lists x, y, phase), in the order of
     EVALUATION_FUNCTIONS_NAMES."""
     import numpy as _np
     alive = _np.array([[xi, yi] for xi, yi, p in zip(x, y, phase) if p == "alive"],

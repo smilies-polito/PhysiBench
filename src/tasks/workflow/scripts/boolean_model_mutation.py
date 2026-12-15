@@ -275,10 +275,10 @@ class BooleanModel:
         self.nodes = {}
         self.variables = {}
         self.additional = []
-        # R3.3.a rebuttal: quale nodo del modello sorgente ricopre ciascun ruolo
-        # di interfaccia. Popolato da make_generic(); None finche' non e' stata
-        # chiamata. Serve a poter documentare l'assegnazione senza rigenerare il
-        # base pool (l'informazione altrimenti si perde nella rinomina).
+        # R3.3.a rebuttal: which node of the source model covers each interface
+        # role. Filled by make_generic(); None until it has been
+        # called. It allows documenting the assignment without regenerating the
+        # base pool (the information is otherwise lost in the renaming).
         self.interface_assignment = None
 
     def to_conjunctive_form(self):
@@ -367,7 +367,7 @@ class BooleanModel:
                 node.logic = remove_not_chain(node.logic)
     
         #Goal: logic is flat sequence of ANDs and NOTs. No nested expressions inside NOT
-        # Es A and B and not C ... is allowed. 
+        # E.g. A and B and not C ... is allowed. 
         # A and NOT (B and C) is not allowed
         created = dict()
         def recursive_clean(node):
@@ -399,12 +399,12 @@ class BooleanModel:
                 self.nodes[name] = node
 
     def to_graph_matrix(self, shuffle_nodes=False):
-        """Ritorna (matrix, names): la matrice di adiacenza firmata (+1 attivante,
-        -1 inibente) e la lista dei nomi dei nodi nello stesso ordine di riga/
-        colonna usato per costruirla. I nomi servono all'allineamento per nome
-        richiesto da DeltaCon (matrix[i][j] da solo non basta a sapere quale
-        nodo reale sia l'indice i di un modello diverso -- l'indice e' solo
-        l'ordine di dichiarazione nel .bnd, non un identificatore stabile)."""
+        """Returns (matrix, names): the signed adjacency matrix (+1 activating,
+        -1 inhibiting) and the list of node names in the same row/
+        column order used to build it. The names are needed for the alignment by name
+        required by DeltaCon (matrix[i][j] alone is not enough to know which
+        real node index i is in a different model -- the index is only the
+        declaration order in the .bnd, not a stable identifier)."""
         num_nodes = len(self.nodes.keys())
         nodes = list(self.nodes.items())
         if shuffle_nodes:
@@ -528,14 +528,14 @@ class BooleanModel:
             expressions += f"\tDown: {node.down}\n"
         return f"""Model:\n{nodes}\n{variables}\n{expressions}"""
 
-    # Ruolo di interfaccia -> nomi di nodo gia' esistenti che possono ricoprirlo.
-    # Il primo nome trovato nel modello viene riusato e rinominato nel nome
-    # canonico (la chiave); se nessuno e' presente si rinomina un nodo a caso.
+    # Interface role -> already existing node names that can cover it.
+    # The first name found in the model is reused and renamed to the
+    # canonical name (the key); if none is present, a random node is renamed.
     #
-    # L'alias "TNF" per l'input: se il modello sorgente ha gia' un nodo TNF
-    # (tnf_cell_fate) deve essere lui a ricevere il ruolo input_sub, non un
-    # nodo a caso. Il mapping in PhysiCell_settings.xml inietta il substrato
-    # TNF direttamente nel nodo input_sub (nessun rename a run time).
+    # The alias "TNF" for the input: if the source model already has a TNF node
+    # (tnf_cell_fate), it must be the one that gets the input_sub role, not a
+    # random node. The mapping in PhysiCell_settings.xml injects the TNF
+    # substrate directly into the input_sub node (no rename at run time).
     INTERFACE_ALIASES = {
         "input_sub": ["input_sub", "TNF"],
         "Survival":  ["Survival"],
@@ -548,16 +548,16 @@ class BooleanModel:
         # Reuse an existing node with the target name (or one of its aliases) if present;
         # otherwise rename a random node.
         #
-        # assignment (change two-level-signature-clustering): dict ruolo -> nome
-        # del nodo sorgente, gia' estratto dal chiamante con il proprio
-        # generatore seedato (selection_candidates.py). Con assignment=None il
-        # comportamento e' quello di prima (estrazione con np.random). I ruoli
-        # riusati (nome o alias gia' presente) restano riusati in ogni caso:
-        # l'assignment li deve riportare uguali, altrimenti e' un errore.
+        # assignment (change two-level-signature-clustering): dict role -> name
+        # of the source node, already drawn by the caller with its own
+        # seeded generator (selection_candidates.py). With assignment=None the
+        # behaviour is the previous one (draw with np.random). Reused roles
+        # (name or alias already present) stay reused in any case:
+        # the assignment must report them equal, otherwise it is an error.
         interface_names = list(BooleanModel.INTERFACE_ALIASES.keys())
-        # Nessun nome riservato puo' essere estratto a caso per un altro ruolo,
-        # altrimenti un ruolo processato prima potrebbe consumare il nodo che
-        # serve a uno processato dopo.
+        # No reserved name can be drawn at random for another role,
+        # otherwise a role processed earlier could consume the node that
+        # a role processed later needs.
         reserved = {n for names in BooleanModel.INTERFACE_ALIASES.values() for n in names}
         self.interface_assignment = {}
         for target in interface_names:
@@ -579,8 +579,8 @@ class BooleanModel:
                 candidates = [n for n in self.nodes.values() if n.name not in reserved]
                 node = np.random.choice(candidates)             # otherwise pick a random unused node
             self.interface_assignment[target] = {
-                "source_node": node.name,                       # nome nel modello sorgente, prima della rinomina
-                "reused": existing is not None,                 # False = nodo scelto a caso, senza significato biologico
+                "source_node": node.name,                       # name in the source model, before the renaming
+                "reused": existing is not None,                 # False = node chosen at random, without biological meaning
             }
             if node.name != target:
                 del self.nodes[node.name]
@@ -589,13 +589,13 @@ class BooleanModel:
             if target == "input_sub":
                 node.logic = node                               # input is a free/controllable node
 
-        # Parametri di run MaBoSS scritti nel .cfg. Sotto PhysiBoSS contano
-        # poco: max_time viene sovrascritto a ogni aggiornamento con
-        # intracellular_dt/scaling (maboss_network.cpp:127) e time_tick, con
-        # discrete_time=0, e' solo la griglia temporale delle distribuzioni
-        # del run batch di MaBoSS, che PhysiBoSS non usa (a noi serve solo lo
-        # stato finale della traiettoria). Lasciato al default MaBoSS (0.5)
-        # invece di 0.01 perche' non e' una scelta.
+        # MaBoSS run parameters written in the .cfg. Under PhysiBoSS they matter
+        # little: max_time is overwritten at every update with
+        # intracellular_dt/scaling (maboss_network.cpp:127) and time_tick, with
+        # discrete_time=0, is only the time grid of the distributions
+        # of the MaBoSS batch run, which PhysiBoSS does not use (we only need the
+        # final state of the trajectory). Left at the MaBoSS default (0.5)
+        # instead of 0.01 because it is not a choice.
         self.additional = [
             "sample_count=1;",
             "max_time=1;",
@@ -729,12 +729,12 @@ class BooleanModel:
         
 
 # ---------------------------------------------------------------------------
-# Raggiungibilita' (change two-level-signature-clustering, spec
-# structural-candidate-filter). Grafo regolatorio: arco X -> Y se il nome di X
-# compare nella logica o nei rate di Y. Si leggono i nomi dal testo esportato,
-# come lo script con cui sono stati fatti i conteggi su Notion, escludendo i
-# token preceduti da '$' (parametri) o '@' (@logic). Niente auto-anelli: un
-# nodo raggiunge comunque se stesso per definizione.
+# Reachability (change two-level-signature-clustering, spec
+# structural-candidate-filter). Regulatory graph: edge X -> Y if the name of X
+# appears in the logic or in the rates of Y. Names are read from the exported text,
+# like the script used for the counts on Notion, excluding the
+# tokens preceded by '$' (parameters) or '@' (@logic). No self-loops: a
+# node reaches itself anyway by definition.
 # ---------------------------------------------------------------------------
 
 OUTPUT_ROLES = ("Survival", "Apoptosis", "NonACD")
@@ -743,7 +743,7 @@ _NAME_TOKEN = re.compile(r"(?<![\$@\w])[A-Za-z_]\w*")
 
 
 def regulatory_edges(model):
-    """{X: insieme degli Y tali che X compare nella regola (logic, rate_up, rate_down) di Y}."""
+    """{X: set of the Y such that X appears in the rule (logic, rate_up, rate_down) of Y}."""
     names = set(model.nodes)
     out = {n: set() for n in names}
     for y, node in model.nodes.items():
@@ -755,7 +755,7 @@ def regulatory_edges(model):
 
 
 def reachable_from(edges, source):
-    """Nodi raggiunti da source, source compreso."""
+    """Nodes reached from source, source included."""
     seen, stack = {source}, [source]
     while stack:
         for w in edges[stack.pop()]:
@@ -766,13 +766,13 @@ def reachable_from(edges, source):
 
 
 def reached_outputs(model, edges=None, input_name=INPUT_ROLE, outputs=OUTPUT_ROLES):
-    """O(G): i nodi di output raggiunti dall'input."""
+    """O(G): the output nodes reached from the input."""
     edges = edges if edges is not None else regulatory_edges(model)
     return set(outputs) & reachable_from(edges, input_name)
 
 
 def input_path(model, edges=None, input_name=INPUT_ROLE, outputs=OUTPUT_ROLES):
-    """P(G): nodi raggiunti dall'input che raggiungono almeno un output."""
+    """P(G): nodes reached from the input that reach at least one output."""
     edges = edges if edges is not None else regulatory_edges(model)
     forward = reachable_from(edges, input_name)
     reverse = {n: set() for n in edges}
@@ -787,16 +787,16 @@ def input_path(model, edges=None, input_name=INPUT_ROLE, outputs=OUTPUT_ROLES):
 
 
 # ---------------------------------------------------------------------------
-# Confronto LOGICO delle regole (change budget-batch-maxmin-selection, spec
-# structural-candidate-filter): usato per i MUTANTI (duplicati, V_mod, grafo
-# logico). Le interfacce restano sul confronto testuale (regulatory_edges).
+# LOGICAL comparison of the rules (change budget-batch-maxmin-selection, spec
+# structural-candidate-filter): used for the MUTANTS (duplicates, V_mod, logical
+# graph). Interfaces stay on the textual comparison (regulatory_edges).
 #
-# Semantica di MaBoSS (BooleanNetwork.h: Add/Sub/Mul/Div in double; And/Or/Xor
-# fanno (bool) di ogni lato e danno 0 o 1; Not da' !(bool)): un valore e' vero se
-# e' diverso da zero, NaN e infiniti compresi (in C++ (bool)NaN e' true, come
-# bool(float('nan')) in Python). La divisione per zero da' +-inf, 0/0 da' NaN.
-# L'export e' tutto tra parentesi, quindi MaBoSS legge lo stesso albero che
-# valutiamo qui. I parametri ($...) sono costanti al loro valore nel modello.
+# MaBoSS semantics (BooleanNetwork.h: Add/Sub/Mul/Div in double; And/Or/Xor
+# take (bool) of each side and give 0 or 1; Not gives !(bool)): a value is true if
+# it is different from zero, NaN and infinities included (in C++ (bool)NaN is true, like
+# bool(float('nan')) in Python). Division by zero gives +-inf, 0/0 gives NaN.
+# The export is fully parenthesised, so MaBoSS reads the same tree that
+# we evaluate here. Parameters ($...) are constants at their value in the model.
 # ---------------------------------------------------------------------------
 
 import hashlib as _hashlib
@@ -804,11 +804,11 @@ import itertools as _itertools
 import json as _json
 import math as _math
 
-CANON_MAX_VARS = 16          # oltre, la regola di quel nodo si confronta come testo (contato)
+CANON_MAX_VARS = 16          # above this, the rule of that node is compared as text (counted)
 
 
 class _CanonError(Exception):
-    """La regola non si puo' valutare (simbolo ignoto, parametro senza valore...)."""
+    """The rule cannot be evaluated (unknown symbol, parameter without value...)."""
 
 
 def _div(a, b):
@@ -820,7 +820,7 @@ def _div(a, b):
 
 
 def eval_logic(expr, values):
-    """Valore (float) dell'espressione con i nodi a `values` {nome: 0/1}, semantica di MaBoSS."""
+    """Value (float) of the expression with the nodes at `values` {name: 0/1}, MaBoSS semantics."""
     if isinstance(expr, Node):
         if expr.replaced is not None:
             return eval_logic(expr.replaced, values)
@@ -866,7 +866,7 @@ def eval_logic(expr, values):
 
 
 def _logic_nodes(expr):
-    """Nomi dei nodi che compaiono nella logica (ordinati)."""
+    """Names of the nodes that appear in the logic (sorted)."""
     found = set()
 
     def walk(e):
@@ -885,12 +885,12 @@ def _logic_nodes(expr):
 
 
 def node_canon(model, name, max_vars=None):
-    """(forma canonica, fallback) del nodo `name`.
+    """(canonical form, fallback) of the node `name`.
 
-    Forma canonica = (variabili essenziali ordinate, tabella di verita' su di esse come
-    stringa di 0/1 in ordine binario, testo delle rate). Due regole con la stessa funzione
-    logica hanno la stessa forma, comunque siano scritte. Se le variabili sono piu' di
-    max_vars o la regola non si valuta, si torna al testo (fallback = True)."""
+    Canonical form = (sorted essential variables, truth table over them as a
+    string of 0/1 in binary order, text of the rates). Two rules with the same logical
+    function have the same form, however they are written. If the variables are more than
+    max_vars or the rule cannot be evaluated, it falls back to the text (fallback = True)."""
     max_vars = CANON_MAX_VARS if max_vars is None else max_vars
     node = model.nodes[name]
     rates = tuple(e.export() if e is not None else None for e in (node.up, node.down))
@@ -920,10 +920,10 @@ def node_canon(model, name, max_vars=None):
 
 
 def logical_edges(model, max_vars=None, rules=None):
-    """Grafo LOGICO: X -> Y se X e' variabile essenziale della logica di Y o compare nelle
-    rate di Y (come regulatory_edges, senza auto-anelli). Con il fallback si usano tutti i
-    nodi del testo della logica, come nel grafo testuale. rules: le forme canoniche gia'
-    calcolate (canon_rules), per non rifarle."""
+    """LOGICAL graph: X -> Y if X is an essential variable of the logic of Y or appears in the
+    rates of Y (like regulatory_edges, without self-loops). With the fallback all the
+    nodes of the logic text are used, as in the textual graph. rules: the canonical forms already
+    computed (canon_rules), to avoid recomputing them."""
     names = set(model.nodes)
     out = {n: set() for n in names}
     for y, node in model.nodes.items():
@@ -944,7 +944,7 @@ def logical_edges(model, max_vars=None, rules=None):
 
 
 def canon_rules(model, max_vars=None):
-    """{nodo: forma canonica} e numero di nodi tornati al testo."""
+    """{node: canonical form} and number of nodes that fell back to the text."""
     rules, n_fallback = {}, 0
     for name in model.nodes:
         canon, fallback = node_canon(model, name, max_vars)
@@ -954,9 +954,9 @@ def canon_rules(model, max_vars=None):
 
 
 def canon_hash(model, max_vars=None, rules=None):
-    """(hash, nodi in fallback): uguale per due modelli logicamente uguali (stessi nodi,
-    stessa forma canonica di ogni nodo, stessi stati iniziali, stessi parametri).
-    rules: (forme canoniche, fallback) gia' calcolati da canon_rules."""
+    """(hash, nodes in fallback): equal for two logically equal models (same nodes,
+    same canonical form of every node, same initial states, same parameters).
+    rules: (canonical forms, fallback) already computed by canon_rules."""
     rules, n_fallback = rules if rules is not None else canon_rules(model, max_vars)
     items = sorted((name, _json.dumps(rules[name]), str(model.nodes[name].value)) for name in rules)
     params = sorted((k, str(v.value)) for k, v in model.variables.items())
@@ -972,12 +972,12 @@ def save_to_file(model, filename):
 
 
 # ---------------------------------------------------------------------------
-# Operatori di mutazione. Spostati qui da create_boolean_variants.py (change
-# repo-cleanup-src-data-output) senza modifiche: stesse chiamate a
-# np.random.choice, quindi stessa sequenza di mutazioni a parita' di stato
-# di np.random. MUTATION_P e' una variabile di MODULO: chi usa mutate() deve
-# impostare boolean_model_mutation.MUTATION_P (un "from ... import *" seguito
-# da un assegnamento locale NON la cambia qui).
+# Mutation operators. Moved here from create_boolean_variants.py (change
+# repo-cleanup-src-data-output) without modifications: same calls to
+# np.random.choice, hence same sequence of mutations for the same state
+# of np.random. MUTATION_P is a MODULE variable: whoever uses mutate() must
+# set boolean_model_mutation.MUTATION_P (a "from ... import *" followed
+# by a local assignment does NOT change it here).
 # ---------------------------------------------------------------------------
 
 # Global variable for mutation probabilities (set via command line)

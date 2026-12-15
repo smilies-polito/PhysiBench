@@ -89,9 +89,9 @@ void phenotype_function( Cell* pCell, Phenotype& phenotype, double dt );
 void custom_function( Cell* pCell, Phenotype& phenotype , double dt );
 void contact_function( Cell* pMe, Phenotype& phenoMe , Cell* pOther, Phenotype& phenoOther , double dt ); 
 
-// Chiamata da PhysiCell subito DOPO update_outputs di MaBoSS, solo per la
-// cellula il cui timer intracellulare e' scaduto (PhysiCell_cell_container.cpp).
-// Azzera la sostanza internalizzata: consumo binario dopo ogni chiamata.
+// Called by PhysiCell right AFTER update_outputs of MaBoSS, only for the
+// cell whose intracellular timer has expired (PhysiCell_cell_container.cpp).
+// Resets the internalized substance to zero: binary consumption after each call.
 void post_update_intracellular( Cell* pCell, Phenotype& phenotype, double dt );
 
 void treatment_function ();

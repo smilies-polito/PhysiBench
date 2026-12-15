@@ -1,9 +1,9 @@
-# Definizioni condivise da offline e dataset (change offline-dataset-simulations).
-# Ogni regola si lancia anche da sola: snakemake <regola>.
+# Definitions shared by offline and dataset (change offline-dataset-simulations).
+# Each rule can also be run alone: snakemake <rule>.
 
-# Le 5 condizioni iniziali condivise, dalla ricetta di INITIAL_CONDITIONS_SEED.
-# Il seed si legge senza default: se manca la chiave, snakemake si ferma
-# nominandola.
+# The 5 shared initial conditions, from the INITIAL_CONDITIONS_SEED recipe.
+# The seed is read without a default: if the key is missing, snakemake stops
+# and names it.
 rule initial_conditions:
     output:
         conditions = config["initial_conditions_file"],
@@ -16,9 +16,9 @@ rule initial_conditions:
             --output "{output.conditions}"
         """
 
-# La numerazione unica dei contesti: 1-215 offline (ordine del sottoinsieme),
-# 216-2000 il resto del pool (ordine del pool). max_time in testa, poi per ogni
-# numero: riga del pool, frazioni, minuti, bordi.
+# The single numbering of the contexts: 1-215 offline (subset order),
+# 216-2000 the rest of the pool (pool order). max_time first, then for each
+# number: pool row, fractions, minutes, borders.
 rule extraction_contexts:
     output:
         contexts = config["extraction_contexts_file"],

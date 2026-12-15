@@ -1,10 +1,10 @@
 
 # This makefile helps to build the singularity container and launch it with the appropriate bindings.
-# Versione del simulatore FISSATA: PhysiCell 1.14.2 (+2 commit, "revert back
-# to 1.14.2 state"), 2025-01-31, che porta con se' PhysiBoSS 2.2.3 e la MaBoSS
-# v2.5.6 scaricata da setup_libmaboss.py. Senza il checkout il clone prende
-# master, e un build fatto in un altro momento potrebbe non essere lo stesso
-# simulatore con cui e' stato generato il benchmark.
+# Version of the simulator PINNED: PhysiCell 1.14.2 (+2 commits, "revert back
+# to 1.14.2 state"), 2025-01-31, which brings PhysiBoSS 2.2.3 and the MaBoSS
+# v2.5.6 downloaded by setup_libmaboss.py. Without the checkout the clone takes
+# master, and a build made at another time might not be the same
+# simulator with which the benchmark was generated.
 PHYSICELL_COMMIT := 69a23dbe7eaac4f41dc9548ad85072eff7921a03
 
 src/bin/physiboss:
@@ -14,7 +14,7 @@ src/bin/physiboss:
 	git -C PhysiCell checkout --quiet $(PHYSICELL_COMMIT) && \
 	cp -r ../PhysiBench PhysiCell/sample_projects_intracellular/boolean/ && \
 	cp ../PhysiBench/Makefile-backup PhysiCell/Makefile && \
-	cp ../PhysiBench/config/PhysiCell_settings.xml PhysiCell/config/PhysiCell_settings.xml
+	cp -r ../PhysiBench/config/* PhysiCell/config/
 
 # This rule compiler physiboss outside the singularity container
 build_physiboss: src/bin/physiboss
@@ -23,8 +23,8 @@ build_physiboss: src/bin/physiboss
 container.sif: src/bin/physiboss
 	cd singularity && singularity build --fakeroot ../container.sif container.def
 
-# Container per l'HPC: stesso PhysiCell, senza conda/mamba (sui nodi il worker
-# usa il python3 di sistema) e con pctk per il post-processing dell'estrazione.
+# Container for the HPC: same PhysiCell, without conda/mamba (on the nodes the worker
+# uses the system python3) and with pctk for the post-processing of the extraction.
 remote_container.sif: src/bin/physiboss
 	cd hpc_setup_helper && singularity build --fakeroot ../remote_container.sif remote_container.def
 

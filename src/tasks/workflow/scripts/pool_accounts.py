@@ -1,21 +1,21 @@
 """
 pool_accounts.py
 ----------------
-Account HPC di offline ed estrazione (change two-hpc-accounts-offline). Gira SOLO sul
-client: il nodo non lo importa, quindi tools/ sull'HPC non cambia.
+HPC accounts for offline and extraction (change two-hpc-accounts-offline). Runs ONLY on
+the client: the node does not import it, so tools/ on the HPC does not change.
 
-Generico rispetto alla fase: riceve un blocco di account (OFFLINE_HPC oppure
-EXTRACTION_HPC del config, design D1) e lo serve. Contiene:
-- la validazione del blocco (stessa regola di SELECTION.extra_accounts);
-- PoolAccount: le operazioni remote su un account (copia del payload, sbatch dalla
-  cartella base, marker, squeue, copia indietro, pulizia, elenco dei cell_data);
-- i record delle sottomissioni su disco, chunk_logs/<tentativo>/submitted.json (D3):
-  scritti dopo sbatch, chiusi dopo l'unione, ripresi da un client riavviato e contati
-  per i tetti di ogni account;
-- il controllo all'avvio (D5): stesse cartelle e stessi sha256 su ogni account.
+Generic with respect to the phase: it receives a block of accounts (OFFLINE_HPC or
+EXTRACTION_HPC of the config, design D1) and serves it. It contains:
+- the validation of the block (same rule as SELECTION.extra_accounts);
+- PoolAccount: the remote operations on one account (copy of the payload, sbatch from
+  the base folder, marker, squeue, copy back, cleanup, list of the cell_data);
+- the records of the submissions on disk, chunk_logs/<attempt>/submitted.json (D3):
+  written after sbatch, closed after the merge, picked up again by a restarted client and
+  counted for the caps of each account;
+- the check at start (D5): same folders and same sha256 on every account.
 
-ssh e scp sempre con BatchMode=yes (regola dell'utente) piu' il multiplex di sempre: il
-ControlPath contiene l'utente remoto, quindi ogni account ha la sua connessione.
+ssh and scp always with BatchMode=yes (user rule) plus the usual multiplexing: the
+ControlPath contains the remote user, so every account has its own connection.
 """
 import json
 import os
@@ -37,10 +37,10 @@ SSH_OPTS = [
 ]
 SUBMITTED = "submitted.json"
 CONTAINER = "container.sif"
-RETRY_SECONDS = 60          # attesa fra due tentativi di scp/sbatch falliti
+RETRY_SECONDS = 60          # wait between two attempts of a failed scp/sbatch
 
 
-# --------------------------------------------------------------------------- blocco del config
+# --------------------------------------------------------------------------- config block
 
 def _cap(value, where):
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -49,8 +49,8 @@ def _cap(value, where):
 
 
 def parse_accounts(block, where="accounts"):
-    """Blocco OFFLINE_HPC / EXTRACTION_HPC piu' remote_url dell'account di default
-    (aggiunto dalla regola Snakemake) -> lista di PoolAccount, default per primo.
+    """OFFLINE_HPC / EXTRACTION_HPC block plus remote_url of the default account
+    (added by the Snakemake rule) -> list of PoolAccount, default first.
 
     block = {"remote_url": ..., "remote_base": ..., "max_chunks": ...,
              "extra_accounts": [{"name", "remote_url", "remote_base", "max_chunks"}, ...]}
@@ -86,10 +86,10 @@ def parse_accounts(block, where="accounts"):
     return accounts
 
 
-# --------------------------------------------------------------------------- un account
+# --------------------------------------------------------------------------- one account
 
 class PoolAccount:
-    """Un account HPC con la sua cartella base: <base>/jobs, <base>/results, <base>/logs."""
+    """An HPC account with its base folder: <base>/jobs, <base>/results, <base>/logs."""
 
     def __init__(self, name, url, base, cap):
         self.name, self.url, self.cap = name, url, cap
@@ -102,21 +102,21 @@ class PoolAccount:
     def __repr__(self):
         return f"PoolAccount({self.name}, {self.url}:{self.base}, cap {self.cap})"
 
-    # -- trasporto
+    # -- transport
     def ssh(self, cmd, timeout=60):
-        """CompletedProcess (stdout+stderr in stdout come testo). Eccezioni di rete propagate."""
+        """CompletedProcess (stdout+stderr in stdout as text). Network exceptions are propagated."""
         return subprocess.run(SSH_ENV_PREFIX + ["ssh"] + SSH_OPTS + [self.url, cmd],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
 
     def scp_from(self, remote_path, local_path, recursive=False):
-        """Copia dall'account; codice di uscita di scp (errori silenziosi: e' best-effort)."""
+        """Copy from the account; exit code of scp (silent errors: it is best-effort)."""
         cmd = SSH_ENV_PREFIX + ["scp"] + SSH_OPTS + (["-r"] if recursive else []) + \
             [f"{self.url}:{remote_path}", local_path]
         return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
 
-    # -- operazioni su un tentativo
+    # -- operations on an attempt
     def ship(self, local_dir, attempt):
-        """Payload del tentativo in <base>/jobs/<tentativo>; riprova finche' riesce."""
+        """Payload of the attempt in <base>/jobs/<attempt>; retry until it succeeds."""
         while True:
             rc = subprocess.run(SSH_ENV_PREFIX + ["scp"] + SSH_OPTS +
                                 ["-r", local_dir, f"{self.url}:{self.jobs}/{attempt}"]).returncode
@@ -126,12 +126,12 @@ class PoolAccount:
             time.sleep(self.retry_seconds)
 
     def submit(self, script, attempt, time_limit=None, signal_margin=None):
-        """sbatch dalla cartella base (D4): lo script, i suoi percorsi relativi e i log Slurm
-        stanno li', da qualunque cartella parta la shell remota. Id del job Slurm o None.
-        time_limit ("HH:MM:SS"): passato come --time, prevale sul #SBATCH --time dello script
-        (limite per chunk dell'offline, decisione dell'utente del 2026-12-03).
-        signal_margin (secondi): passato come --signal=B:TERM@<s>, prevale sul #SBATCH --signal
-        dello script (preavviso del walltime, change offline-gastric-time-limit)."""
+        """sbatch from the base folder (D4): the script, its relative paths and the Slurm logs
+        are there, whatever folder the remote shell starts from. Slurm job id or None.
+        time_limit ("HH:MM:SS"): passed as --time, overrides the #SBATCH --time of the script
+        (per-chunk limit of the offline, user decision of 2026-12-03).
+        signal_margin (seconds): passed as --signal=B:TERM@<s>, overrides the #SBATCH --signal
+        of the script (walltime warning, change offline-gastric-time-limit)."""
         opt = f"--time={time_limit} " if time_limit else ""
         if signal_margin:
             opt += f"--signal=B:TERM@{int(signal_margin)} "
@@ -149,7 +149,7 @@ class PoolAccount:
             time.sleep(self.retry_seconds)
 
     def status(self, attempt):
-        """OK / ERR dal marker in <base>/results/<tentativo>; NONE se manca o se ssh non risponde."""
+        """OK / ERR from the marker in <base>/results/<attempt>; NONE if missing or if ssh does not answer."""
         r = f"{self.results}/{attempt}"
         cmd = (f"if [ -f {r}/finished.ok ]; then echo OK; elif [ -f {r}/finished.err ]; then echo ERR; "
                f"else echo NONE; fi")
@@ -161,10 +161,10 @@ class PoolAccount:
             return "NONE"
 
     def alive(self, job_id):
-        """True in coda, False sparito, None se squeue non risponde (None non e' False:
-        risottomettere un chunk vivo raddoppierebbe il lavoro). Si chiede la lista dei
-        propri job, non il singolo id: squeue -j esce con 1 sia per un job finito sia per
-        un errore momentaneo (misurato su Legion il 2026-11-10)."""
+        """True if queued, False if gone, None if squeue does not answer (None is not False:
+        resubmitting a live chunk would double the work). The list of the user's own jobs is
+        requested, not the single id: squeue -j exits with 1 both for a finished job and for
+        a momentary error (measured on Legion on 2026-11-10)."""
         if job_id is None:
             return None
         try:
@@ -177,11 +177,11 @@ class PoolAccount:
         return str(job_id).strip() in {line.strip() for line in p.stdout.splitlines()}
 
     def attempt_dirs(self, attempt):
-        """Le due cartelle remote di un tentativo: payload e risultati."""
+        """The two remote folders of an attempt: payload and results."""
         return [f"{self.jobs}/{attempt}", f"{self.results}/{attempt}"]
 
     def list_cell_jobs(self, attempt):
-        """Job con un cell_data ancora sull'HPC (una sola chiamata), None se non riesce."""
+        """Jobs with a cell_data still on the HPC (a single call), None if it fails."""
         cmd = lpb.remote_cell_jobs_command([f"{self.results}/{attempt}/jobs", f"{self.jobs}/{attempt}/jobs"])
         try:
             p = subprocess.run(SSH_ENV_PREFIX + ["ssh"] + SSH_OPTS + [self.url, cmd],
@@ -191,16 +191,16 @@ class PoolAccount:
         return lpb.parse_remote_cell_jobs(p.returncode, p.stdout)
 
     def remove(self, attempt):
-        """rm -rf delle due cartelle remote del tentativo."""
+        """rm -rf of the two remote folders of the attempt."""
         try:
             self.ssh("rm -rf " + " ".join(self.attempt_dirs(attempt)) + " 2>/dev/null", timeout=600)
         except (subprocess.SubprocessError, OSError) as e:
             print(f"⚠️ [{self.name}] cleanup of {attempt} failed ({e}): directories left on the HPC")
 
-    # -- controllo all'avvio
+    # -- check at start
     def manifest(self, script, timeout=900):
-        """(mancanti, base dello script, sha256 per file) della cartella base (D5). La riga
-        base= resta fuori dall'hash dello script: e' diversa per account per costruzione."""
+        """(missing, base of the script, sha256 per file) of the base folder (D5). The base=
+        line is left out of the hash of the script: it differs per account by construction."""
         cmd = (f"cd {self.base} || {{ echo MISSING base directory; echo __physibench_manifest_end__; exit 0; }}; "
                f"for d in jobs results logs tools config_template; do test -d $d || echo MISSING $d; done; "
                f"for f in {script} {CONTAINER}; do test -f $f || echo MISSING $f; done; "
@@ -226,11 +226,11 @@ class PoolAccount:
         return missing, base_line, hashes
 
 
-# --------------------------------------------------------------------------- scelta dell'account
+# --------------------------------------------------------------------------- account choice
 
 def choose_account(accounts, open_counts):
-    """Account con piu' posti liberi (tetto meno tentativi aperti), a parita' l'ordine del
-    config; None se nessuno ha posto (D2)."""
+    """Account with the most free slots (cap minus open attempts), on a tie the order of the
+    config; None if none has room (D2)."""
     best = None
     for a in accounts:
         free = a.cap - open_counts.get(a.name, 0)
@@ -239,7 +239,7 @@ def choose_account(accounts, open_counts):
     return best[1] if best else None
 
 
-# --------------------------------------------------------------------------- record su disco
+# --------------------------------------------------------------------------- records on disk
 
 def _write_json_atomic(path, data):
     tmp = path + ".tmp"
@@ -249,7 +249,7 @@ def _write_json_atomic(path, data):
 
 
 def write_submission(records_root, attempt, record):
-    """chunk_logs/<tentativo>/submitted.json, scritto dopo sbatch (D3)."""
+    """chunk_logs/<attempt>/submitted.json, written after sbatch (D3)."""
     d = os.path.join(records_root, attempt)
     os.makedirs(d, exist_ok=True)
     rec = dict(record)
@@ -259,7 +259,7 @@ def write_submission(records_root, attempt, record):
 
 
 def close_submission(records_root, attempt, reason):
-    """Chiude il record dopo l'unione: fetched_at e motivo. Il file non si cancella mai."""
+    """Close the record after the merge: fetched_at and reason. The file is never deleted."""
     path = os.path.join(records_root, attempt, SUBMITTED)
     with open(path) as f:
         rec = json.load(f)
@@ -269,7 +269,7 @@ def close_submission(records_root, attempt, reason):
 
 
 def read_submissions(records_root):
-    """Tutti i record (aperti e chiusi), in ordine di sottomissione."""
+    """All records (open and closed), in submission order."""
     out = []
     if not os.path.isdir(records_root):
         return out
@@ -282,13 +282,13 @@ def read_submissions(records_root):
 
 
 def open_submissions(records_root, belongs: Optional[Callable[[dict], bool]] = None):
-    """Record senza fetched_at, filtrati con belongs(record) (il piano di questo client)."""
+    """Records without fetched_at, filtered with belongs(record) (the plan of this client)."""
     return [r for r in read_submissions(records_root)
             if "fetched_at" not in r and (belongs is None or belongs(r))]
 
 
 def open_counts(records_root):
-    """Tentativi aperti per account, da tutti i record della fase (tetti, D3)."""
+    """Open attempts per account, from all records of the phase (caps, D3)."""
     counts: Dict[str, int] = {}
     for r in open_submissions(records_root):
         counts[r["account"]] = counts.get(r["account"], 0) + 1
@@ -296,8 +296,8 @@ def open_counts(records_root):
 
 
 def check_open_accounts(records_root, accounts):
-    """Un record aperto su un account non configurato ferma il client (D3): togliere un
-    account con tentativi in volo li perderebbe in silenzio."""
+    """An open record on an account that is not configured stops the client (D3): removing an
+    account with attempts in flight would lose them silently."""
     names = {a.name for a in accounts}
     bad = [(r["attempt"], r["account"]) for r in open_submissions(records_root) if r["account"] not in names]
     if bad:
@@ -306,12 +306,12 @@ def check_open_accounts(records_root, accounts):
             f"(max_chunks 0 to drain it) before resuming")
 
 
-# --------------------------------------------------------------------------- controllo all'avvio
+# --------------------------------------------------------------------------- check at start
 
 def preflight_pool_accounts(accounts, script, log=print, manifest=None):
-    """Prima di qualunque sottomissione (D5): su ogni account cartelle e file presenti e la
-    riga base= dello script uguale alla sua base; sugli account aggiuntivi sha256 uguali al
-    default per script (senza base=), tools/, config_template/ e container.sif."""
+    """Before any submission (D5): on every account folders and files present and the base=
+    line of the script equal to its base; on the additional accounts sha256 equal to the
+    default for script (without base=), tools/, config_template/ and container.sif."""
     manifest = manifest or (lambda a: a.manifest(script))
     ref = None
     for a in accounts:

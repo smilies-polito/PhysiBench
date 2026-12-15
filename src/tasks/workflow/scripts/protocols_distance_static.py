@@ -41,6 +41,7 @@ for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import physibench_palette as pal
 import networkx as nx
 import numpy as np
 import netrd
@@ -206,7 +207,7 @@ def plot_heatmaps(mats, families, path, title):
     seg = family_segments(families)
     fig, axes = plt.subplots(1, len(mats), figsize=(6.5 * len(mats), 6))
     for ax, (measure, D) in zip(np.atleast_1d(axes), mats.items()):
-        im = ax.imshow(D, cmap="viridis", interpolation="nearest")
+        im = ax.imshow(D, cmap=pal.sequential_cmap(), interpolation="nearest")
         fig.colorbar(im, ax=ax, fraction=0.046)
         for _, s, _e in seg[1:]:
             ax.axvline(s - 0.5, color="white", lw=0.8)
@@ -226,8 +227,13 @@ def plot_within_between(mats, families, path, title):
     fig, axes = plt.subplots(1, len(mats), figsize=(5 * len(mats), 5))
     for ax, (measure, D) in zip(np.atleast_1d(axes), mats.items()):
         w, b = within_between(D, families)
-        ax.violinplot([w, b], showmedians=True)
-        ax.boxplot([w, b], widths=0.12, showfliers=False)
+        vp = ax.violinplot([w, b], showmedians=True)
+        for body, c in zip(vp["bodies"], (pal.SUITE, pal.ACCENT)):
+            body.set_facecolor(c)
+            body.set_alpha(0.6)
+        for part in ("cbars", "cmins", "cmaxes", "cmedians"):
+            vp[part].set_color(pal.INK_SOFT)
+        ax.boxplot([w, b], widths=0.12, showfliers=False, medianprops={"color": pal.INK})
         ax.set_xticks([1, 2], ["within family", "between families"])
         ax.set_ylabel("distance")
         ax.set_title(f"{measure}\nratio of means = {w.mean() / b.mean():.3f}")

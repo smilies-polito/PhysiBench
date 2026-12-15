@@ -2,29 +2,29 @@
 """
 selection_equivalence_test.py
 -----------------------------
-Test 2 della selezione (change interface-mutation-selection, design D5): la fase interface eseguita
-dal driver online da' la stessa selezione registrata nei file della campagna di livello 1.
+Test 2 of the selection (change interface-mutation-selection, design D5): the interface phase run
+by the online driver gives the same selection recorded in the files of the level 1 campaign.
 
-Il driver (selection_driver.run_phase, fase interface) gira in una cartella di prova sotto
-output/tests/selection_equivalence/, con un "HPC" locale e un simulatore di REPLAY: per ogni
-richiesta (candidato, protocollo, seed) restituisce i conteggi registrati nel livello 1, letti
-soltanto. Chunk di 30, uno in volo per famiglia, come nel livello 1: il driver non puo' chiedere
-oltre quello che il livello 1 ha simulato.
+The driver (selection_driver.run_phase, interface phase) runs in a test folder under
+output/tests/selection_equivalence/, with a local "HPC" and a REPLAY simulator: for each
+request (candidate, protocol, seed) it returns the counts recorded in level 1, read
+only. Chunks of 30, one in flight per family, as in level 1: the driver cannot ask for
+more than level 1 simulated.
 
-Una richiesta non registrata:
-  - per un candidato scartato nel livello 1 (status "discarded") e' un fallimento della simulazione,
-    come sull'HPC (dove le simulazioni non finite di un candidato scartato non si registrano);
-  - per ogni altro candidato e' un errore del test.
+A request not recorded:
+  - for a candidate discarded in level 1 (status "discarded") is a simulation failure,
+    as on the HPC (where the unfinished simulations of a discarded candidate are not recorded);
+  - for any other candidate is a test error.
 
-Controlla che:
-  - nessuna richiesta non registrata per candidati non scartati;
-  - ogni candidato del prefisso usato abbia lo stesso stato del livello 1 (done / removed /
-    discarded) e, se completo, le stesse ripetizioni e lo stesso cap_reached;
-  - per ogni famiglia controlli, scelte, effettivi ed estratti usati siano quelli di phase1.json;
-  - parents.json sia quello registrato (senza orari e senza D_sha256, che nel vecchio file era lo
-    sha256 della D di tutti gli effettivi) e D.npy sia identico al blocco iniziale della vecchia D;
-  - con --compare-root, i file di selezione della prova siano identici (senza orari e percorsi) a
-    quelli scritti dal driver in quella radice (output/interface dopo la migrazione).
+It checks that:
+  - no unrecorded request for candidates that were not discarded;
+  - every candidate of the prefix used has the same state as in level 1 (done / removed /
+    discarded) and, if complete, the same replicates and the same cap_reached;
+  - for each family the checks, choices, effective and drawn candidates used are those of phase1.json;
+  - parents.json is the recorded one (without times and without D_sha256, which in the old file was the
+    sha256 of the D of all the effective ones) and D.npy is identical to the initial block of the old D;
+  - with --compare-root, the selection files of the test are identical (without times and paths) to
+    those written by the driver in that root (output/interface after the migration).
 
   cd src/tasks && python workflow/scripts/selection_equivalence_test.py --config config/config.yaml \\
       --recorded ../../output/interface --reference ~/repo/PhysiBench/legacy/data/clustering \\
@@ -56,7 +56,7 @@ PATH_KEYS = {"sim_dir", "models_dir"}
 
 
 class Replay:
-    """Simulatore che rilegge i conteggi registrati (sola lettura)."""
+    """Simulator that rereads the recorded counts (read only)."""
 
     def __init__(self, recorded_root):
         self.root = recorded_root
@@ -106,7 +106,7 @@ def _lines(path):
 
 
 def compare_with_reference(cfg, root, recorded, reference, families):
-    """Problemi rispetto a phase1.json e parents.json registrati; righe di riepilogo per famiglia."""
+    """Problems with respect to the recorded phase1.json and parents.json; summary rows per family."""
     problems, summary = [], []
     for fam in families:
         udir = os.path.join(root, fam)
@@ -140,7 +140,7 @@ def compare_with_reference(cfg, root, recorded, reference, families):
             if D_new.shape != D_old.shape or not np.array_equal(D_new, D_old):
                 diff = float(np.max(np.abs(D_new - D_old))) if D_new.shape == D_old.shape else None
                 problems.append(f"{fam}: D.npy differs from the old D block (max abs diff {diff})")
-        # stato di ogni candidato del prefisso usato contro il livello 1
+        # state of every candidate of the prefix used against level 1
         sim_new, sim_old = os.path.join(udir, "sim"), os.path.join(recorded, fam, "sim")
         last = None if p1["state"] == "take_all" else max(
             int(c.rsplit("__I", 1)[1]) for c in sd._read_json(os.path.join(reference, "level1", fam, "sim", "ids.json"))[:p1["n_effective_used"]])
@@ -172,7 +172,7 @@ def compare_with_reference(cfg, root, recorded, reference, families):
 
 
 def compare_roots(a_root, b_root, families):
-    """File di selezione di due radici, senza orari e percorsi assoluti."""
+    """Selection files of two roots, without times and absolute paths."""
     problems = []
     names = ("checks.jsonl", "kept.json", "stopped.json", "report.json")
     for fam in families:
@@ -199,9 +199,9 @@ def compare_roots(a_root, b_root, families):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", required=True)
-    ap.add_argument("--recorded", required=True, help="radice con <famiglia>/sim/counts e state registrati (sola lettura)")
-    ap.add_argument("--reference", required=True, help="radice con parents.json e level1/<famiglia>/phase1.json, ids.json, D.npy")
-    ap.add_argument("--compare-root", default=None, help="radice con i file di selezione scritti dal driver da confrontare")
+    ap.add_argument("--recorded", required=True, help="root with <family>/sim/counts and recorded state (read only)")
+    ap.add_argument("--reference", required=True, help="root with parents.json and level1/<family>/phase1.json, ids.json, D.npy")
+    ap.add_argument("--compare-root", default=None, help="root with the selection files written by the driver to compare")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--keep", action="store_true")
     args = ap.parse_args()
@@ -241,7 +241,7 @@ def main():
     ok = not problems
     print(f"[equivalence] {'PASS' if ok else 'FAIL'} ({len(problems)} problems, {time.time() - t0:.0f} s)")
     if ok and not args.keep:
-        shutil.rmtree(work)                 # cartella creata da questo test
+        shutil.rmtree(work)                 # folder created by this test
     else:
         print(f"[equivalence] work folder kept: {work}")
     return 0 if ok else 1

@@ -1,38 +1,38 @@
 """
 selection_chunk_worker.py
 --------------------------
-Worker di un chunk della selezione, fasi interface e mutation (change three-replicates-kcenter-clustering,
-spec adaptive-replicate-chunks), eseguito SUL NODO HPC dallo sbatch
-selection_pool_job.sh. Solo libreria standard + moduli gia' deployati
+Worker of a selection chunk, interface and mutation phases (change three-replicates-kcenter-clustering,
+spec adaptive-replicate-chunks), run ON THE HPC NODE by the sbatch script
+selection_pool_job.sh. Standard library only + modules already deployed
 (physiboss.py, simulation_model_protocol.py, initial_positions.py,
 local_pool_backend.py, replicate_rule.py). postprocess.py non serve piu': i
-conteggi delle vive li scrive PhysiCell (output/live_counts.txt), e ogni
-simulazione avvia il container una sola volta (change
+live counts are written by PhysiCell (output/live_counts.txt), and each
+simulation starts the container only once (change
 clustering-live-counts-early-stop).
 
-Ogni candidato del chunk riceve le ripetizioni a blocchi di 2 secondo la regola di
-Hoad con tetto (chunk.json "rule"; change level1-campaign-hoad-capped): filtro
-zeri dopo il primo blocco, primo controllo a 4, conferma di un blocco, tetto 15.
-Con "pilot": true riceve esattamente 15 ripetizioni, senza regola e senza filtro.
-Regola sui fallimenti: un retry con lo stesso seed, poi scarto. Le simulazioni di tutti i
-candidati condividono una coda unica, servita in ordine (draw_index, ripetizione,
-protocollo), e i worker del nodo.
+Each candidate of the chunk receives replicates in blocks of 2 according to Hoad's rule
+with cap (chunk.json "rule"; change level1-campaign-hoad-capped): zero
+filter after the first block, first check at 4, confirmation of a block, cap 15.
+With "pilot": true it receives exactly 15 replicates, without rule and without filter.
+Rule on failures: one retry with the same seed, then discard. The simulations of all the
+candidates share a single queue, served in order (draw_index, replicate,
+protocol), and the node workers.
 
-Struttura del chunk (preparata dal client, selection_hpc.py):
-  chunk.json          R, seed, retry, sim_params, candidati
-  protocols.json      il file dei protocolli rilasciato
+Structure of the chunk (prepared by the client, selection_hpc.py):
+  chunk.json          R, seed, retry, sim_params, candidates
+  protocols.json      the released protocols file
   model_pool/<family>/<model>.bnd|.cfg
-Scritti qui:
-  counts/<id>.jsonl   una riga per simulazione completata: r, p, seed, 37 conteggi e, se chunk.json
-                      ha "sectors": true (fase mutation; assente = true), sectors, 37 righe di 9
-                      vive per settore (change interface-mutation-selection, design D3)
-  state/<id>.json     ripetizioni complete, esito (active/done/discarded), scarto
-  summary.json        esito del chunk e tempi
-  jobs/               cartelle temporanee delle simulazioni (cancellate)
+Written here:
+  counts/<id>.jsonl   one line per completed simulation: r, p, seed, 37 counts and, if chunk.json
+                      has "sectors": true (mutation phase; missing = true), sectors, 37 rows of 9
+                      live cells per sector (change interface-mutation-selection, design D3)
+  state/<id>.json     complete replicates, outcome (active/done/discarded), discard
+  summary.json        outcome of the chunk and times
+  jobs/               temporary folders of the simulations (deleted)
 
-Ripresa: alla partenza si rileggono counts/ e state/; le simulazioni gia' fatte
-non si rifanno, quindi il risultato non dipende da dove il chunk e' stato
-interrotto.
+Resume: at start counts/ and state/ are read again; the simulations already done
+are not redone, so the result does not depend on where the chunk was
+interrupted.
 """
 
 import argparse
@@ -62,7 +62,7 @@ def _write_json_atomic(path, payload):
 
 
 def load_counts(path):
-    """{(r, p): riga} da counts/<id>.jsonl; ignora un'ultima riga troncata, tiene la prima di eventuali doppioni."""
+    """{(r, p): row} from counts/<id>.jsonl; ignores a truncated last row, keeps the first of any duplicates."""
     out = {}
     if not os.path.isfile(path):
         return out
@@ -76,15 +76,15 @@ def load_counts(path):
     return out
 
 
-# --------------------------------------------------------------------------- stato di un candidato
+# --------------------------------------------------------------------------- state of a candidate
 
 class Candidate:
-    """Stato di un candidato: regola di Hoad a blocchi con tetto (change level1-campaign-hoad-capped).
+    """State of a candidate: capped block Hoad rule (change level1-campaign-hoad-capped).
 
-    status: active, done (fermato dalla regola o dal tetto: rule.cap_reached), removed (filtro
-    zeri dopo il primo blocco), discarded (simulazione fallita dopo il retry).
-    Un candidato gia' fermo conserva la regola con cui ha girato, anche se il chunk ne porta
-    un'altra (riavvio con e diverso): i suoi dati non si toccano.
+    status: active, done (stopped by the rule or by the cap: rule.cap_reached), removed (zero
+    filter after the first block), discarded (simulation failed after the retry).
+    A candidate already stopped keeps the rule it ran with, even if the chunk carries
+    another one (restart with different e): its data are not touched.
     """
 
     def __init__(self, spec, chunk):
@@ -98,14 +98,14 @@ class Candidate:
         self.zero_threshold = chunk.zero_threshold
         self.rule = rr.HoadRule(**chunk.rule_params)
         self.cap = self.rule.cap
-        self.seeds = rr.candidate_seeds(chunk.replicate_seed, self.id, self.cap)   # errore se due coincidono
+        self.seeds = rr.candidate_seeds(chunk.replicate_seed, self.id, self.cap)   # error if two coincide
         self.rows = []
         self.status = "active"
         self.discard = None
         self.removed = None
-        self.attempts = {}            # (r, p) -> tentativi falliti per il modello
-        self.env_attempts = {}        # (r, p) -> tentativi falliti per l'ambiente
-        self.blocked = None           # problema d'ambiente persistente in QUESTA esecuzione
+        self.attempts = {}            # (r, p) -> failed attempts for the model
+        self.env_attempts = {}        # (r, p) -> failed attempts for the environment
+        self.blocked = None           # persistent environment problem in THIS run
         if os.path.isfile(self.state_path):
             with open(self.state_path) as f:
                 saved = json.load(f)
@@ -127,21 +127,21 @@ class Candidate:
         return n
 
     def _target(self):
-        """Ripetizioni a cui deve arrivare il blocco in corso."""
+        """Replicates the current block must reach."""
         return self.cap if self.pilot else self.rule.next_n()
 
     def _replay(self):
-        """Consuma i blocchi completi (anche alla ripresa: deterministico, dipende solo dai conteggi)."""
+        """Consumes the complete blocks (also on resume: deterministic, depends only on the counts)."""
         while self.status == "active":
             n = self._target()
             if not all(self.replicate_complete(r) for r in range(1, n + 1)):
                 return
             for r in range(len(self.rows) + 1, n + 1):
                 self.rows.append(rr.signature([self.counts[(r, p)]["counts"] for p in range(N_PROTOCOLS)]))
-            if self.pilot:                       # pilota: 15 ripetizioni, niente regola e niente filtro
+            if self.pilot:                       # pilot: 15 replicates, no rule and no filter
                 self.status = "done"
                 return
-            if self.rule.n == 0:                 # fine del primo blocco: filtro zeri
+            if self.rule.n == 0:                 # end of the first block: zero filter
                 frac = rr.zero_fraction([[self.counts[(r, p)]["counts"] for p in range(N_PROTOCOLS)]
                                          for r in range(1, n + 1)])
                 if frac >= self.zero_threshold:
@@ -153,7 +153,7 @@ class Candidate:
                 self.status = "done"
 
     def wanted_replicates(self):
-        """Ripetizioni che devono essere in coda ora (il blocco in corso)."""
+        """Replicates that must be in the queue now (the current block)."""
         if self.status != "active":
             return []
         return list(range(1, self._target() + 1))
@@ -166,15 +166,15 @@ class Candidate:
                 "cap_reached": bool(self.rule.cap_reached), "seeds": self.seeds}
 
 
-# --------------------------------------------------------------------------- il chunk
+# --------------------------------------------------------------------------- the chunk
 
 class Chunk:
     def __init__(self, chunk_dir, jobs_root=None):
         self.dir = os.path.abspath(chunk_dir)
-        # Radice delle job dir delle simulazioni. Sull'HPC e' il disco locale del
-        # nodo (selection_pool_job.sh passa /tmp/physibench_<job id>): su NFS ogni
-        # simulazione era 2,6-3,2 volte piu' lenta (misurato il 2026-11-10, change
-        # clustering-node-local-jobs). Default: dentro il chunk, come prima.
+        # Root of the simulation job dirs. On the HPC it is the local disk of the
+        # node (selection_pool_job.sh passes /tmp/physibench_<job id>): on NFS every
+        # simulation was 2.6-3.2 times slower (measured on 2026-11-10, change
+        # clustering-node-local-jobs). Default: inside the chunk, as before.
         self.jobs_root = os.path.abspath(jobs_root) if jobs_root else os.path.join(self.dir, "jobs")
         with open(os.path.join(self.dir, "chunk.json")) as f:
             self.cfg = json.load(f)
@@ -186,12 +186,12 @@ class Chunk:
         self.env_retries = self.cfg.get("env_retries", 2)
         for sub in ("counts", "state"):
             os.makedirs(os.path.join(self.dir, sub), exist_ok=True)
-        # summary di una sottomissione precedente: lo riscrive questa, se arriva in fondo
+        # summary of a previous submission: this one rewrites it, if it gets to the end
         try:
             os.remove(os.path.join(self.dir, "summary.json"))
         except OSError:
             pass
-        # cartelle di simulazioni interrotte: si rifanno da capo
+        # folders of interrupted simulations: they are redone from scratch
         shutil.rmtree(self.jobs_root, ignore_errors=True)
         os.makedirs(self.jobs_root)
         self.candidates = [Candidate(c, self) for c in sorted(self.cfg["candidates"], key=lambda c: c["draw_index"])]
@@ -209,8 +209,8 @@ FAILED_LOG_BYTES = 64 * 1024
 
 
 def keep_failed_logs(chunk_dir, job_dir, name):
-    """Copia in chunk_dir/failed_logs/ gli ultimi 64 KB di stdout e stderr di una simulazione
-    fallita, prima che la sua job dir (sul disco locale del nodo) venga cancellata."""
+    """Copies into chunk_dir/failed_logs/ the last 64 KB of stdout and stderr of a failed
+    simulation, before its job dir (on the local disk of the node) is deleted."""
     out_dir = os.path.join(chunk_dir, "failed_logs")
     os.makedirs(out_dir, exist_ok=True)
     for src, ext in (("container_stdout.log", "stdout"), ("container_stderr.log", "stderr")):
@@ -226,12 +226,12 @@ def keep_failed_logs(chunk_dir, job_dir, name):
 
 
 def run_chunk(chunk_dir, simulate, workers, stop_after=None, log=print, jobs_root=None):
-    """Esegue il chunk. simulate(cand_spec, protocol_index, seed, job_dir) -> (esito, motivo, counts).
+    """Runs the chunk. simulate(cand_spec, protocol_index, seed, job_dir) -> (outcome, reason, counts).
 
-    stop_after: per i test, smette di prendere simulazioni nuove dopo questo
-    numero di simulazioni completate (simula un'interruzione).
-    jobs_root: dove creare le job dir (default chunk_dir/jobs; sull'HPC il disco
-    locale del nodo).
+    stop_after: for tests, stops taking new simulations after this
+    number of completed simulations (simulates an interruption).
+    jobs_root: where to create the job dirs (default chunk_dir/jobs; on the HPC the
+    local disk of the node).
     """
     chunk = Chunk(chunk_dir, jobs_root)
     lock = threading.Condition()
@@ -258,14 +258,14 @@ def run_chunk(chunk_dir, simulate, workers, stop_after=None, log=print, jobs_roo
             schedule(c)
 
     def finish(cand, r, p, outcome, reason, counts, seed):
-        """Sotto lock: registra l'esito di una simulazione."""
+        """Under lock: records the outcome of a simulation."""
         queued.discard((cand.id, r, p))
         if cand.status != "active":
             return
         if cand.blocked and outcome != "ok":
             return
         if outcome == "ok":
-            # simulate() da' la lista delle 37 vive, oppure (simulatore vero, change
+            # simulate() gives the list of the 37 live counts, or (real simulator, change
             # budget-batch-maxmin-selection) {"counts": [...], "sectors": [[9] x 37]}.
             if isinstance(counts, dict):
                 rec = {"r": r, "p": p, "seed": seed, "counts": counts["counts"], "sectors": counts["sectors"]}
@@ -338,7 +338,7 @@ def run_chunk(chunk_dir, simulate, workers, stop_after=None, log=print, jobs_roo
             t0 = time.time()
             try:
                 outcome, reason, counts = simulate(cand.spec, p, seed, job_dir)
-            except Exception as e:                        # errore del launcher: ambiente
+            except Exception as e:                        # launcher error: environment
                 outcome, reason, counts = "environment", f"launcher_exception: {e}", None
             dt = time.time() - t0
             if outcome == "failed":
@@ -380,11 +380,11 @@ def run_chunk(chunk_dir, simulate, workers, stop_after=None, log=print, jobs_roo
     return summary
 
 
-# --------------------------------------------------------------------------- simulazione vera
+# --------------------------------------------------------------------------- real simulation
 
 def make_container_simulator(chunk_dir, container_sif):
-    """simulate() per il nodo: job dir isolata, container, classificazione sull'output grezzo,
-    conteggi delle vive dal file scritto da PhysiCell (completati con 0 dopo l'estinzione)."""
+    """simulate() for the node: isolated job dir, container, classification on the raw output,
+    live counts from the file written by PhysiCell (completed with 0 after extinction)."""
     import local_pool_backend as lpb
     import physiboss
     from simulation_model_protocol import (ModelParameters, SimulationParameters,
@@ -401,9 +401,9 @@ def make_container_simulator(chunk_dir, container_sif):
     pool_path = os.path.join(chunk_dir, "model_pool")
     runtime = lpb.detect_container_runtime()
     expected = cfg.get("expected_frames", rr.N_FRAMES)
-    # Conteggi per settore solo nella fase mutation (change interface-mutation-selection, design D3):
-    # la fase interface salva le sole vive, come il livello 1. Un chunk.json senza la chiave e' di
-    # prima della change (fase 2 dal 2026-11-15): settori si'.
+    # Counts per sector only in the mutation phase (change interface-mutation-selection, design D3):
+    # the interface phase saves only the live cells, like level 1. A chunk.json without the key is from
+    # before the change (phase 2 from 2026-11-15): sectors yes.
     sectors = bool(cfg.get("sectors", True))
 
     def simulate(spec, p, seed, job_dir):
@@ -418,7 +418,7 @@ def make_container_simulator(chunk_dir, container_sif):
         if not sectors:
             try:
                 return "ok", None, rr.live_counts(job_dir, expected)
-            except ValueError as e:     # es. immagine senza write_live_counts: ambiente
+            except ValueError as e:     # e.g. image without write_live_counts: environment
                 return "environment", f"live_counts: {e}", None
         return counts_and_sectors(job_dir, expected)
 
@@ -426,18 +426,18 @@ def make_container_simulator(chunk_dir, container_sif):
 
 
 def counts_and_sectors(job_dir, expected):
-    """(esito, motivo, {"counts", "sectors"}) di una simulazione classificata ok.
+    """(outcome, reason, {"counts", "sectors"}) of a simulation classified ok.
 
-    counts: vive per frame (live_counts.txt, completate con 0 dopo l'estinzione).
-    sectors: vive per settore 3x3 a ogni frame (sector_counts.py), lette dall'output che
-    PhysiCell scrive gia', prima che la job dir venga cancellata, completate con righe di
-    zeri come i conteggi (change budget-batch-maxmin-selection). La somma dei settori deve
-    essere il conteggio delle vive a ogni frame: altrimenti, o se l'output non si legge,
-    e' un problema d'ambiente, non del candidato."""
+    counts: live cells per frame (live_counts.txt, completed with 0 after extinction).
+    sectors: live cells per 3x3 sector at every frame (sector_counts.py), read from the output that
+    PhysiCell already writes, before the job dir is deleted, completed with rows of
+    zeros like the counts (change budget-batch-maxmin-selection). The sum of the sectors must
+    be the live count at every frame: otherwise, or if the output cannot be read,
+    it is an environment problem, not a problem of the candidate."""
     import sector_counts as sc
     try:
         counts = rr.live_counts(job_dir, expected)
-    except ValueError as e:             # es. immagine senza write_live_counts: ambiente
+    except ValueError as e:             # e.g. image without write_live_counts: environment
         return "environment", f"live_counts: {e}", None
     try:
         rows = sc.sector_rows(os.path.join(job_dir, "output"), expected)
@@ -463,15 +463,15 @@ def _exit_code(job_dir):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Worker di un chunk della selezione (eseguito dentro un job SLURM)")
+    ap = argparse.ArgumentParser(description="Worker of a selection chunk (run inside a SLURM job)")
     ap.add_argument("--chunk-dir", required=True)
     ap.add_argument("--container-sif", required=True)
-    # Non piu' usato dal worker (postprocess.py tolto dal clustering): resta perche'
-    # selection_pool_job.sh lo passa.
+    # No longer used by the worker (postprocess.py removed from the clustering): kept because
+    # selection_pool_job.sh passes it.
     ap.add_argument("--python-tools-path", required=True)
     ap.add_argument("--workers", type=int, default=None)
     ap.add_argument("--jobs-root", default=None,
-                    help="radice delle job dir (default: <chunk-dir>/jobs); sull'HPC il disco locale del nodo")
+                    help="root of the job dirs (default: <chunk-dir>/jobs); on the HPC the local disk of the node")
     args = ap.parse_args()
     import local_pool_backend as lpb
     workers = lpb.compute_workers(omp_threads=1, workers_arg=args.workers)

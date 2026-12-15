@@ -2,25 +2,25 @@
 """
 migrate_results_to_store.py
 ---------------------------
-Porta una volta sola nello store dell'offline le simulazioni gia' scompattate in
-results/ (change offline-compact-chunk-storage, design D8). Gira in background,
-anche a client acceso.
+Moves, once only, the simulations already unpacked in results/ into the offline store
+(change offline-compact-chunk-storage, design D8). Runs in the background, even while
+the client is running.
 
-  - Ogni job di results/ va nello store del tentativo che l'ha sottomesso, letto da
-    chunk_logs/<tentativo>/submitted.json. Se e' in piu' tentativi vince l'ultimo
-    sottomesso. Un job di nessun tentativo noto va in store/legacy.
-  - Gli store si chiamano <tentativo>.migrated: puo' girare a client acceso (decisione
-    dell'utente del 2026-12-04), e il client non salva mai un job che e' in results/,
-    quindi i due non scrivono mai lo stesso file ne' la stessa simulazione.
-  - Salta i job gia' in un indice: si puo' fermare e rilanciare.
-  - Ogni tentativo si scrive prima in store/.migrating/, poi si rilegge e si
-    confronta con l'originale: cell_data uguale dopo l'arrotondamento
-    (cell_positions), gli altri file uguali byte per byte. Solo se tutto coincide
-    store e indice passano in store/, lo store per primo. Alla prima differenza si
-    ferma e la riporta; quel tentativo non viene pubblicato.
-  - Legge results/ e non ci scrive mai.
+  - Each job in results/ goes into the store of the attempt that submitted it, read from
+    chunk_logs/<attempt>/submitted.json. If a job is in several attempts, the last one
+    submitted wins. A job that belongs to no known attempt goes into store/legacy.
+  - The stores are named <attempt>.migrated: it can run while the client is running
+    (user decision of 2026-12-04), and the client never saves a job that is in results/,
+    so the two never write the same file or the same simulation.
+  - It skips jobs that are already in an index: it can be stopped and restarted.
+  - Each attempt is first written to store/.migrating/, then read back and compared with
+    the original: cell_data equal after rounding (cell_positions), the other files equal
+    byte for byte. Only if everything matches do the store and the index move to store/,
+    the store first. At the first difference it stops and reports it. That attempt is
+    not published.
+  - It reads results/ and never writes to it.
 
-Uso:
+Usage:
   python migrate_results_to_store.py --sampling-dir output/sampling [--workers 4]
 """
 
@@ -42,7 +42,7 @@ STAGING = ".migrating"
 
 
 def attempt_of_jobs(chunk_logs):
-    """{job: tentativo} da chunk_logs/*/submitted.json; vince l'ultimo sottomesso."""
+    """{job: attempt} from chunk_logs/*/submitted.json; the last one submitted wins."""
     recs = []
     for path in glob.glob(os.path.join(chunk_logs, "*", "submitted.json")):
         with open(path) as f:
@@ -56,25 +56,25 @@ def attempt_of_jobs(chunk_logs):
 
 
 def verify(store_path, originals):
-    """Rilegge lo store e confronta ogni riga con l'impronta dell'originale.
-    Ritorna None o la prima differenza."""
+    """Read the store back and compare each row with the digest of the original.
+    Return None or the first difference."""
     seen = set()
     with gzip.open(store_path, "rt", encoding="utf-8") as f:
         for line in f:
             rec = json.loads(line)
             job = rec["job"]
             if job not in originals:
-                return f"{job}: nello store ma non fra i job letti"
+                return f"{job}: in the store but not among the jobs read"
             if ostore.record_digest(ostore.decode_cell_data(rec), rec["files"]) != originals[job]:
-                return f"{job}: la ricostruzione differisce dall'originale"
+                return f"{job}: the reconstruction differs from the original"
             seen.add(job)
     if seen != set(originals):
-        return f"{len(set(originals) - seen)} job letti ma non nello store (es. {sorted(set(originals) - seen)[0]})"
+        return f"{len(set(originals) - seen)} jobs read but not in the store (e.g. {sorted(set(originals) - seen)[0]})"
     return None
 
 
 def migrate_attempt(results_dir, store_dir, name, jobs):
-    """Store e indice del tentativo `name` con i job dati. Ritorna (nome, n, secondi, errore)."""
+    """Store and index of attempt `name` with the given jobs. Return (name, n, seconds, error)."""
     t0 = time.time()
     staging = os.path.join(store_dir, STAGING)
     originals = {}
@@ -98,15 +98,15 @@ def migrate_attempt(results_dir, store_dir, name, jobs):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sampling-dir", required=True, help="output/sampling (results/, chunk_logs/, store/)")
-    ap.add_argument("--workers", type=int, default=4, help="tentativi convertiti in parallelo")
+    ap.add_argument("--workers", type=int, default=4, help="attempts converted in parallel")
     args = ap.parse_args()
 
     results_dir = os.path.join(args.sampling_dir, "results")
     store_dir = os.path.join(args.sampling_dir, "store")
     t0 = time.time()
-    print(f"[migrate] lettura di {results_dir}", flush=True)
+    print(f"[migrate] reading {results_dir}", flush=True)
     in_results = sorted(e.name for e in os.scandir(results_dir) if e.is_dir())
-    print(f"[migrate] {len(in_results):,} cartelle in results/ ({time.time() - t0:.0f} s)", flush=True)
+    print(f"[migrate] {len(in_results):,} folders in results/ ({time.time() - t0:.0f} s)", flush=True)
 
     store = ostore.OfflineStore(store_dir)
     owner = attempt_of_jobs(os.path.join(args.sampling_dir, "chunk_logs"))
@@ -117,8 +117,8 @@ def main():
             skipped += 1
             continue
         groups.setdefault(owner.get(job, LEGACY), []).append(job)
-    print(f"[migrate] {skipped:,} gia' nello store; da convertire {sum(map(len, groups.values())):,} "
-          f"in {len(groups)} tentativi", flush=True)
+    print(f"[migrate] {skipped:,} already in the store; to convert {sum(map(len, groups.values())):,} "
+          f"in {len(groups)} attempts", flush=True)
 
     os.makedirs(os.path.join(store_dir, STAGING), exist_ok=True)
     total, failed = 0, None
@@ -129,27 +129,27 @@ def main():
             name, n, secs, err = fut.result()
             if err is not None:
                 failed = failed or f"{futs[fut]}: {err}"
-                print(f"[migrate] DIFFERENZA in {futs[fut]}: {err}. Non pubblicato.", flush=True)
+                print(f"[migrate] DIFFERENCE in {futs[fut]}: {err}. Not published.", flush=True)
                 for f in futs:
                     f.cancel()
                 continue
             total += n
-            print(f"[migrate] {name}: {n:,} job verificati e salvati in {secs:.0f} s "
-                  f"(totale {total:,}, {time.time() - t0:.0f} s)", flush=True)
+            print(f"[migrate] {name}: {n:,} jobs verified and saved in {secs:.0f} s "
+                  f"(total {total:,}, {time.time() - t0:.0f} s)", flush=True)
 
     try:
         os.rmdir(os.path.join(store_dir, STAGING))
     except OSError:
         pass
-    # Ricontrollo finale: nessun job in due indici (OfflineStore solleva StoreError).
+    # Final check: no job in two indexes (OfflineStore raises StoreError).
     final = ostore.OfflineStore(store_dir)
     missing = [j for j in in_results if not final.has(j)]
-    print(f"[migrate] store: {len(final.where):,} job in {len(final.names())} indici; "
-          f"di results/ non nello store: {len(missing):,}"
-          + (f" (es. {missing[:3]}: senza finished.ok o cell_data, come per il client)" if missing else ""),
+    print(f"[migrate] store: {len(final.where):,} jobs in {len(final.names())} indexes; "
+          f"in results/ but not in the store: {len(missing):,}"
+          + (f" (es. {missing[:3]}: without finished.ok or cell_data, as for the client)" if missing else ""),
           flush=True)
     if failed:
-        print(f"[migrate] FERMATA: {failed}", flush=True)
+        print(f"[migrate] STOPPED: {failed}", flush=True)
         return 1
     return 0
 

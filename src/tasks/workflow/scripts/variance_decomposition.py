@@ -359,7 +359,8 @@ def file_sha256(path):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    ap.add_argument("--dataset-dir", required=True)
+    ap.add_argument("--work-dir", "--dataset-dir", dest="dataset_dir", required=True,
+                    help="Working folder of the extraction (config extraction_work_dir): <work>/<model>/data/store (dataset-release-export, D4)")
     ap.add_argument("--model-selection", required=True)
     ap.add_argument("--initial-conditions", required=True)
     ap.add_argument("--n-contexts", type=int, required=True)

@@ -47,6 +47,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import physibench_palette as pal
 import numpy as np
 import pandas as pd
 
@@ -312,7 +313,7 @@ def lib_versions():
 FAMILY_LABEL = {"EGFTNF": "EGF/TNF", "cell_cycle": "Cell cycle", "drosophila": "Drosophila",
                 "gastric_cancer": "Gastric cancer", "macrophage": "Macrophage",
                 "prostate_cancer": "Prostate cancer", "tnf_cell_fate": "TNF cell fate"}
-GROUP_COLOR = {"recommended": "#257de0", "no_metric": "#9aa3ad"}
+GROUP_COLOR = {"recommended": pal.RECOMMENDED, "no_metric": pal.NOT_RECOMMENDED}
 GROUP_LABEL = {"recommended": "Recommended", "no_metric": "No metric passed"}
 
 
@@ -331,8 +332,11 @@ def _save(fig, out_dir, name):
 def _box_by_family(ax, models, col, ylabel, log=False):
     fams = _fams(models)
     data = [models.loc[models["family"] == f, col].to_numpy(float) for f in fams]
-    ax.boxplot(data, widths=0.6, showfliers=True, flierprops={"markersize": 2},
-               medianprops={"color": "#257de0"})
+    bp = ax.boxplot(data, widths=0.6, showfliers=True, flierprops={"markersize": 2},
+                    patch_artist=True, medianprops={"color": pal.INK})
+    for b, f in zip(bp["boxes"], fams):
+        b.set_facecolor(pal.family_color(f))
+        b.set_alpha(0.75)
     ax.set_xticks(range(1, len(fams) + 1), [FAMILY_LABEL.get(f, f) for f in fams], rotation=35, ha="right")
     ax.set_ylabel(ylabel)
     if log:
@@ -357,7 +361,7 @@ def figure_degrees(nodes, models, out_dir):
         for i, (col, lab) in enumerate((("in_degree", "In-degree"), ("out_degree", "Out-degree"))):
             ax = axes[i, j]
             v = sub[col].to_numpy(int)
-            ax.hist(v, bins=np.arange(v.max() + 2) - 0.5, color="#257de0")
+            ax.hist(v, bins=np.arange(v.max() + 2) - 0.5, color=pal.family_color(f))
             ax.set_yscale("log")
             ax.set_xlabel(lab)
             if i == 0:
@@ -381,7 +385,12 @@ def figure_outputs(ctx, models, out_dir):
     c = ctx.assign(family=ctx["model_ID"].map(fam_of))
     fig, ax = plt.subplots(figsize=(8, 4))
     data = [c.loc[c["family"] == f, "live_ratio"].to_numpy(float) for f in fams]
-    ax.violinplot(data, showmedians=True)
+    vp = ax.violinplot(data, showmedians=True)
+    for body, f in zip(vp["bodies"], fams):
+        body.set_facecolor(pal.family_color(f))
+        body.set_alpha(0.75)
+    for part in ("cbars", "cmins", "cmaxes", "cmedians"):
+        vp[part].set_color(pal.INK_SOFT)
     ax.set_xticks(range(1, len(fams) + 1), [FAMILY_LABEL.get(f, f) for f in fams], rotation=35, ha="right")
     ax.set_ylabel("Live cells at the end / initial cells\n(mean over replicates, per context)")
     ax.grid(axis="y", alpha=0.3)
@@ -401,7 +410,7 @@ def figure_groups(models, out_dir):
                     for f in fams]
             keep = [i for i, d in enumerate(data) if len(d)]
             bp = ax.boxplot([data[i] for i in keep], positions=pos[keep] + (k - 0.5) * 0.36, widths=0.32,
-                            patch_artist=True, showfliers=False, medianprops={"color": "black"})
+                            patch_artist=True, showfliers=False, medianprops={"color": pal.INK})
             for b in bp["boxes"]:
                 b.set_facecolor(GROUP_COLOR[g])
         ax.set_xticks(pos, [FAMILY_LABEL.get(f, f) for f in fams], rotation=35, ha="right", fontsize=8)

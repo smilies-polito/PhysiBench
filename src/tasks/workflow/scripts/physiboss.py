@@ -55,13 +55,13 @@ def is_singularity():
 
 def _prepare_boolean_network_files(network_path: str, boolean_base_name: str, cfg_file: str, bnd_file: str):
     """
-    Pulisce network_path e vi copia cfg_file/bnd_file rinominati come
-    {boolean_base_name}.cfg/.bnd, senza toccarne il contenuto: il mapping in
-    PhysiCell_settings.xml usa direttamente i nomi generici dell'interfaccia
-    (input_sub, Survival, Apoptosis, NonACD). Prima qui si faceva
-    "TNF"->"TNFOLD" e "input_sub"->"TNF" per adattarsi a un mapping che
-    puntava al nodo TNF. Condivisa da LocalPhysiboss, RemotePhysiboss e dal
-    backend local-pool.
+    Cleans network_path and copies cfg_file/bnd_file into it, renamed as
+    {boolean_base_name}.cfg/.bnd, without touching their content: the mapping in
+    PhysiCell_settings.xml uses the generic interface names directly
+    (input_sub, Survival, Apoptosis, NonACD). It used to do
+    "TNF"->"TNFOLD" and "input_sub"->"TNF" here, to fit a mapping that
+    pointed to the TNF node. Shared by LocalPhysiboss, RemotePhysiboss and the
+    local-pool backend.
     """
     run_command("rm -rf " + network_path)
     run_command(f"mkdir -p {network_path}")
@@ -72,21 +72,21 @@ def _prepare_boolean_network_files(network_path: str, boolean_base_name: str, cf
 def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_params: SimulationParameters, n_cells: int,
                          random_seed: int = 0):
     """
-    Applica a un albero ET.parse(PhysiCell_settings.xml) gia' aperto tutte
-    le modifiche derivate da model/protocol/sim_params. Funzione pura
-    estratta da LocalPhysiboss.run_local/RemotePhysiboss.run_remote_and_not_fetch
-    (che erano identiche) cosi' la logica "cosa scrivere nell'XML" e'
-    scritta una sola volta e condivisa anche dal backend local-pool
-    (prepare_isolated_job piu' sotto).
+    Applies to an already opened ET.parse(PhysiCell_settings.xml) tree all
+    the changes derived from model/protocol/sim_params. Pure function
+    extracted from LocalPhysiboss.run_local/RemotePhysiboss.run_remote_and_not_fetch
+    (which were identical) so that the logic "what to write in the XML" is
+    written only once and shared also by the local-pool backend
+    (prepare_isolated_job further below).
 
-    random_seed (R3.5.a rebuttal, reviewer 3): il template XML ha
-    random_seed=0 hardcoded -- a parita' di configurazione PhysiCell e'
-    deterministico, quindi le r repliche stocastiche per (subject, context)
-    (vedi run_sampling in offline_sampling.py) devono usare seed diversi.
+    random_seed (R3.5.a rebuttal, reviewer 3): the XML template has
+    random_seed=0 hardcoded -- with the same configuration PhysiCell is
+    deterministic, so the r stochastic replicates per (subject, context)
+    (see run_sampling in offline_sampling.py) must use different seeds.
     """
-    # PhysiCell legge random_seed come int (pugixml as_int satura a 2^31 - 1,
-    # BioFVM/pugixml.cpp:4411): un seed fuori range farebbe girare piu' repliche con
-    # lo stesso seed senza avvisare (bug della run di clustering del 2026-11-07).
+    # PhysiCell reads random_seed as int (pugixml as_int saturates at 2^31 - 1,
+    # BioFVM/pugixml.cpp:4411): an out-of-range seed would make several replicates run with
+    # the same seed without warning (bug of the clustering run of 2026-11-07).
     if isinstance(random_seed, bool) or int(random_seed) != random_seed \
             or not 0 <= int(random_seed) <= 2 ** 31 - 1:
         raise ValueError(f"random_seed {random_seed!r} outside [0, 2147483647]")
@@ -95,11 +95,11 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
         elem = root.find(f'.//{name}')
         elem.text = str(value)
     if protocol is not None:
-        # Contributions from protocol. absolute=False (default, tutte le fasi:
-        # i 48 protocolli online, i 215 contesti dell'offline, change
-        # unify-context-ranges): treatment_duration/period sono frazioni,
-        # convertite in minuti su sim_params.max_time da stimulation_minutes().
-        # absolute=True: gia' minuti, scritti cosi' come sono (nessuna fase lo usa).
+        # Contributions from protocol. absolute=False (default, all phases:
+        # the 48 online protocols, the 215 offline contexts, change
+        # unify-context-ranges): treatment_duration/period are fractions,
+        # converted to minutes on sim_params.max_time by stimulation_minutes().
+        # absolute=True: already minutes, written as they are (no phase uses it).
         if getattr(protocol, "absolute", False):
             protocol_params = protocol.get_XML_parameters()
         else:
@@ -113,22 +113,22 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
         for (name, value) in conditions:
             boundary = dirichlet_elem.find(f"./boundary_value[@ID='{name}']")
             boundary.text = str(value)
-        # number_of_cells DEVE restare 0: in custom.cpp (setup_tissue) governa un
-        # ciclo che piazza quel numero di cellule a caso UNIFORMEMENTE SU TUTTO
-        # IL DOMINIO, e solo dopo carica il cells.csv. Impostandolo a n_cells si
-        # otteneva il doppio delle cellule, meta' dalla geometria campionata e
-        # meta' rumore uniforme -- verificato: 24 posizioni condivise su 48 fra
-        # due repliche, il resto diverso perche' dipende dal random_seed di
-        # PhysiCell, cioe' dall'indice di replica. La popolazione iniziale deve
-        # dipendere solo da InitialPosition, cioe' dalla ricetta della condizione
-        # iniziale che rilasciamo in initial_conditions.json.
+        # number_of_cells MUST stay 0: in custom.cpp (setup_tissue) it governs a
+        # loop that places that number of cells at random UNIFORMLY OVER THE WHOLE
+        # DOMAIN, and only afterwards loads cells.csv. Setting it to n_cells gave
+        # twice the cells, half from the sampled geometry and
+        # half uniform noise -- verified: 24 shared positions out of 48 between
+        # two replicates, the rest different because it depends on the random_seed of
+        # PhysiCell, that is on the replicate index. The initial population must
+        # depend only on InitialPosition, that is on the recipe of the initial
+        # condition that we release in initial_conditions.json.
         root.find('.//number_of_cells').text = "0"
-        # Difesa in profondita' oltre al clamp in initial_positions.py: se
-        # per qualunque motivo (nuove modalita' future, geometrie limite)
-        # cells.csv finisce comunque con 0 righe, disabilita il loader CSV
-        # invece di lasciare <cell_positions enabled="true"> con un file
-        # vuoto -- PhysiCell va in segfault caricando un CSV di posizioni
-        # cellulari senza righe.
+        # Defence in depth beyond the clamp in initial_positions.py: if
+        # for any reason (future new modes, limit geometries)
+        # cells.csv still ends up with 0 rows, disable the CSV loader
+        # instead of leaving <cell_positions enabled="true"> with an empty
+        # file -- PhysiCell segfaults when loading a CSV of cell positions
+        # without rows.
         if n_cells == 0:
             cell_positions_elem = root.find('.//cell_positions')
             if cell_positions_elem is not None:
@@ -153,15 +153,15 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
     root.find('.//motility/speed').text = str(sim_params.speed)
     # Update intracellular_dt
     root.find('.//intracellular_dt').text = str(int(sim_params.intracellular_dt))
-    # Update scaling (minuti fisici per 1 unita' di tempo MaBoSS)
+    # Update scaling (physical minutes per 1 MaBoSS time unit)
     root.find('.//scaling').text = str(sim_params.scaling)
     # Update save interval
     root.find('.//save/full_data/interval').text = str(sim_params.save_interval)
-    # Update random seed (replica stocastica)
+    # Update random seed (stochastic replicate)
     root.find('.//random_seed').text = str(int(random_seed))
-    # Interruttori del clustering (spec simulator-coupling/run-controls). Un template
-    # che non li ha (precedente a clustering-live-counts-early-stop) va bene solo se
-    # restano spenti: per main.cpp un interruttore assente vale spento.
+    # Clustering switches (spec simulator-coupling/run-controls). A template
+    # that does not have them (older than clustering-live-counts-early-stop) is fine only if
+    # they stay off: for main.cpp a missing switch means off.
     for name in ("write_live_counts", "stop_on_extinction", "cell_cap_live_only"):
         value = bool(getattr(sim_params, name, False))
         node = root.find('.//user_parameters/' + name)
@@ -170,13 +170,13 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
                 raise RuntimeError(f"{name} is on but the XML template has no <{name}>: redeploy config_template")
             continue
         node.text = "true" if value else "false"
-    # Tetto di cellule (change offline-dataset-failures-cell-cap): scritto solo se dato.
+    # Cell cap (change offline-dataset-failures-cell-cap): written only if given.
     write_cell_cap(root, getattr(sim_params, "max_live_cells", None))
 
 
 def write_cell_cap(root, max_live_cells):
-    """user_parameters/max_live_cells, se dato. Un template senza il nodo con un tetto
-    richiesto e' un errore: main.cpp userebbe 3500 in silenzio."""
+    """user_parameters/max_live_cells, if given. A template without the node and with a cap
+    requested is an error: main.cpp would silently use 3500."""
     if max_live_cells is None:
         return
     node = root.find('.//user_parameters/max_live_cells')
@@ -186,20 +186,20 @@ def write_cell_cap(root, max_live_cells):
     node.text = str(int(max_live_cells))
 
 
-# I due container non hanno lo stesso layout, e physiboss.py li deve distinguere.
+# The two containers do not have the same layout, and physiboss.py must tell them apart.
 #
-#   singularity/container.def (locale):  PhysiCell in /bin/PhysiCell,
-#       config e output bind-montati su /virtualconfig e /virtualoutput.
+#   singularity/container.def (local):  PhysiCell in /bin/PhysiCell,
+#       config and output bind-mounted on /virtualconfig and /virtualoutput.
 #   hpc_setup_helper/remote_container.def (HPC): PhysiCell in /opt/PhysiCell,
-#       config e output sono symlink dentro /mounted, cioe' la job dir montata
-#       a run time da run_isolated_simulation.
+#       config and output are symlinks inside /mounted, that is the job dir mounted
+#       at run time by run_isolated_simulation.
 #
-# Nel container HPC /opt/PhysiCell/config punta a una directory che al momento
-# della preparazione del job NON esiste ancora, quindi non puo' fare da
-# template per prepare_isolated_job: serve una copia separata del config, il
-# cui percorso arriva da PHYSIBENCH_CONFIG_TEMPLATE (esportato dagli script
-# sbatch) o, per le immagini costruite dopo questo fix, da /opt.
-# La sua esistenza e' anche cio' che distingue i due container.
+# In the HPC container /opt/PhysiCell/config points to a directory that at the time
+# of the job preparation does NOT exist yet, so it cannot serve as the
+# template for prepare_isolated_job: a separate copy of the config is needed, whose
+# path comes from PHYSIBENCH_CONFIG_TEMPLATE (exported by the sbatch
+# scripts) or, for images built after this fix, from /opt.
+# Its existence is also what tells the two containers apart.
 PHYSIBENCH_CONFIG_TEMPLATE = (os.environ.get("PHYSIBENCH_CONFIG_TEMPLATE")
                                or "/opt/physibench_config_template")
 IS_HPC_CONTAINER = os.path.isdir(PHYSIBENCH_CONFIG_TEMPLATE)
@@ -225,10 +225,10 @@ class LocalPhysiboss:
     elif is_singularity():
         NETWORK_PATH = "/virtualconfig/simple_tnf/boolean_network"
         CONFIG_PATH = "/virtualconfig"
-        # Va sovrascritto insieme agli altri: calcolato una volta sola sopra
-        # resterebbe il path relativo dell'host, e dentro il container la
-        # scrittura del cells.csv finirebbe fuori da /virtualconfig -- senza
-        # errore, sulle macchine dove quel path esiste.
+        # It must be overridden together with the others: computed only once above
+        # it would stay the relative host path, and inside the container the
+        # writing of cells.csv would end up outside /virtualconfig -- without
+        # error, on machines where that path exists.
         SIMPLE_TNF_PATH = "/virtualconfig/simple_tnf"
         PHYSICELL_PATH = "/bin/PhysiCell"
         OUTPUT_DIR = "/virtualoutput"
@@ -248,10 +248,10 @@ class LocalPhysiboss:
         #Set initial positions
         initial_position_cells = protocol.initial_positions.get_cells()
         if (protocol is not None):
-            # <config>/simple_tnf/cells.csv, lo stesso path usato da
-            # prepare_isolated_job e da data_extraction_physiboss: e' li' che
-            # PhysiCell lo cerca. Prima veniva scritto in boolean_network/,
-            # una cartella piu' in basso, dove non lo legge nessuno.
+            # <config>/simple_tnf/cells.csv, the same path used by
+            # prepare_isolated_job and by data_extraction_physiboss: that is where
+            # PhysiCell looks for it. It used to be written in boolean_network/,
+            # one folder lower, where nobody reads it.
             cells_path = f"{LocalPhysiboss.SIMPLE_TNF_PATH}/cells.csv"
             with open(cells_path, 'w') as f:
                 f.write("x,y,z,type\n")
@@ -274,23 +274,23 @@ class LocalPhysiboss:
                               sim_params: SimulationParameters, pool_path: str,
                               random_seed: int = 0) -> str:
         """
-        Come run_local, ma scrive config/network/XML DENTRO job_dir invece
-        che nel CONFIG_PATH/NETWORK_PATH condivisi -- usato dal backend
-        local-pool (local_pool_backend.py), dove piu' worker preparano ed
-        eseguono simulazioni in parallelo e non possono condividere stato
-        mutabile. Copia LocalPhysiboss.CONFIG_PATH come template di sola
-        lettura (non viene mai scritto qui), poi edita solo la copia
-        isolata. Ritorna job_dir stesso (contiene config/ e output/), pronto
-        per essere bind-montato su /mounted da
+        Like run_local, but writes config/network/XML INSIDE job_dir instead of
+        in the shared CONFIG_PATH/NETWORK_PATH -- used by the local-pool
+        backend (local_pool_backend.py), where several workers prepare and
+        run simulations in parallel and cannot share mutable
+        state. It copies LocalPhysiboss.CONFIG_PATH as a read-only template
+        (it is never written here), then edits only the isolated
+        copy. It returns job_dir itself (it contains config/ and output/), ready
+        to be bind-mounted on /mounted by
         local_pool_backend.run_isolated_simulation.
         """
         if (protocol is not None):
             protocol.test()
 
-        # La job dir la crea questa funzione, non il chiamante: run_protocols_pool
-        # faceva makedirs per conto suo, il worker sull'HPC no, e il "cp -r" del
-        # template finiva su un percorso inesistente. Il contratto della funzione
-        # e' "prepara QUESTA job dir", quindi la creazione sta qui.
+        # This function creates the job dir, not the caller: run_protocols_pool
+        # did makedirs on its own, the worker on the HPC did not, and the "cp -r" of the
+        # template ended up on a path that did not exist. The contract of the function
+        # is "prepare THIS job dir", so the creation is here.
         os.makedirs(job_dir, exist_ok=True)
         config_dir = os.path.join(job_dir, "config")
         run_command(f"rm -rf {config_dir}")
@@ -328,29 +328,29 @@ def _default_project_bin() -> str:
 def run_protocols_pool(model: ModelParameters, protocols, sim_params: SimulationParameters, pool_path: str,
                         process_fn, workers=None, project_bin: str = None, max_retries: int = 0) -> None:
     """
-    Esegue una lista di protocolli IN PARALLELO (pool locale nativo, nessun
-    container/SSH -- un worker thread per job dir isolata, esecuzione
-    diretta del binario PhysiCell/PhysiBoSS gia' compilato, stile
-    tubulomodel/local-pool ma senza passare da apptainer), invece che uno
-    alla volta con LocalPhysiboss.run_local. Comportamento di DEFAULT (non
-    un'opzione): sostituisce il ciclo sequenziale che era il collo di
-    bottiglia piu' lento della pipeline locale (i 48 protocolli di test
-    online, ripetuti per ogni candidato mutato negli stadi vecchi, oggi
-    rimossi, base_pool/pool).
+    Runs a list of protocols IN PARALLEL (native local pool, no
+    container/SSH -- one worker thread per isolated job dir, direct
+    execution of the already compiled PhysiCell/PhysiBoSS binary, in the style of
+    tubulomodel/local-pool but without going through apptainer), instead of one
+    at a time with LocalPhysiboss.run_local. DEFAULT behaviour (not
+    an option): it replaces the sequential loop that was the slowest
+    bottleneck of the local pipeline (the 48 online test protocols,
+    repeated for every mutated candidate in the old stages, now
+    removed, base_pool/pool).
 
-    process_fn(index, output_dir_or_None) e' chiamata una volta per
-    protocollo, con l'indice ORIGINALE in `protocols` (non l'ordine di
-    completamento) e la job dir isolata (con output/ dentro) se la
-    simulazione e' andata a buon fine, altrimenti None dopo max_retries+1
-    tentativi. La job dir resta leggibile SOLO dentro process_fn: viene
-    ripulita subito dopo (chiamare qui alive_cells()/altre letture, non
-    salvare il path per dopo).
+    process_fn(index, output_dir_or_None) is called once per
+    protocol, with the ORIGINAL index in `protocols` (not the completion
+    order) and the isolated job dir (with output/ inside) if the
+    simulation succeeded, otherwise None after max_retries+1
+    attempts. The job dir is readable ONLY inside process_fn: it is
+    cleaned up right after (call alive_cells()/other reads here, do not
+    save the path for later).
     """
     project_bin = project_bin or _default_project_bin()
     workers = _lpb.compute_workers(omp_threads=1, workers_arg=workers)
-    # Forza 1 thread OpenMP/simulazione: N worker x 1 thread, non pochi
-    # worker x 3 thread (stessa scelta di local_pool_backend.py, gia'
-    # verificata empiricamente per tubulomodel).
+    # Force 1 OpenMP thread/simulation: N workers x 1 thread, not a few
+    # workers x 3 threads (same choice as local_pool_backend.py, already
+    # verified empirically for tubulomodel).
     sim_params_1t = dataclasses.replace(sim_params, num_threads=1)
 
     tmp_root = tempfile.mkdtemp(prefix="physiboss_protocols_pool_")
@@ -363,16 +363,16 @@ def run_protocols_pool(model: ModelParameters, protocols, sim_params: Simulation
                 os.makedirs(job_dir, exist_ok=True)
                 LocalPhysiboss.prepare_isolated_job(job_dir, model, protocol, sim_params_1t, pool_path, random_seed=index)
                 if _lpb.run_isolated_simulation_native(job_dir, project_bin):
-                    # LocalPhysiboss.run_local ritorna LocalPhysiboss.OUTPUT_DIR
-                    # (la sottocartella "output", non la job dir radice) --
-                    # process_fn (alive_cells() negli stadi vecchi base_pool/
-                    # pool) si aspetta esattamente
-                    # quel path per leggere i risultati MultiCellDS. Tornare
-                    # job_dir invece della sua sottocartella "output" faceva
-                    # fallire *ogni* protocollo con FileNotFoundError dentro
-                    # alive_cells(), scambiato per un fallimento della
-                    # simulazione (root cause del bug "tutti i 48 protocolli
-                    # falliscono sempre", trovato con il debug del 2026-08-14).
+                    # LocalPhysiboss.run_local returns LocalPhysiboss.OUTPUT_DIR
+                    # (the "output" subfolder, not the root job dir) --
+                    # process_fn (alive_cells() in the old stages base_pool/
+                    # pool) expects exactly
+                    # that path to read the MultiCellDS results. Returning
+                    # job_dir instead of its "output" subfolder made
+                    # *every* protocol fail with FileNotFoundError inside
+                    # alive_cells(), mistaken for a failure of the
+                    # simulation (root cause of the bug "all 48 protocols
+                    # always fail", found with the debug of 2026-08-14).
                     return index, os.path.join(job_dir, "output")
                 err_path = os.path.join(job_dir, "finished.err")
                 stderr_path = os.path.join(job_dir, "native_stderr.log")

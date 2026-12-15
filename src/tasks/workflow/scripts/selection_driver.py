@@ -1,48 +1,48 @@
 """
 selection_driver.py
 -------------------
-Selezione dei modelli in due fasi, con un solo driver (change interface-mutation-selection,
+Model selection in two phases, with a single driver (change interface-mutation-selection,
 spec benchmark-construction/model-selection-workflow):
 
-  interface  unita' = modello di base, candidati = le sue interfacce (INTERFACE: N 10 / B 100 / M 1000)
-  mutation   unita' = interfaccia tenuta, candidati = i suoi mutanti (MUTATION: N 35 / B 350 / M 1050)
+  interface  unit = base model, candidates = its interfaces (INTERFACE: N 10 / B 100 / M 1000)
+  mutation   unit = kept interface, candidates = its mutants (MUTATION: N 35 / B 350 / M 1050)
 
-Per ogni unita' i candidati si simulano in ordine di estrazione, a chunk sull'HPC
-(selection_pool_job.sh, selection_chunk_worker.py con la regola di Hoad sul nodo). Appena i primi
-j*B candidati EFFETTIVI sono noti (j >= 2) e tutti quelli estratti prima sono finiti, si fa il
-controllo a batch con max-min (selection_maxmin.batch_maxmin): l'unita' si ferma da sola se
-f < SELECTION_STOP_F o al tetto M. Una unita' ferma non riceve altri chunk; i chunk in volo si
-recuperano e i loro candidati restano su disco fuori dalla selezione. Le famiglie con al piu'
-NUM_GENERICS_BY_FAMILY interfacce valide si prendono tutte (fase interface).
+For each unit the candidates are simulated in draw order, in chunks on the HPC
+(selection_pool_job.sh, selection_chunk_worker.py with Hoad's rule on the node). As soon as the first
+j*B EFFECTIVE candidates are known (j >= 2) and all those drawn before them have finished, the
+batch check with max-min is run (selection_maxmin.batch_maxmin): the unit stops by itself if
+f < SELECTION_STOP_F or at the cap M. A stopped unit receives no more chunks; chunks in flight are
+fetched and their candidates stay on disk outside the selection. Families with at most
+NUM_GENERICS_BY_FAMILY valid interfaces are taken whole (interface phase).
 
-Uso (da src/tasks; la rule Snakemake fa lo stesso):
+Usage (from src/tasks; the Snakemake rule does the same):
 
   python workflow/scripts/selection_driver.py run --phase interface --config config/config.yaml
   python workflow/scripts/selection_driver.py run --phase mutation  --config config/config.yaml
   python workflow/scripts/selection_driver.py interface-assignment --config config/config.yaml
   python workflow/scripts/selection_driver.py pool --config config/config.yaml
 
-Il driver dura giorni: si lancia in uno screen. Un nuovo avvio riprende da cio' che c'e' su disco
-(stesse estrazioni, stessi seed). Freni a mano: <radice della fase>/STOP ferma tutto (i chunk in
-volo finiscono), <radice>/stop_list (unita' o famiglie, una per riga) ferma quelle.
+The driver runs for days: launch it in a screen. A new start resumes from what is on disk
+(same draws, same seeds). Manual brakes: <phase root>/STOP stops everything (chunks in
+flight finish), <root>/stop_list (units or families, one per line) stops those.
 
-Modi (design D11: nessun file gia' su disco si cancella o si riscrive):
-  normale          simula; i conteggi si accodano soltanto.
-  --no-simulation  nessuna simulazione: ricalcola i controlli dai dati gia' su disco e scrive i
-                   file di selezione; se servisse anche una sola simulazione, errore. Non scrive
-                   nulla in chunks/, counts/, state/, failed_logs/, models/.
-  solo controllo   automatico quando ogni unita' e' gia' ferma e nulla e' in volo: scrive solo
-                   done.json (e, per la fase interface, parents.json se manca).
+Modes (design D11: no file already on disk is deleted or rewritten):
+  normal           simulates; the counts are only appended.
+  --no-simulation  no simulation: recomputes the checks from the data already on disk and writes
+                   the selection files; if even one simulation is needed, error. Writes
+                   nothing in chunks/, counts/, state/, failed_logs/, models/.
+  check only       automatic when every unit is already stopped and nothing is in flight: writes only
+                   done.json (and, for the interface phase, parents.json if missing).
 
-Uscite per unita' (<radice>/<unita'>/): models/, sim/ (chunks/, counts/, state/, failed_logs/,
-energy_cache.npz), checks.jsonl, report.json(l), D.npy, kept.json, stopped.json; per la fase
-mutation anche draw.json ed eventualmente exhausted.json. Alla radice: STATUS.md, campaign.json,
-done.json, e per la fase interface parents.json e cross_branch_report.json.
+Outputs per unit (<root>/<unit>/): models/, sim/ (chunks/, counts/, state/, failed_logs/,
+energy_cache.npz), checks.jsonl, report.json(l), D.npy, kept.json, stopped.json; for the
+mutation phase also draw.json and possibly exhausted.json. At the root: STATUS.md, campaign.json,
+done.json, and for the interface phase parents.json and cross_branch_report.json.
 
-Nomi rimasti dai dati gia' prodotti (non si cambiano: identificano file su disco e sull'HPC):
-i chunk si chiamano L1_<famiglia>__cNNN (interface) e L2_<interfaccia>__cNNN (mutation),
-l'archivio di un chunk e' clustering.tar (selection_hpc.CHUNK_TAR), e il campo parent_by di
-interface_assignment.jsonl vale "phase1_batch_maxmin" o "take_all".
+Names kept from the data already produced (not changed: they identify files on disk and on the HPC):
+chunks are called L1_<family>__cNNN (interface) and L2_<interface>__cNNN (mutation),
+the archive of a chunk is clustering.tar (selection_hpc.CHUNK_TAR), and the parent_by field of
+interface_assignment.jsonl is "phase1_batch_maxmin" or "take_all".
 """
 
 import argparse
@@ -71,19 +71,19 @@ from simulation_model_protocol import SimulationParameters
 
 PHASES = ("interface", "mutation")
 FINISHED = ("done", "discarded", "removed")
-# Prefisso dei nomi dei chunk e separatore dell'indice di estrazione negli identificativi.
+# Prefix of the chunk names and separator of the draw index in the identifiers.
 CHUNK_PREFIX = {"interface": "L1_", "mutation": "L2_"}
 ID_SEP = {"interface": "__I", "mutation": "__M"}
 PARENTS_FILE = "parents.json"
 DONE_FILE = "done.json"
 RUN_FILE = "run.json"
-MAX_TIME_LIMIT_SECONDS = 24 * 3600     # MaxTime della partizione cpu_sapphire
+MAX_TIME_LIMIT_SECONDS = 24 * 3600     # MaxTime of the partition cpu_sapphire
 
 
-# --------------------------------------------------------------------------- configurazione
+# --------------------------------------------------------------------------- configuration
 
 class Cfg:
-    """config.yaml; i percorsi sono relativi a src/tasks (dove gira Snakemake)."""
+    """config.yaml; paths are relative to src/tasks (where Snakemake runs)."""
 
     def __init__(self, path):
         with open(path) as f:
@@ -114,7 +114,7 @@ class Cfg:
         return self[phase.upper()]
 
     def lock_dir(self):
-        """Cartella del lock dei posti, comune alle due fasi."""
+        """Directory of the slots lock, shared by the two phases."""
         return os.path.commonpath([self.root_of("interface"), self.root_of("mutation")])
 
 
@@ -124,25 +124,25 @@ def sim_params_dict():
     sp = SimulationParameters.get_test_defaults()
     if sp.max_time != 2160 or sp.save_interval != 60:
         raise RuntimeError(f"expected max_time 2160 / save_interval 60 (37 frames), got {sp.max_time}/{sp.save_interval}")
-    # Solo la selezione accende gli interruttori del simulatore (change
-    # clustering-live-counts-early-stop): conta le vive da se', si ferma
-    # all'estinzione (il worker completa i frame con 0), tetto sulle sole vive.
+    # Only the selection turns on the simulator switches (change
+    # clustering-live-counts-early-stop): it counts the live cells itself, stops
+    # at extinction (the worker completes the frames with 0), cap on live cells only.
     sp = dataclasses.replace(sp, write_live_counts=True, stop_on_extinction=True, cell_cap_live_only=True)
     return dataclasses.asdict(sp)
 
 
 def rule_params(cfg):
-    """Parametri della regola di Hoad a blocchi con tetto (change level1-campaign-hoad-capped)."""
+    """Parameters of the capped block Hoad rule (change level1-campaign-hoad-capped)."""
     p = {"e": float(cfg["SELECTION_HOAD_E"]), "z": float(cfg["SELECTION_HOAD_Z"]),
          "first_check": int(cfg["SELECTION_FIRST_CHECK"]), "block": int(cfg["SELECTION_BLOCK"]),
          "lookahead": int(cfg["SELECTION_LOOKAHEAD"]), "cap": int(cfg["SELECTION_MAX_REPLICATES"])}
     import replicate_rule as rr
-    rr.HoadRule(**p)                      # errore subito se i parametri non sono validi
+    rr.HoadRule(**p)                      # fails immediately if the parameters are not valid
     return p
 
 
 def set_cfg(cfg, phase):
-    """Parametri di un chunk della fase (chunk.json)."""
+    """Parameters of a chunk of the phase (chunk.json)."""
     return {"rule": rule_params(cfg), "pilot": False,
             "zero_fraction": float(cfg["SELECTION_ZERO_FRACTION"]),
             "replicate_seed": int(cfg["REPLICATE_SEED"]), "protocol_seed": int(cfg["PROTOCOL_SEED"]),
@@ -163,7 +163,7 @@ def _positive_int(value, key):
 
 
 def _time_limit(value, key):
-    """Un limite SLURM "H:MM:SS" o "HH:MM:SS", al massimo 24 h (change level2-time-limit-by-family)."""
+    """A SLURM limit "H:MM:SS" or "HH:MM:SS", at most 24 h (change level2-time-limit-by-family)."""
     m = re.fullmatch(r"(\d{1,2}):(\d{2}):(\d{2})", value) if isinstance(value, str) else None
     if m is None or int(m.group(2)) > 59 or int(m.group(3)) > 59:
         raise ValueError(f"{key} must be a string H:MM:SS or HH:MM:SS, got {value!r}")
@@ -174,7 +174,7 @@ def _time_limit(value, key):
 
 
 def phase_settings(cfg, phase):
-    """Impostazioni di esecuzione della fase, validate (non cambiano i risultati)."""
+    """Run settings of the phase, validated (they do not change the results)."""
     b = cfg.block(phase)
     name = phase.upper()
     size = _positive_int(b["chunk_size"], f"{name}.chunk_size")
@@ -207,13 +207,13 @@ def phase_settings(cfg, phase):
 
 
 def default_account_name(cfg):
-    """Nome dell'account di default: la parte utente di remote_url (es. rsmeriglio)."""
+    """Name of the default account: the user part of remote_url (e.g. rsmeriglio)."""
     return str(cfg["remote_url"]).split("@")[0]
 
 
 def extra_accounts(cfg, phase):
-    """Account aggiuntivi della fase (change two-hpc-accounts-level2), validati: lista di
-    {name, remote_url, remote_base, max_chunks}. max_chunks intero >= 0 (0 = nessun chunk nuovo)."""
+    """Additional accounts of the phase (change two-hpc-accounts-level2), validated: list of
+    {name, remote_url, remote_base, max_chunks}. max_chunks integer >= 0 (0 = no new chunks)."""
     entries = cfg.block(phase).get("extra_accounts") or []
     where0 = f"{phase.upper()}.extra_accounts"
     if not isinstance(entries, list):
@@ -239,8 +239,8 @@ def extra_accounts(cfg, phase):
 
 
 def make_remotes(cfg, phase):
-    """Account della fase in ordine (default per primo): nome -> {"remote", "cap"}. Default:
-    remote_url e selection_remote_*, tetto = max_chunks della fase dentro SELECTION_TOTAL_MAX_CHUNKS."""
+    """Accounts of the phase in order (default first): name -> {"remote", "cap"}. Default:
+    remote_url and selection_remote_*, cap = max_chunks of the phase within SELECTION_TOTAL_MAX_CHUNKS."""
     st = phase_settings(cfg, phase)
     default = sh.SshRemote(cfg["remote_url"], cfg["selection_remote_jobs_path"],
                            cfg["selection_remote_results_path"], cfg["selection_pool_script_name"],
@@ -255,7 +255,7 @@ def make_remotes(cfg, phase):
     return accounts
 
 
-# --------------------------------------------------------------------------- file
+# --------------------------------------------------------------------------- files
 
 def _now():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
@@ -292,7 +292,7 @@ def _count_lines(path):
 
 
 def read_name_list(path):
-    """Nomi (famiglie o unita') da un file di testo, uno per riga, '#' commento; ordine conservato."""
+    """Names (families or units) from a text file, one per line, '#' comment; order kept."""
     if not os.path.isfile(path):
         return []
     out = []
@@ -306,8 +306,8 @@ def read_name_list(path):
 
 @contextlib.contextmanager
 def slots_lock(lock_dir):
-    """Lock esclusivo (flock) sull'apertura dei chunk, condiviso dalle due fasi: contare i chunk
-    aperti e registrarne uno nuovo e' una sezione critica."""
+    """Exclusive lock (flock) on chunk opening, shared by the two phases: counting the open
+    chunks and registering a new one is a critical section."""
     os.makedirs(lock_dir, exist_ok=True)
     with open(os.path.join(lock_dir, ".selection_slots.lock"), "a+") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
@@ -318,9 +318,9 @@ def slots_lock(lock_dir):
 
 
 def open_chunks_on_disk(roots, account=None, default_account=None):
-    """Chunk non completi su disco nelle radici date (<radice>/<unita'>/sim/chunks/chunks.json).
-    Una fase ferma (file STOP nella sua radice) non risottomette i chunk incompleti: quelli senza
-    job in volo non contano. Con account conta solo i chunk di quell'account (senza campo: default)."""
+    """Incomplete chunks on disk in the given roots (<root>/<unit>/sim/chunks/chunks.json).
+    A stopped phase (STOP file in its root) does not resubmit incomplete chunks: those without a
+    job in flight do not count. With account, only the chunks of that account count (no field: default)."""
     n = 0
     for root in roots:
         stopped = os.path.exists(os.path.join(root, "STOP"))
@@ -331,11 +331,11 @@ def open_chunks_on_disk(roots, account=None, default_account=None):
     return n
 
 
-# --------------------------------------------------------------------------- estrazioni
+# --------------------------------------------------------------------------- draws
 
 def interface_provider(cfg, family, base_dir):
-    """provider(n): i primi n candidati interfaccia (prefix-stable, la stessa estrazione seminata
-    della campagna del 2026-11-10), con i .bnd/.cfg generici scritti in base_dir/models se mancano."""
+    """provider(n): the first n interface candidates (prefix-stable, the same seeded draw
+    as the campaign of 2026-11-10), with the generic .bnd/.cfg written in base_dir/models if missing."""
     models = os.path.join(base_dir, "models")
     cache = {}
 
@@ -357,25 +357,25 @@ def interface_provider(cfg, family, base_dir):
 
 
 def find_interface_base(cfg, interface):
-    """(famiglia, percorso senza estensione del modello dell'interfaccia) nella fase interface."""
+    """(family, path without extension of the interface model) in the interface phase."""
     family = interface.split("__I")[0]
     return family, os.path.join(cfg.root_of("interface"), family, "models", interface)
 
 
 def mutant_draw(cfg, interface, set_dir, n, max_attempts=None):
-    """Estrazione incrementale dei mutanti (change level2-campaign).
+    """Incremental draw of the mutants (change level2-campaign).
 
-    Lo stato sta in <set_dir>/draw.json (record di draw_mutants) e i modelli in <set_dir>/models.
-    Se i mutanti accettati sono gia' almeno n non si estrae nulla. Altrimenti si riprende dallo
-    stato salvato: il risultato e' lo stesso di un'estrazione da zero (draw_mutants, state=).
-    max_attempts: tetto ai tentativi di questa chiamata; se raggiunto, il record ha exhausted = True."""
+    The state is in <set_dir>/draw.json (record of draw_mutants) and the models in <set_dir>/models.
+    If the accepted mutants are already at least n, nothing is drawn. Otherwise it resumes from the
+    saved state: the result is the same as a draw from scratch (draw_mutants, state=).
+    max_attempts: cap on the attempts of this call; if reached, the record has exhausted = True."""
     import io
     path = os.path.join(set_dir, "draw.json")
     state = _read_json(path)
     if state is not None and len(state["candidates"]) >= n:
         return state
     family, base = find_interface_base(cfg, interface)
-    with contextlib.redirect_stdout(io.StringIO()):          # mutate() stampa una riga per tentativo
+    with contextlib.redirect_stdout(io.StringIO()):          # mutate() prints one line per attempt
         rec = cc.draw_mutants(base, interface, os.path.join(set_dir, "models"), n, int(cfg["MUTATION_SEED"]),
                               cfg["MUTATION_P"], int(cfg["MIN_MUTATIONS"]), int(cfg["MAX_MUTATIONS"]),
                               int(cfg["MAX_CREATED_NODES"]), log=lambda *a: None, state=state,
@@ -385,15 +385,15 @@ def mutant_draw(cfg, interface, set_dir, n, max_attempts=None):
 
 
 def mutant_items(rec, set_dir, family):
-    """Candidati nel formato dei chunk ({id, family, model, draw_index, base})."""
+    """Candidates in the chunk format ({id, family, model, draw_index, base})."""
     return [{"id": c["id"], "family": family, "model": c["id"], "draw_index": c["draw_index"],
              "base": os.path.join(set_dir, "models", c["id"])} for c in rec["candidates"]]
 
 
-# --------------------------------------------------------------------------- un'unita'
+# --------------------------------------------------------------------------- one unit
 
 class UnitSet:
-    """Stato di un'unita' nella fase: chunk, estrazione, controlli, report."""
+    """State of a unit in the phase: chunks, draw, checks, report."""
 
     def __init__(self, cfg, phase, unit, family, root):
         self.cfg, self.phase, self.unit, self.family = cfg, phase, unit, family
@@ -406,25 +406,25 @@ class UnitSet:
         self.exhausted_path = os.path.join(self.dir, "exhausted.json")
         self.exhausted = os.path.isfile(self.exhausted_path)
         self.stopped_path = os.path.join(self.dir, "stopped.json")
-        self.stopped = _read_json(self.stopped_path)          # None finche' la regola non la ferma
+        self.stopped = _read_json(self.stopped_path)          # None until the rule stops it
         self.checks_path = os.path.join(self.dir, "checks.jsonl")
         self.kept_path = os.path.join(self.dir, "kept.json")
         self.last_report = (self.history(1) or [None])[-1]
         self._n_valid = None
         self._provider = None
 
-    # -- estrazione
+    # -- draw
     def n_valid(self):
         if self._n_valid is None:
             self._n_valid = cc.InterfaceSpace(cc.load_reference(self.cfg.ref, self.family)).count_valid()
         return self._n_valid
 
     def take_all(self):
-        """Fase interface: famiglia con al piu' NUM_GENERICS_BY_FAMILY interfacce valide, presa tutta."""
+        """Interface phase: family with at most NUM_GENERICS_BY_FAMILY valid interfaces, taken whole."""
         return self.phase == "interface" and self.n_valid() <= self.cfg.k1
 
     def check_registry(self):
-        """Ogni cartella di chunk su disco deve essere nel registro, e viceversa (design D11)."""
+        """Every chunk folder on disk must be in the registry, and vice versa (design D11)."""
         cdir = os.path.join(self.sim, "chunks")
         on_disk = set()
         if os.path.isdir(cdir):
@@ -463,11 +463,11 @@ class UnitSet:
         return cands[start:want] or None
 
     def _mutant_items(self, size, attempts_factor, block, log):
-        """I prossimi `size` mutanti non assegnati; None (e unita' esaurita) se la guardia scatta.
-        L'estrazione avanza a blocchi che finiscono ai multipli di `block`, ognuno con al massimo
-        attempts_factor x block tentativi; il primo blocco corto rende l'unita' esaurita (change
-        level2-bigger-chunks, design D3): dove e se si esaurisce dipende solo dalla sequenza dei
-        tentativi, non dalla dimensione dei chunk."""
+        """The next `size` unassigned mutants; None (and unit exhausted) if the guard triggers.
+        The draw advances in blocks that end at multiples of `block`, each with at most
+        attempts_factor x block attempts; the first short block makes the unit exhausted (change
+        level2-bigger-chunks, design D3): where and whether it is exhausted depends only on the sequence
+        of attempts, not on the chunk size."""
         start = self.assigned()
         need = start + size
         have = len(self.draw().get("candidates") or [])
@@ -487,11 +487,11 @@ class UnitSet:
                 return None
             have = len(rec["candidates"])
         if rec is None:
-            rec = mutant_draw(self.cfg, self.unit, self.dir, need)     # gia' estratti: non estrae nulla
+            rec = mutant_draw(self.cfg, self.unit, self.dir, need)     # already drawn: draws nothing
         return mutant_items(rec, self.dir, self.family)[start:start + size]
 
     def open_chunk(self, size, set_cfg_, settings, log=print, account=None):
-        """Nuovo chunk con i prossimi `size` candidati non assegnati; None se non ce ne sono."""
+        """New chunk with the next `size` unassigned candidates; None if there are none."""
         if self.phase == "interface":
             part = self._interface_items(size)
         else:
@@ -501,7 +501,7 @@ class UnitSet:
         name = sh._chunk_name(self.set_name, len(self.chunks))
         os.makedirs(os.path.join(self.sim, "chunks"), exist_ok=True)
         local = os.path.join(self.sim, "chunks", name, "payload")
-        sh._prepare_chunk(local, name, part, set_cfg_)        # errore se la cartella esiste gia'
+        sh._prepare_chunk(local, name, part, set_cfg_)        # error if the folder already exists
         self.chunks[name] = {"ids": [c["id"] for c in part], "shipped": False, "job": None, "complete": False,
                              "submissions": 0, "no_progress": 0, "sims_seen": 0, "opened_at": _now()}
         if account is not None:
@@ -509,7 +509,7 @@ class UnitSet:
         self.save()
         return name
 
-    # -- stato e controlli
+    # -- state and checks
     def statuses(self):
         out = {}
         for c in self.chunks.values():
@@ -521,9 +521,9 @@ class UnitSet:
         return int(cid.rsplit(ID_SEP[self.phase], 1)[1])
 
     def expectation(self, params):
-        """(effettivi attesi con i candidati gia' assegnati, prossimo controllo), dall'ultima riga del
-        report (change level2-fill-slots-fast-first, design D3): done + y x pending, con y = done /
-        finiti (1 se nessuno e' finito); il controllo e' il prossimo multiplo di B da 2B, al massimo M."""
+        """(effective expected with the candidates already assigned, next check), from the last line of the
+        report (change level2-fill-slots-fast-first, design D3): done + y x pending, with y = done /
+        finished (1 if none has finished); the check is the next multiple of B from 2B, at most M."""
         r = self.last_report or {}
         done = r.get("complete", 0)
         finished = done + r.get("removed", 0) + r.get("discarded", 0)
@@ -534,7 +534,7 @@ class UnitSet:
         return done + y * pending, target
 
     def kept_record(self, kept, extra):
-        """kept.json; per la fase mutation lo stesso formato dei file del livello 2 gia' su disco."""
+        """kept.json; for the mutation phase the same format as the level 2 files already on disk."""
         rec = {"interface": self.unit} if self.phase == "mutation" else {}
         rec.update({"family": self.family, "kept": kept})
         rec.update(extra)
@@ -542,12 +542,12 @@ class UnitSet:
         return rec
 
     def record(self, chunk_name, params, stop_f, base_seed, base_draws):
-        """Una riga di report (append-only) e, se ci sono controlli nuovi, la selezione a batch.
+        """One report line (append-only) and, if there are new checks, the batch selection.
 
-        Prefisso finito: i candidati con indice di estrazione minore del primo non ancora finito.
-        Gli effettivi (completi) di quel prefisso, in ordine di estrazione, vanno a
-        selection_maxmin.batch_maxmin: cosi' il controllo con j*B effettivi usa sempre gli
-        stessi candidati, qualunque sia l'ordine in cui i chunk sono finiti."""
+        Finished prefix: the candidates with draw index lower than the first not yet finished.
+        The effective (complete) ones of that prefix, in draw order, go to
+        selection_maxmin.batch_maxmin: so the check with j*B effective always uses the
+        same candidates, whatever the order in which the chunks finished."""
         states = self.statuses()
         by = {"done": [], "removed": [], "discarded": [], "active": [], None: []}
         for cid, st in states.items():
@@ -562,7 +562,7 @@ class UnitSet:
         effective = [c for c in prefix if states[c]["status"] == "done"]
         reps = [states[c]["replicates"] for c in by["done"]]
         draw = self.draw()
-        # stesse chiavi delle righe del livello 2 (fase mutation) gia' su disco
+        # same keys as the level 2 lines (mutation phase) already on disk
         rec = {"time": _now(), "chunk": chunk_name}
         if self.phase == "mutation":
             rec.update({"interface": self.unit, "family": self.family, "pilot": False})
@@ -643,10 +643,10 @@ class UnitSet:
                    for c in self.chunks.values() for cid in c["ids"])
 
 
-# --------------------------------------------------------------------------- unita' delle fasi
+# --------------------------------------------------------------------------- units of the phases
 
 def read_parents(cfg):
-    """[(famiglia, [interfacce nell'ordine delle scelte della fase interface])] da parents.json."""
+    """[(family, [interfaces in the order chosen by the interface phase])] from parents.json."""
     path = os.path.join(cfg.root_of("interface"), PARENTS_FILE)
     data = _read_json(path)
     if data is None:
@@ -659,7 +659,7 @@ def read_parents(cfg):
 
 
 def phase_units(cfg, phase):
-    """[(famiglia, [unita'])] della fase, in ordine."""
+    """[(family, [units])] of the phase, in order."""
     if phase == "interface":
         return [(f, [f]) for f in cfg.block("interface")["families"]]
     wanted = cfg.block("mutation")["units"]
@@ -672,16 +672,16 @@ def phase_units(cfg, phase):
 
 
 def write_parents(cfg, sets, params, stop_f):
-    """parents.json della fase interface (tutte le famiglie ferme): per famiglia le interfacce tenute,
-    nell'ordine delle scelte."""
+    """parents.json of the interface phase (all families stopped): per family the kept interfaces,
+    in the order of the choices."""
     fams, parents = {}, []
     for fam in cfg.block("interface")["families"]:
         s = sets[fam]
         kept = _read_json(s.kept_path)
         reason = s.stopped["reason"]
         state = {"take_all": "take_all", "f": "stopped_f", "cap": "stopped_cap"}[reason]
-        # D_sha256: sha256 di <famiglia>/D.npy (le distanze fra gli effettivi usati). Nei file del
-        # 2026-11 era lo sha256 della D di tutti gli effettivi del livello 1: qui la D e' solo quella usata.
+        # D_sha256: sha256 of <family>/D.npy (the distances between the effective ones used). In the
+        # 2026-11 files it was the sha256 of the D of all the effective ones of level 1: here D is only the one used.
         d_path = os.path.join(s.dir, "D.npy")
         fams[fam] = {"state": state, "kept": len(kept["kept"]),
                      "n_effective_used": None if reason == "take_all" else kept["n_effective"],
@@ -695,7 +695,7 @@ def write_parents(cfg, sets, params, stop_f):
 
 
 def cross_branch_report(cfg, phase, sets):
-    """Report fra rami sui modelli tenuti della fase (nessuna soglia, nessuno tolto)."""
+    """Cross-branch report on the kept models of the phase (no threshold, none removed)."""
     members = []
     for s in sets.values():
         kept = _read_json(s.kept_path)
@@ -704,10 +704,10 @@ def cross_branch_report(cfg, phase, sets):
     _write_json(os.path.join(cfg.root_of(phase), "cross_branch_report.json"), rep)
 
 
-# --------------------------------------------------------------------------- stato leggibile
+# --------------------------------------------------------------------------- readable status
 
 def write_status(root, phase, fams, sets, meta, cores_per_chunk, caps, params, default, lock_roots):
-    """STATUS.md in italiano: testa, poi per famiglia un riassunto e una riga per unita'."""
+    """STATUS.md in Italian: head, then per family a summary and one line per unit."""
     now = time.time()
     mine = sum(s.open_count() for s in sets.values())
     total = open_chunks_on_disk(lock_roots)
@@ -780,7 +780,7 @@ def write_status(root, phase, fams, sets, meta, cores_per_chunk, caps, params, d
 
 
 def run_info(tar_path):
-    """run.json dell'archivio di un chunk (scritto da selection_pool_job.sh a ogni uscita), o None."""
+    """run.json of the archive of a chunk (written by selection_pool_job.sh at every exit), or None."""
     import tarfile
     try:
         with tarfile.open(tar_path) as t:
@@ -792,8 +792,8 @@ def run_info(tar_path):
 
 def timing_entry(job, account, fetched, run, summary, sims_delta):
     """Voce "timing" di un run scaricato (change level2-bigger-chunks, design D4).
-    reason: done / walltime / exit dal run.json; nothing_fetched se non e' tornato nulla o se
-    l'archivio e' di un run precedente (job diverso); unknown se manca run.json."""
+    reason: done / walltime / exit from run.json; nothing_fetched if nothing came back or if
+    the archive is from a previous run (different job); unknown if run.json is missing."""
     e = {"job": job, "account": account}
     if not fetched:
         return dict(e, reason="nothing_fetched")
@@ -814,14 +814,14 @@ def timing_entry(job, account, fetched, run, summary, sims_delta):
     return e
 
 
-# --------------------------------------------------------------------------- la fase
+# --------------------------------------------------------------------------- the phase
 
 class SimulationRequested(RuntimeError):
-    """Modo --no-simulation: servirebbe una simulazione."""
+    """Mode --no-simulation: a simulation would be needed."""
 
 
 def _finish(cfg, phase, sets, params, stop_f, log, write_reports=True):
-    """Tutte le unita' ferme: parents.json (interface) e report fra rami, poi done.json."""
+    """All units stopped: parents.json (interface) and cross-branch report, then done.json."""
     root = cfg.root_of(phase)
     if phase == "interface":
         if not os.path.isfile(os.path.join(root, PARENTS_FILE)):
@@ -839,10 +839,10 @@ def _finish(cfg, phase, sets, params, stop_f, log, write_reports=True):
 
 def run_phase(cfg, phase, remote=None, no_simulation=False, poll_interval=30, max_no_progress=2, log=print,
               sleep=time.sleep, max_polls=None, preflight=None):
-    """Esegue la fase. Esce quando ogni unita' e' ferma (regola, tetto, presa tutta, a mano o esaurita)
-    e non c'e' nulla in volo, o dopo STOP. max_polls (per i test): esce dopo tanti giri.
-    remote: un solo remote (account di default) oppure nome -> {"remote", "cap"} con il default per
-    primo (make_remotes). Con no_simulation nessun remote: vedi il modo --no-simulation."""
+    """Runs the phase. Exits when every unit is stopped (rule, cap, taken whole, by hand or exhausted)
+    and nothing is in flight, or after STOP. max_polls (for tests): exits after that many rounds.
+    remote: a single remote (default account) or name -> {"remote", "cap"} with the default
+    first (make_remotes). With no_simulation no remote: see mode --no-simulation."""
     if phase not in PHASES:
         raise ValueError(f"phase must be one of {PHASES}, got {phase!r}")
     root = cfg.root_of(phase)
@@ -852,8 +852,8 @@ def run_phase(cfg, phase, remote=None, no_simulation=False, poll_interval=30, ma
     base_seed, base_draws = int(cfg["SELECTION_RANDOM_BASELINE_SEED"]), int(cfg["SELECTION_RANDOM_BASELINE_DRAWS"])
     settings = phase_settings(cfg, phase)
     set_cfg_ = set_cfg(cfg, phase)
-    # il file dei protocolli rilasciato deve essere quello di PROTOCOL_SEED: errore subito, prima di
-    # qualsiasi chunk (il worker lo rifiuterebbe comunque, ma solo sull'HPC)
+    # the released protocols file must be the one of PROTOCOL_SEED: fail immediately, before any
+    # chunk (the worker would refuse it anyway, but only on the HPC)
     import replicate_rule as rr
     from simulation_model_protocol import load_protocol_set
     load_protocol_set(set_cfg_["protocols_file"], set_cfg_["protocol_seed"], rr.N_PROTOCOLS)
@@ -873,7 +873,7 @@ def run_phase(cfg, phase, remote=None, no_simulation=False, poll_interval=30, ma
     def nothing_open():
         return all(c["complete"] and c["job"] is None for s in sets.values() for c in s.chunks.values())
 
-    # solo controllo: ogni unita' gia' ferma e nulla in volo -> nessun file toccato tranne done.json
+    # check only: every unit already stopped and nothing in flight -> no file touched except done.json
     if all_stopped() and nothing_open():
         log(f"[{phase}] check only: every unit already stopped")
         _finish(cfg, phase, sets, params, stop_f, log, write_reports=False)
@@ -929,7 +929,7 @@ def run_phase(cfg, phase, remote=None, no_simulation=False, poll_interval=30, ma
                                           "zero_fraction": set_cfg_["zero_fraction"], "sectors": set_cfg_["sectors"]})
     _write_json(meta_path, meta)
 
-    # ripresa: i controlli si rifanno dai dati su disco (un'unita' puo' fermarsi senza nuovi chunk)
+    # resume: the checks are redone from the data on disk (a unit can stop without new chunks)
     for s in sets.values():
         if s.stopped is None and s.chunks and not any(c["job"] is not None for c in s.chunks.values()):
             s.record(None, params, stop_f, base_seed, base_draws)
@@ -939,9 +939,9 @@ def run_phase(cfg, phase, remote=None, no_simulation=False, poll_interval=30, ma
     fam_units = {f: us for f, us in units}
 
     def eligible(s, stops):
-        """Senza chunk aperti: si'. Con chunk aperti (change level2-fill-slots-fast-first, design D3):
-        solo sotto il massimo per unita' e se i candidati gia' assegnati non bastano, secondo la resa,
-        ad arrivare al prossimo controllo."""
+        """Without open chunks: yes. With open chunks (change level2-fill-slots-fast-first, design D3):
+        only below the per-unit maximum and if the candidates already assigned are not enough, according
+        to the yield, to reach the next check."""
         if s.stopped or s.exhausted or s.unit in stops or s.family in stops:
             return False
         n_open = s.open_count()
@@ -953,8 +953,8 @@ def run_phase(cfg, phase, remote=None, no_simulation=False, poll_interval=30, ma
         return expected < target
 
     def next_eligible(stops):
-        """Turni ricavati dal disco: prima le unita' senza chunk aperti; senza priorita' poi l'unita'
-        con meno chunk, la posizione nella famiglia, l'ordine della famiglia; con priorita' il rango."""
+        """Turns taken from disk: first the units without open chunks; without priority then the unit
+        with fewer chunks, the position in the family, the order of the family; with priority the rank."""
         best = None
         for fi, fam in enumerate(fams):
             r = rank.get(fam, len(priority) + fi)
@@ -977,7 +977,7 @@ def run_phase(cfg, phase, remote=None, no_simulation=False, poll_interval=30, ma
             with slots_lock(cfg.lock_dir()):
                 free = {a: cap - open_chunks_on_disk(lock_roots, a, default) for a, cap in caps.items()}
                 while True:
-                    acc = max(free, key=free.get)       # piu' posti liberi; a parita' l'ordine del config
+                    acc = max(free, key=free.get)       # most free slots; on a tie the config order
                     if free[acc] <= 0:
                         break
                     s = next_eligible(stops)
@@ -1076,8 +1076,8 @@ def run_phase(cfg, phase, remote=None, no_simulation=False, poll_interval=30, ma
 # --------------------------------------------------------------------------- account HPC
 
 def _account_manifest(remote, timeout=600):
-    """Problemi e sha256 dei file che decidono i risultati, nella cartella base di un account HPC:
-    script del pool, tools/ (senza __pycache__), config_template/, container.sif."""
+    """Problems and sha256 of the files that decide the results, in the base folder of an HPC account:
+    pool script, tools/ (without __pycache__), config_template/, container.sif."""
     script = remote.script
     cmd = (f"cd {remote.base} || exit 3; "
            f"for d in jobs results logs; do test -d $d || echo MISSING $d; done; "
@@ -1096,9 +1096,9 @@ def _account_manifest(remote, timeout=600):
 
 
 def preflight_accounts(accounts, default, log=print, manifest=_account_manifest):
-    """Prima di partire: l'account di default deve avere jobs/, results/, logs/, lo script della
-    selezione e il container; ogni account aggiuntivo anche gli stessi sha256 del default per
-    script, tools/, config_template/ e container.sif."""
+    """Before starting: the default account must have jobs/, results/, logs/, the selection script
+    and the container; every additional account also the same sha256 as the default for
+    script, tools/, config_template/ and container.sif."""
     ref_missing, ref = manifest(accounts[default]["remote"])
     if ref_missing or not ref:
         raise RuntimeError(f"preflight: default account {default}: missing {ref_missing or 'every file'} "
@@ -1116,17 +1116,17 @@ def preflight_accounts(accounts, default, log=print, manifest=_account_manifest)
         log(f"preflight: account {name} ok ({len(got)} files identical to {default})")
 
 
-# --------------------------------------------------------------------------- dopo le fasi
+# --------------------------------------------------------------------------- after the phases
 
 def interface_assignment(cfg, out_path=None):
-    """interface_assignment.jsonl (change release-interface-assignment): una riga per ogni
-    interfaccia di parents.json, con il nodo del modello sorgente di ogni ruolo.
+    """interface_assignment.jsonl (change release-interface-assignment): one line for each
+    interface of parents.json, with the node of the source model of each role.
 
-    L'assegnazione si ricostruisce dall'estrazione seedata (draw_interfaces, prefix-stable,
-    m = 1 + l'indice piu' alto fra i modelli salvati). Prima di scrivere, ogni modello generico
-    ricostruito deve essere identico byte per byte ai .bnd/.cfg salvati dalla fase interface, per le
-    interfacce tenute e per tutti i candidati con modelli salvati: al primo file diverso nulla viene
-    scritto e si esce con errore. I modelli salvati si leggono soltanto."""
+    The assignment is rebuilt from the seeded draw (draw_interfaces, prefix-stable,
+    m = 1 + the highest index among the saved models). Before writing, every rebuilt generic model
+    must be byte-for-byte identical to the .bnd/.cfg saved by the interface phase, for the
+    kept interfaces and for all the candidates with saved models: at the first different file nothing is
+    written and it exits with an error. The saved models are only read."""
     import tempfile
     iroot = cfg.root_of("interface")
     out_path = out_path or os.path.join(iroot, "interface_assignment.jsonl")
@@ -1136,7 +1136,7 @@ def interface_assignment(cfg, out_path=None):
     for p in parents:
         by_family.setdefault(p["family"], []).append(int(p["interface"].rsplit("__I", 1)[1]))
     rows, mismatches, n_checked = [], [], 0
-    # cartella temporanea sul disco condiviso, mai in /tmp: TMPDIR se c'e', altrimenti output/tests/
+    # temporary folder on the shared disk, never in /tmp: TMPDIR if set, otherwise output/tests/
     tmp_parent = os.environ.get("TMPDIR") or os.path.join(os.path.dirname(iroot), "tests", "tmp")
     os.makedirs(tmp_parent, exist_ok=True)
     tmp_root = tempfile.mkdtemp(prefix="interface_assignment_", dir=tmp_parent)
@@ -1151,7 +1151,7 @@ def interface_assignment(cfg, out_path=None):
             rec = cc.draw_interfaces(cc.load_reference(cfg.ref, family), family, saved[-1] + 1, cfg.k1, seed)
             cands = {c["draw_index"]: c for c in rec["candidates"]}
             take_all = (_read_json(os.path.join(d, "stopped.json")) or {}).get("reason") == "take_all"
-            for i in saved:                                   # controllo byte per byte (sola lettura)
+            for i in saved:                                   # byte-for-byte check (read only)
                 c = cands.get(i)
                 if c is None:
                     mismatches.append(f"{family}__I{i:03d}: not in the regenerated draw")
@@ -1172,11 +1172,11 @@ def interface_assignment(cfg, out_path=None):
                                      "reused": role in rec["fixed_roles"]} for role in cc.ROLES},
                     "outputs_reached": c["outputs_reached"],
                     "n_valid_family": rec["n_valid"],
-                    # valore del file rilasciato (R3.3.a): resta quello di prima
+                    # value of the released file (R3.3.a): stays as before
                     "parent_by": "take_all" if take_all else "phase1_batch_maxmin",
                 })
     finally:
-        shutil.rmtree(tmp_root, ignore_errors=True)       # cartella temporanea creata qui sopra
+        shutil.rmtree(tmp_root, ignore_errors=True)       # temporary folder created above
     if mismatches:
         for m in mismatches:
             print(f"[interface-assignment] MISMATCH {m}", file=sys.stderr)
@@ -1192,8 +1192,8 @@ def interface_assignment(cfg, out_path=None):
 
 
 def _pool_is_ours(pool):
-    """True se la cartella del pool si puo' rifare: vuota, oppure scritta da questa regola
-    (mutation_counts.jsonl in testa e pool_index.json in ogni sottocartella, nient'altro)."""
+    """True if the pool folder can be rebuilt: empty, or written by this rule
+    (mutation_counts.jsonl at the top and pool_index.json in every subfolder, nothing else)."""
     entries = os.listdir(pool)
     if not entries:
         return True
@@ -1210,11 +1210,11 @@ def _pool_is_ours(pool):
 
 
 def selected_pool(cfg):
-    """Pool finale: per famiglia V0..V(K-1) in ordine (interfaccia, mutante), pool_index.json,
-    mutation_counts.jsonl e V<i>_mutations.json nel formato di create_boolean_variants.py; report fra
-    rami della fase mutation. La cartella si rifa' solo se e' vuota o scritta da questa regola."""
+    """Final pool: per family V0..V(K-1) in order (interface, mutant), pool_index.json,
+    mutation_counts.jsonl and V<i>_mutations.json in the format of create_boolean_variants.py; cross-branch
+    report of the mutation phase. The folder is rebuilt only if it is empty or written by this rule."""
     pool = cfg.path("selected_pool_dir")
-    # prima di leggere qualsiasi altra cosa (design D11): la cartella si rifa' solo se e' nostra
+    # before reading anything else (design D11): the folder is rebuilt only if it is ours
     if os.path.basename(os.path.normpath(pool)) != "selected_pool":
         raise SystemExit(f"[pool] selected_pool_dir must end in 'selected_pool', got {pool}: refusing to touch it")
     if os.path.exists(pool) and not _pool_is_ours(pool):
@@ -1271,10 +1271,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", nargs="?", default="run", choices=["run", "interface-assignment", "pool"])
     ap.add_argument("--config", required=True)
-    ap.add_argument("--phase", choices=PHASES, help="fase da eseguire (obbligatoria per run)")
+    ap.add_argument("--phase", choices=PHASES, help="phase to run (required for run)")
     ap.add_argument("--no-simulation", action="store_true",
-                    help="nessuna simulazione: selezione dai dati su disco, errore se ne servisse una")
-    ap.add_argument("--output", default=None, help="interface-assignment: file di uscita")
+                    help="no simulation: selection from the data on disk, error if one were needed")
+    ap.add_argument("--output", default=None, help="interface-assignment: output file")
     a = ap.parse_args()
     cfg = Cfg(a.config)
     if a.command == "interface-assignment":
@@ -1288,7 +1288,7 @@ def main():
     if a.no_simulation:
         run_phase(cfg, a.phase, no_simulation=True)
         return 0
-    # le unita' gia' tutte ferme non toccano l'HPC (solo controllo): nessun ssh, nessun account
+    # units already all stopped do not touch the HPC (check only): no ssh, no account
     probe = [UnitSet(cfg, a.phase, u, f, cfg.root_of(a.phase)) for f, us in phase_units(cfg, a.phase) for u in us]
     if all(s.stopped is not None and os.path.isfile(s.kept_path) for s in probe) and \
             all(c["complete"] and c["job"] is None for s in probe for c in s.chunks.values()):

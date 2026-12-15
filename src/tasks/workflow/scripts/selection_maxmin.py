@@ -1,30 +1,30 @@
 """
 selection_maxmin.py
 -----------------------
-Distanze, selezione e report del clustering (change level1-campaign-hoad-capped,
-spec signature-clustering; metodo della change 2026-11-09-two-level-signature-clustering,
-ripristinato dopo la change a 3 repliche fisse, archiviata come superata). Gira sul
-client con numpy.
+Distances, selection and report of the clustering (change level1-campaign-hoad-capped,
+spec signature-clustering; method of the change 2026-11-09-two-level-signature-clustering,
+restored after the change to 3 fixed replicates, archived as superseded). Runs on the
+client with numpy.
 
-  ||u - v||  = sqrt((1/1728) sum_{p,t} (u_{p,t} - v_{p,t})^2)            distanza di base
+  ||u - v||  = sqrt((1/1728) sum_{p,t} (u_{p,t} - v_{p,t})^2)            base distance
   E(A,B)     = (2/(n m)) sum_ij ||x_i - y_j||
                - (1/n^2) sum_{i,i'} ||x_i - x_i'|| - (1/m^2) sum_{j,j'} ||y_j - y_j'||
   D(A,B)     = sqrt(E(A,B))
-E e' la V-statistica, cioe' l'energy distance fra le distribuzioni EMPIRICHE
-delle ripetizioni: e' >= 0 e la sua radice e' una metrica esatta, quindi la
-disuguaglianza triangolare (e la garanzia di Gonzalez) vale sui dati.
-Decisione dell'utente del 2026-11-07, al posto della U-statistica: con la U
-la disuguaglianza saltava fino a 0,075 sui dati pilota.
-k-center (Gonzalez): primo centro argmax_a sum_b D(a,b), poi il piu' lontano
-dai centri; ogni candidato al centro piu' vicino; rappresentante = medoide.
-Ogni pareggio va al candidato con draw_index piu' basso: le righe sono
-ordinate per draw_index, e argmax/argmin di numpy prendono la prima occorrenza.
+E is the V-statistic, that is the energy distance between the EMPIRICAL distributions
+of the replicates: it is >= 0 and its root is an exact metric, so the
+triangle inequality (and Gonzalez's guarantee) holds on the data.
+Decision of the user of 2026-11-07, in place of the U-statistic: with the U
+the inequality failed by up to 0.075 on the pilot data.
+k-center (Gonzalez): first center argmax_a sum_b D(a,b), then the farthest
+from the centers; each candidate to the nearest center; representative = medoid.
+Every tie goes to the candidate with the lowest draw_index: the rows are
+sorted by draw_index, and numpy argmax/argmin take the first occurrence.
 
-Campagna di livello 1: la selezione si rifa' dopo ogni chunk su tutti i candidati
-completi. E(A,B) non cambia quando si aggiungono altri candidati e le ripetizioni
-di un candidato fermo sono definitive, quindi i termini (somme fra ripetizioni)
-stanno in una cache (energy_cache.npz) e si calcolano solo quelli nuovi. La cache
-e' un dato derivato: si puo' cancellare e si ricostruisce dai conteggi.
+Level 1 campaign: the selection is redone after every chunk on all the complete
+candidates. E(A,B) does not change when other candidates are added and the replicates
+of a stopped candidate are final, so the terms (sums between replicates)
+are kept in a cache (energy_cache.npz) and only the new ones are computed. The cache
+is derived data: it can be deleted and is rebuilt from the counts.
 """
 
 import json
@@ -35,10 +35,10 @@ import numpy as np
 import replicate_rule as rr
 
 
-# --------------------------------------------------------------------------- dati
+# --------------------------------------------------------------------------- data
 
 def load_signatures(set_dir, ids):
-    """{id: matrice (ripetizioni x 1728)} dalle righe di conteggi, solo le ripetizioni usate dalla regola."""
+    """{id: matrix (replicates x 1728)} from the count rows, only the replicates used by the rule."""
     out = {}
     for cid in ids:
         with open(os.path.join(set_dir, "state", cid + ".json")) as f:
@@ -59,23 +59,23 @@ def load_signatures(set_dir, ids):
     return out
 
 
-# --------------------------------------------------------------------------- distanze
+# --------------------------------------------------------------------------- distances
 
 def _base_block(X, Y, xx, yy):
-    """Distanze di base RMS fra le righe di X e di Y (forma di Gram, clip a 0)."""
+    """RMS base distances between the rows of X and of Y (Gram form, clip at 0)."""
     d2 = (xx[:, None] + yy[None, :] - 2.0 * X @ Y.T) / X.shape[1]
     np.maximum(d2, 0.0, out=d2)
     return np.sqrt(d2)
 
 
 def _pair_mean(X, Y):
-    """Media delle distanze di base fra le righe di X e di Y."""
+    """Mean of the base distances between the rows of X and of Y."""
     xx, yy = np.einsum("ij,ij->i", X, X), np.einsum("ij,ij->i", Y, Y)
     return float(_base_block(X, Y, xx, yy).sum() / (X.shape[0] * Y.shape[0]))
 
 
 def _within(X):
-    """(1/n^2) sum_{i,i'} ||x_i - x_i'|| (V-statistica, diagonale a 0)."""
+    """(1/n^2) sum_{i,i'} ||x_i - x_i'|| (V-statistic, diagonal at 0)."""
     xx = np.einsum("ij,ij->i", X, X)
     block = _base_block(X, X, xx, xx)
     np.fill_diagonal(block, 0.0)
@@ -89,10 +89,10 @@ def _combine(C, w):
 
 
 def _fill(sigs, C, w, todo):
-    """Termini dei candidati in todo, in forma CANONICA: la coppia (a, b) con a < b (ordine di
-    estrazione) si calcola sempre come _pair_mean(sigs[a], sigs[b]), qualunque dei due sia nuovo.
-    Cosi' il risultato non dipende da quando un candidato e' entrato nella cache (ordine di fine
-    dei chunk), nemmeno nell'ultima cifra."""
+    """Terms of the candidates in todo, in CANONICAL form: the pair (a, b) with a < b (draw order)
+    is always computed as _pair_mean(sigs[a], sigs[b]), whichever of the two is new.
+    So the result does not depend on when a candidate entered the cache (order of the end
+    of the chunks), not even in the last digit."""
     todo = set(todo)
     k = len(sigs)
     for a in sorted(todo):
@@ -104,7 +104,7 @@ def _fill(sigs, C, w, todo):
 
 
 def energy_matrix(sigs):
-    """(E, D) fra i candidati di sigs (lista di matrici), nell'ordine dato, senza cache."""
+    """(E, D) between the candidates of sigs (list of matrices), in the given order, without cache."""
     if any(s.shape[0] < 1 for s in sigs):
         raise ValueError("every candidate needs at least 1 replicate")
     k = len(sigs)
@@ -114,8 +114,8 @@ def energy_matrix(sigs):
 
 
 def energy_matrix_cached(set_dir, ids, sigs):
-    """(E, D, nuovi) come energy_matrix, riusando energy_cache.npz di set_dir per i candidati
-    gia' visti con lo stesso numero di ripetizioni; nuovi = candidati calcolati ora."""
+    """(E, D, new) like energy_matrix, reusing energy_cache.npz of set_dir for the candidates
+    already seen with the same number of replicates; new = candidates computed now."""
     path = os.path.join(set_dir, "energy_cache.npz")
     sizes = [s.shape[0] for s in sigs]
     old = {}
@@ -142,7 +142,7 @@ def energy_matrix_cached(set_dir, ids, sigs):
 
 
 def energy_direct(X, Y):
-    """E (V-statistica) per una coppia, con il doppio ciclo diretto (per le verifiche)."""
+    """E (V-statistic) for a pair, with the direct double loop (for checks)."""
     def nd(u, v):
         return float(np.sqrt(np.mean((u - v) ** 2)))
     n, m = len(X), len(Y)
@@ -152,10 +152,10 @@ def energy_direct(X, Y):
     return 2 * c - wx - wy
 
 
-# --------------------------------------------------------------------------- selezione
+# --------------------------------------------------------------------------- selection
 
 def k_center(D, k):
-    """Centri in ordine di scelta (indici di riga). Righe ordinate per draw_index."""
+    """Centers in order of choice (row indices). Rows sorted by draw_index."""
     k = min(k, D.shape[0])
     centres = [int(np.argmax(D.sum(axis=1)))]
     while len(centres) < k:
@@ -165,27 +165,27 @@ def k_center(D, k):
 
 
 def covering_radius(D, centres):
-    """Raggio di copertura del k-center: max_i min_c D(i, c)."""
+    """Covering radius of the k-center: max_i min_c D(i, c)."""
     return float(D[:, centres].min(axis=1).max())
 
 
 def batch_maxmin(D, N, B, M, threshold=0.05, n_known=None):
-    """Selezione a batch con max-min (change budget-batch-maxmin-selection, spec
+    """Batch selection with max-min (change budget-batch-maxmin-selection, spec
     signature-clustering "Selection is batch max-min over effective candidates").
 
-    D: distanze fra i candidati EFFETTIVI (completi) in ordine di estrazione; si usano
-    solo le prime n_known righe (default: tutte), cioe' il prefisso gia' noto.
-    Pool iniziale = primi B; scelte = k_center(pool, N) (stesso primo centro e stessi
-    pareggi di sempre); r = distanza dell'ultima scelta dalle precedenti; batch = i B
-    effettivi successivi (meno se il tetto M e' piu' vicino); f = quota del batch piu'
-    lontana di r da tutte le scelte. Stop se f < threshold (stretto); altrimenti il batch
-    entra nel pool; stop anche quando pool + batch arriva a M. Allo stop il batch appena
-    controllato entra nel pool e le scelte finali sono k_center(pool finale, N).
+    D: distances between the EFFECTIVE (complete) candidates in draw order; only
+    the first n_known rows are used (default: all), that is the prefix already known.
+    Initial pool = first B; choices = k_center(pool, N) (same first center and same
+    ties as always); r = distance of the last choice from the previous ones; batch = the next B
+    effective candidates (fewer if the cap M is closer); f = share of the batch
+    farther than r from all the choices. Stop if f < threshold (strict); otherwise the batch
+    enters the pool; also stop when pool + batch reaches M. At the stop the batch just
+    checked enters the pool and the final choices are k_center(final pool, N).
 
-    Funzione pura e deterministica: la si ricalcola da zero a ogni chiamata.
-    Restituisce {"checks": [...], "state": "running" | "waiting_data" | "stopped_f" |
-    "stopped_cap", "n_used": candidati effettivi usati, "final": {...} o None}.
-    Gli indici delle scelte sono righe di D."""
+    Pure and deterministic function: it is recomputed from scratch at every call.
+    Returns {"checks": [...], "state": "running" | "waiting_data" | "stopped_f" |
+    "stopped_cap", "n_used": effective candidates used, "final": {...} or None}.
+    The indices of the choices are rows of D."""
     n = int(D.shape[0] if n_known is None else min(n_known, D.shape[0]))
     N, B, M = int(N), int(B), int(M)
 
@@ -201,7 +201,7 @@ def batch_maxmin(D, N, B, M, threshold=0.05, n_known=None):
             state = "waiting_data"
             break
         size = min(B, M - pool)
-        if size <= 0:                       # pool gia' al tetto (B >= M)
+        if size <= 0:                       # pool already at the cap (B >= M)
             state = "stopped_cap"
             break
         if pool + size > n:
@@ -230,9 +230,9 @@ def batch_maxmin(D, N, B, M, threshold=0.05, n_known=None):
 
 
 def random_min_distance(D, N, draws, seed):
-    """Riferimento casuale (spec "Every check is reported"): per `draws` estrazioni di N righe
-    di D senza ripetizione (numpy PCG64 con `seed`), la distanza minima fra le N. Restituisce
-    mediana, minimo e massimo, con seed e numero di estrazioni."""
+    """Random reference (spec "Every check is reported"): for `draws` draws of N rows
+    of D without replacement (numpy PCG64 with `seed`), the minimum distance among the N. Returns
+    median, minimum and maximum, with seed and number of draws."""
     n = D.shape[0]
     N = min(int(N), n)
     rng = np.random.Generator(np.random.PCG64(int(seed)))
@@ -247,7 +247,7 @@ def random_min_distance(D, N, draws, seed):
 
 
 def assign(D, centres):
-    """Etichetta = posizione del centro piu' vicino; pareggio al centro con indice di riga piu' basso."""
+    """Label = position of the nearest center; a tie goes to the center with the lowest row index."""
     order = sorted(centres)
     near = np.argmin(D[:, order], axis=1)
     pos = {c: centres.index(c) for c in order}
@@ -263,7 +263,7 @@ def medoids(D, labels, k):
 
 
 def silhouette(D, labels):
-    """(media, {cluster: media}, s per candidato); s = 0 per i cluster di un solo elemento."""
+    """(mean, {cluster: mean}, s per candidate); s = 0 for the clusters of a single element."""
     n = len(labels)
     s = np.zeros(n)
     clusters = sorted(set(labels.tolist()))
@@ -279,8 +279,8 @@ def silhouette(D, labels):
 
 
 def select(set_dir, ids, k, threshold=0.7, cache=True):
-    """Distanze, k-center, medoidi e report per un insieme (ids in ordine di estrazione).
-    Scrive D.npy, E.npy, ids.json, selection.json, report.json in set_dir."""
+    """Distances, k-center, medoids and report for a set (ids in draw order).
+    Writes D.npy, E.npy, ids.json, selection.json, report.json in set_dir."""
     sigs = load_signatures(set_dir, ids)
     if cache:
         E, D, new = energy_matrix_cached(set_dir, ids, [sigs[i] for i in ids])
@@ -320,25 +320,25 @@ def select(set_dir, ids, k, threshold=0.7, cache=True):
     return selection, report
 
 
-# --------------------------------------------------------------------------- report fra rami
+# --------------------------------------------------------------------------- cross-branch report
 
 def noise_s2(state):
-    """S2_n del candidato alla sua ultima ripetizione (dallo stato della regola)."""
+    """S2_n of the candidate at its last replicate (from the state of the rule)."""
     rule = state["rule"]
     return rule["s2"].get(str(rule["n"]))
 
 
 def branch_of(cid):
-    """Ramo di un modello: la famiglia per un'interfaccia (<fam>__I###), l'interfaccia per un mutante."""
+    """Branch of a model: the family for an interface (<fam>__I###), the interface for a mutant."""
     return cid.rsplit("__", 1)[0]
 
 
 def cross_branch_report(members, closest=50):
-    """Distanze fra tutti i modelli tenuti di un livello, da insiemi diversi.
+    """Distances between all the kept models of a level, from different sets.
 
-    members: lista di (set_dir, id). Nessuna soglia (decisione dell'utente del
-    2026-11-07). Il report da' la distanza minima, la distribuzione delle
-    distanze e le `closest` coppie piu' vicine, con i rami e il rumore S2 dei due modelli.
+    members: list of (set_dir, id). No threshold (decision of the user of
+    2026-11-07). The report gives the minimum distance, the distribution of the
+    distances and the `closest` nearest pairs, with the branches and the S2 noise of the two models.
     """
     sigs, labels, s2 = [], [], []
     for set_dir, cid in members:

@@ -7,8 +7,8 @@
 # to resume completed simulation jobs and evaluations cleanly without data corruption.
 import json as _json_offline
 
-# Account HPC dell'offline (change two-hpc-accounts-offline): il blocco OFFLINE_HPC piu'
-# remote_url dell'account di default, in JSON per offline_sampling.py --accounts.
+# HPC accounts of the offline (change two-hpc-accounts-offline): the OFFLINE_HPC block plus
+# remote_url of the default account, as JSON for offline_sampling.py --accounts.
 OFFLINE_ACCOUNTS = _json_offline.dumps(dict(config["OFFLINE_HPC"], remote_url=config["remote_url"]))
 
 rule sampling:
@@ -17,15 +17,15 @@ rule sampling:
         initial_conditions = config["initial_conditions_file"],
         extraction_contexts = config["extraction_contexts_file"],
     output:
-        # Solo il marker: la cartella dei risultati non e' un output, cosi' Snakemake
-        # non la cancella mai (fallimento, --rerun-incomplete). Change
+        # Only the marker: the results folder is not an output, so Snakemake
+        # never deletes it (failure, --rerun-incomplete). Change
         # offline-dataset-failures-cell-cap, D7.
         done = config["sampling_done_file"],
     params:
         sampling_dir = config["sampling_dir"],
         n_contexts = config["sampling_number_of_contexts"],
-        # Il numero di modelli viene dal pool e si controlla contro
-        # interfacce x MUTATION.N (change offline-dataset-simulations, D8).
+        # The number of models comes from the pool and is checked against
+        # interfaces x MUTATION.N (change offline-dataset-simulations, D8).
         mutants_per_interface = config["MUTATION"]["N"],
         use_remote = "--use-remote" if config.get("use_remote", False) else "",
         # Fix: Added single quotes around the config values
@@ -40,7 +40,7 @@ rule sampling:
         chunk_total = config.get("local_pool_sampling_chunk_total", config.get("local_pool_chunk_total", 10)),
         pool_script_name = config.get("local_pool_sampling_script_name", "sampling_pool_job.sh"),
         accounts = OFFLINE_ACCOUNTS,
-        # Limite SLURM per chunk (decisione dell'utente del 2026-12-03): vedi config.
+        # SLURM limit per chunk (user decision of 2026-12-03): see config.
         time_limits = (
             (f"--time-limit '{config['local_pool_sampling_time_limit']}' "
              if config.get("local_pool_sampling_time_limit") else "")
@@ -56,17 +56,17 @@ rule sampling:
         extraction_grid_seed = config["EXTRACTION_GRID_SEED"],
         replicates = config.get("REPLICATES", 3),
         max_live_cells = config["OFFLINE_EXTRACTION_MAX_LIVE_CELLS"],
-        # Range di subject di QUESTO sito. Con entrambi a null il run copre tutto,
-        # esattamente come prima. Servono a dividere il filtraggio fra due cluster
-        # SENZA dividere la cartella del pool: entrambi enumerano tutti i subject
-        # (numerazione globale), ciascuno sottomette il proprio range.
+        # Subject range of THIS site. With both set to null the run covers everything,
+        # exactly as before. They split the filtering between two clusters
+        # WITHOUT splitting the pool folder: both enumerate all subjects
+        # (global numbering), each one submits its own range.
         subject_range = (
             (f"--subject-start {config['sampling_subject_start']} "
              if config.get("sampling_subject_start") is not None else "")
             + (f"--subject-end {config['sampling_subject_end']} "
                if config.get("sampling_subject_end") is not None else "")
         ),
-        # SOLO TEST (task 8.1), spenti di default (chiavi assenti o null).
+        # TEST ONLY (task 8.1), off by default (keys absent or null).
         test_options = (
             (f"--test-subjects {config['test_offline_subjects']} "
              if config.get("test_offline_subjects") else "")
@@ -102,26 +102,26 @@ rule sampling:
             {params.time_limits} {params.subject_range} {params.test_options}
         """
 
-# Quattro metriche con soglia, flag recommended (OR) e passes_all_metrics (AND) su tutti i 1995 modelli
-# (change offline-filter-spatial-metrics). Ogni chiave di offline_filter e' obbligatoria:
-# una chiave mancante o vuota arriva vuota e il notebook si ferma con un errore che la
-# nomina. Senza --allow-errors un errore nel notebook fa fallire la regola, e Snakemake
-# toglie le cartelle di output incomplete.
+# Four metrics with a threshold, flags recommended (OR) and passes_all_metrics (AND) on all 1995 models
+# (change offline-filter-spatial-metrics). Every key of offline_filter is mandatory:
+# a missing or empty key arrives empty and the notebook stops with an error that
+# names it. Without --allow-errors an error in the notebook makes the rule fail, and Snakemake
+# removes the incomplete output folders.
 _OFFLINE_FILTER = config.get("offline_filter") or {}
 
 def _filter_param(key):
     v = _OFFLINE_FILTER.get(key)
     return "" if v is None else v
 
-# Scelta dei modelli del dataset (change dataset-model-selection): anche qui le
-# chiavi sono obbligatorie; passate al notebook in JSON.
+# Choice of the dataset models (change dataset-model-selection): here too the
+# keys are mandatory; passed to the notebook as JSON.
 DATASET_SELECTION = _json_offline.dumps(config.get("dataset_selection") or {})
 
 rule offline_metrics:
-    # Change offline-filter-spatial-metrics (D1): cellule al frame 0; vive (anche per
-    # settore), baricentro, aggregati e allungamento al frame finale di ogni simulazione dello store dell'offline, una riga
-    # per simulazione, senza soglie.
-    # Riprendibile: le parti per tentativo in <offline_metrics_dir>/parts/<id dei parametri> restano.
+    # Change offline-filter-spatial-metrics (D1): cells at frame 0; live cells (also per
+    # sector), centroid, aggregates and elongation at the final frame of every simulation of the offline store, one row
+    # per simulation, no thresholds.
+    # Resumable: the per-attempt parts in <offline_metrics_dir>/parts/<parameter id> are kept.
     input:
         sampling_done = config["sampling_done_file"],
     output:

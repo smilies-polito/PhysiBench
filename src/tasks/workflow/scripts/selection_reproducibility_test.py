@@ -2,25 +2,25 @@
 """
 selection_reproducibility_test.py
 ---------------------------------
-Test 1 della selezione (change interface-mutation-selection, spec model-selection-workflow,
-"Selection reproducibility is tested at three levels"): riproducibilita' con un simulatore finto.
+Test 1 of the selection (change interface-mutation-selection, spec model-selection-workflow,
+"Selection reproducibility is tested at three levels"): reproducibility with a fake simulator.
 
-Esegue DUE volte, in cartelle separate sotto output/tests/selection_reproducibility/, la catena
-  fase interface (selection_driver.run_phase) -> interface_assignment -> fase mutation -> pool
-con un simulatore FINTO (nessun binario: i conteggi dipendono dal contenuto del modello, dal
-contenuto del protocollo e dal seed della ripetizione; circa un modello su quattro muore subito,
-per esercitare il filtro zeri) e un "HPC" locale (selection_hpc.LocalRemote), su una
-configurazione ridotta. Controlla che:
-  - le due esecuzioni siano identiche: candidati, modelli, conteggi, stati, D, controlli, scelte,
-    parents.json, interface_assignment.jsonl, pool (senza i campi di orario e i file di campagna
-    che dipendono dai tempi);
-  - la struttura sia quella attesa: ogni candidato completo fra 4 e 15 ripetizioni, cap_reached
-    solo a 15, i candidati tolti dal filtro zeri mai fra gli scelti, seed distinti in [0, 2^31 - 1],
-    settori solo nella fase mutation;
-  - cambiando a turno ogni chiave di seed l'uscita cambi (il test sa fallire); per PROTOCOL_SEED,
-    che deve corrispondere al file dei protocolli rilasciato, la selezione deve fermarsi subito.
-Le cartelle temporanee stanno sotto output/tests/ (mai in /tmp) e si cancellano solo se tutto
-passa e senza --keep; il test cancella solo cartelle create da lui.
+Runs TWICE, in separate folders under output/tests/selection_reproducibility/, the chain
+  interface phase (selection_driver.run_phase) -> interface_assignment -> mutation phase -> pool
+with a FAKE simulator (no binary: the counts depend on the content of the model, on the
+content of the protocol and on the seed of the replicate; about one model in four dies at once,
+to exercise the zero filter) and a local "HPC" (selection_hpc.LocalRemote), on a
+reduced configuration. It checks that:
+  - the two runs are identical: candidates, models, counts, states, D, checks, choices,
+    parents.json, interface_assignment.jsonl, pool (without the time fields and the campaign files
+    that depend on times);
+  - the structure is the expected one: every complete candidate between 4 and 15 replicates, cap_reached
+    only at 15, the candidates removed by the zero filter never among the chosen, distinct seeds in [0, 2^31 - 1],
+    sectors only in the mutation phase;
+  - changing each seed key in turn the output changes (the test can fail); for PROTOCOL_SEED,
+    which must match the released protocols file, the selection must stop at once.
+The temporary folders are under output/tests/ (never in /tmp) and are deleted only if everything
+passes and without --keep; the test deletes only folders created by itself.
 
   cd src/tasks && python workflow/scripts/selection_reproducibility_test.py --config config/config.yaml
 """
@@ -48,7 +48,7 @@ import selection_hpc as sh
 REPO = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", "..", ".."))
 TESTS_DIR = os.path.join(REPO, "output", "tests", "selection_reproducibility")
 SEED_KEYS = ("INTERFACE_SEED", "MUTATION_SEED", "REPLICATE_SEED", "PROTOCOL_SEED", "SELECTION_RANDOM_BASELINE_SEED")
-# Chiavi con orari o con l'ordine in cui finiscono i job: non si confrontano.
+# Keys with times or with the order in which the jobs finish: not compared.
 TIME_KEYS = {"time", "opened_at", "submitted_at", "started", "started_epoch", "finished", "timing"}
 
 SMALL = {
@@ -70,8 +70,8 @@ def _protocols(chunk_dir):
 
 
 def fake_simulator(spec, p, seed, job_dir):
-    """Conteggi deterministici: dinamica dal contenuto del modello e del protocollo, rumore dal seed.
-    Circa un modello su quattro muore subito in tutti i protocolli (filtro zeri)."""
+    """Deterministic counts: dynamics from the content of the model and of the protocol, noise from the seed.
+    About one model in four dies at once in all the protocols (zero filter)."""
     chunk_dir = os.path.dirname(os.path.dirname(job_dir))
     with open(os.path.join(chunk_dir, "model_pool", spec["family"], spec["model"] + ".bnd"), "rb") as f:
         content = f.read()
@@ -121,8 +121,8 @@ def _strip(x):
 
 
 def _content(path, root):
-    """Contenuto confrontabile: JSON senza orari, righe .jsonl come insieme (scritte nell'ordine in
-    cui finiscono le simulazioni), .npz per array, percorsi della radice normalizzati."""
+    """Comparable content: JSON without times, .jsonl rows as a set (written in the order in
+    which the simulations finish), .npz for arrays, root paths normalized."""
     if path.endswith(".npz"):
         z = np.load(path, allow_pickle=False)
         return {k: z[k].tobytes() + str(z[k].dtype).encode() + str(z[k].shape).encode() for k in sorted(z.files)}
@@ -137,7 +137,7 @@ def _content(path, root):
 
 
 def compare_trees(a_root, b_root):
-    """(file confrontati, file diversi o mancanti) fra output/ e data/ di due esecuzioni."""
+    """(files compared, files different or missing) between output/ and data/ of two runs."""
     skip_names = {"STATUS.md", "campaign.json"}
     n, diffs = 0, []
     for sub in ("output", "data"):
@@ -145,7 +145,7 @@ def compare_trees(a_root, b_root):
         files_a, files_b = set(), set()
         for base, acc in ((a, files_a), (os.path.join(b_root, sub), files_b)):
             for dirpath, _, files in os.walk(base):
-                if "/chunks" in dirpath:        # payload e archivi dei chunk: copie di lavoro
+                if "/chunks" in dirpath:        # payload and archives of the chunks: working copies
                     continue
                 acc |= {os.path.relpath(os.path.join(dirpath, f), base) for f in files if f not in skip_names}
         for rel in sorted(files_a | files_b):
@@ -159,7 +159,7 @@ def compare_trees(a_root, b_root):
 
 
 def check_structure(root):
-    """Problemi strutturali di una esecuzione (lista vuota se tutto torna)."""
+    """Structural problems of a run (empty list if all is well)."""
     problems, n_done, n_removed, n_kept = [], 0, 0, 0
     for phase in sd.PHASES:
         proot = os.path.join(root, "output", phase)
@@ -209,8 +209,8 @@ def check_structure(root):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", required=True)
-    ap.add_argument("--keep", action="store_true", help="non cancellare le cartelle di prova")
-    ap.add_argument("--seed-keys", nargs="*", default=list(SEED_KEYS), help="chiavi di seed da perturbare")
+    ap.add_argument("--keep", action="store_true", help="do not delete the test folders")
+    ap.add_argument("--seed-keys", nargs="*", default=list(SEED_KEYS), help="seed keys to perturb")
     args = ap.parse_args()
     real_config = os.path.abspath(args.config)
     os.makedirs(TESTS_DIR, exist_ok=True)
@@ -242,8 +242,8 @@ def main():
     for key in args.seed_keys:
         r = os.path.join(work, f"seed_{key}")
         if key == "PROTOCOL_SEED":
-            # Il set dei 48 protocolli e' un file rilasciato che registra il suo seed: con un altro
-            # PROTOCOL_SEED la selezione deve fermarsi subito con un errore che lo nomina.
+            # The set of the 48 protocols is a released file that records its seed: with another
+            # PROTOCOL_SEED the selection must stop at once with an error that names it.
             try:
                 run_pipeline(real_config, r, dict(SMALL, **{key: int(base[key]) + 1}))
                 refused = False
@@ -263,7 +263,7 @@ def main():
         ok = False
     print(f"[repro] {'PASS' if ok else 'FAIL'} ({time.time() - t0:.0f} s)")
     if ok and not args.keep:
-        shutil.rmtree(work)                 # cartella creata da questo test
+        shutil.rmtree(work)                 # folder created by this test
     else:
         print(f"[repro] work folder kept: {work}")
     return 0 if ok else 1

@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
 """
-reuse_test.py -- test di riuso delle run offline (change offline-dataset-simulations, design D5).
+reuse_test.py -- reuse test of the offline runs (change offline-dataset-simulations, design D5).
 
-Prima di convertire run offline nel dataset, si mostra che il percorso
-dell'estrazione produce le stesse identiche simulazioni. Campione:
-  - un modello per famiglia (7), scelto con SAMPLING_SEED;
-  - 2 contesti offline per modello, scelti con SAMPLING_SEED;
-  - la condizione iniziale assegnata al modello nell'offline;
-  - la replica che ruota 1, 2, 3, 1, ... sulle 14 run, cosi' ogni seed di
-    PhysiCell (0, 1, 2) e' provato almeno una volta.
-Le 14 run si rifanno con il codice dell'estrazione (payload di
-data_extraction_hpc, worker local_pool_chunk_worker, postprocess) e si
-confrontano con quelle offline:
-  - cell_data: identico in ogni campo e valore, senza tolleranza, con le posizioni
-    a 0,01 um su entrambi i lati (cell_positions: le run offline stanno nello store,
-    l'estrazione arrotonda al merge; change offline-compact-chunk-storage);
-  - input_parameters: identico in ogni campo, nessuna chiave esclusa;
-  - run_info (come si e' fermata, quanti frame: change offline-dataset-failures-cell-cap): identico.
-Scrive reuse_test.json con l'esito per run; status "passed" solo se tutte e 14
-coincidono. Va rifatto se cambiano il codice di simulazione o il container.
+Before converting offline runs into the dataset, we show that the extraction
+path produces exactly the same simulations. Sample:
+  - one model per family (7), chosen with SAMPLING_SEED;
+  - 2 offline contexts per model, chosen with SAMPLING_SEED;
+  - the initial condition assigned to the model in the offline;
+  - the replicate rotating 1, 2, 3, 1, ... over the 14 runs, so that every PhysiCell
+    seed (0, 1, 2) is tried at least once.
+The 14 runs are redone with the extraction code (payload of
+data_extraction_hpc, worker local_pool_chunk_worker, postprocess) and
+compared with the offline ones:
+  - cell_data: identical in every field and value, with no tolerance, with positions
+    at 0.01 um on both sides (cell_positions: the offline runs are in the store,
+    the extraction rounds at merge; change offline-compact-chunk-storage);
+  - input_parameters: identical in every field, no key excluded;
+  - run_info (how it stopped, how many frames: change offline-dataset-failures-cell-cap): identical.
+It writes reuse_test.json with the result per run; status "passed" only if all 14
+match. It must be redone if the simulation code or the container changes.
 
-Le 14 run girano sullo stesso backend local-pool dell'estrazione (HPC).
+The 14 runs run on the same local-pool backend as the extraction (HPC).
 """
 
 import argparse
@@ -40,8 +40,8 @@ N_CONTEXTS_PER_MODEL = 2
 def choose_sample(subjects_rows, seed, candidate_contexts):
     """[(family, model, subject_index, condition, context_number, replicate)], 14 run.
 
-    Modello e contesti escono da stream seedati per famiglia (model_stream), non
-    da un generatore condiviso: la scelta di una famiglia non dipende dalle altre."""
+    Model and contexts come from seeded streams per family (model_stream), not
+    from a shared generator: the choice for one family does not depend on the others."""
     by_family = {}
     for row in subjects_rows:
         by_family.setdefault(row["family"], []).append(row)
@@ -60,9 +60,9 @@ def offline_job(subject_index, context_number, replicate):
 
 
 def offline_runs(sampling_dir, sample):
-    """{job: (cell_data, input_parameters, run_info)} delle run offline del campione
-    presenti nello store, con tutti e tre i file. cell_data ricostruito dallo store
-    (posizioni a 0,01 um, z = 0), gli altri due dal loro testo originale."""
+    """{job: (cell_data, input_parameters, run_info)} of the offline runs of the sample
+    present in the store, with all three files. cell_data rebuilt from the store
+    (positions at 0.01 um, z = 0), the other two from their original text."""
     store = ostore.OfflineStore(os.path.join(sampling_dir, "store"))
     jobs = {offline_job(s[2], s[4], s[5]) for s in sample}
     out = {}
@@ -75,7 +75,7 @@ def offline_runs(sampling_dir, sample):
 
 
 def first_difference(a, b, path=""):
-    """Il primo campo in cui due strutture JSON differiscono, o None."""
+    """The first field where two JSON structures differ, or None."""
     if type(a) != type(b):
         return f"{path or '/'}: type {type(a).__name__} != {type(b).__name__}"
     if isinstance(a, dict):
@@ -98,16 +98,16 @@ def first_difference(a, b, path=""):
 
 
 def run_extraction_path(sample, args, conditions):
-    """Rifa' le run del campione con il codice dell'estrazione. Ritorna
-    {(family, model, cond, ctx, rep): (cell_data, input_parameters, run_info) o None},
-    letti dallo store del modello (change extraction-compact-storage, D7)."""
+    """Redoes the runs of the sample with the extraction code. Returns
+    {(family, model, cond, ctx, rep): (cell_data, input_parameters, run_info) or None},
+    read from the model store (change extraction-compact-storage, D7)."""
     import data_extraction_hpc as d
     d.CONDITIONS = conditions
     d.GRID_SEED, d.SUBSAMPLE_SEED, d.N_OFFLINE, d.GRID_SIZE = args.grid_seed, args.sampling_seed, args.n_offline, args.grid_size
     d.N_REPLICATES, d.SAVE_TIME = args.replicates, args.save_time
     d.MAX_LIVE_CELLS = args.max_live_cells
-    # Una cartella nuova per ogni esecuzione: con run gia' presenti l'estrazione
-    # le salterebbe e il test passerebbe senza rifare niente.
+    # A new folder for every execution: with runs already present the extraction
+    # would skip them and the test would pass without redoing anything.
     import time
     d.base_mount_path = os.path.join(os.path.abspath(args.scratch_dir), time.strftime("run_%Y%m%d_%H%M%S"))
     if os.path.exists(d.base_mount_path):
@@ -115,7 +115,7 @@ def run_extraction_path(sample, args, conditions):
     os.makedirs(d.base_mount_path)
     print(f"Reuse test runs in {d.base_mount_path}")
     d.times_dir = os.path.join(d.base_mount_path, "times")
-    # Account del blocco EXTRACTION_HPC e controllo all'avvio (change two-hpc-accounts-offline).
+    # Accounts of the EXTRACTION_HPC block and a check at startup (change two-hpc-accounts-offline).
     d.prepare_accounts(args.accounts, args.pool_script_name, preflight=not args.no_preflight)
     combos = d.planned_contexts(args.grid_seed, args.sampling_seed, args.n_offline, args.grid_size,
                                 sorted({s[4] for s in sample}))
@@ -138,8 +138,8 @@ def run_extraction_path(sample, args, conditions):
 
 
 def extraction_runs(base_model_dir, units):
-    """{(cond, ctx, rep): (cell_data, input_parameters, run_info) o None} dallo store del
-    modello: None se la run non c'e' o le manca un file."""
+    """{(cond, ctx, rep): (cell_data, input_parameters, run_info) or None} from the model
+    store: None if the run is not there or lacks a file."""
     stems = {f"{cond}_{ctx}_{rep}": (cond, ctx, rep) for cond, ctx, rep in units}
     store = ostore.OfflineStore(ostore.dataset_store_dir(base_model_dir), key="sim_id")
     out = {key: None for key in stems.values()}
@@ -152,13 +152,13 @@ def extraction_runs(base_model_dir, units):
 
 
 def compare_run(off, ext):
-    """Campi del confronto di una run: offline (cell_data, input_parameters, run_info)
-    contro estrazione (stessa terna o None)."""
+    """Fields of the comparison of one run: offline (cell_data, input_parameters, run_info)
+    against extraction (same triple or None)."""
     if ext is None:
         return dict(cell_data_equal=False, input_parameters_equal=False, run_info_equal=False,
                     difference="extraction run produced no files")
-    # round_cell_data sul lato estrazione non cambia niente se il merge ha gia'
-    # arrotondato (idempotente): lo rende esplicito qui.
+    # round_cell_data on the extraction side changes nothing if the merge has already
+    # rounded (idempotent): it is made explicit here.
     cd = first_difference(off[0], round_cell_data(ext[0]))
     ipd = first_difference(off[1], ext[1])
     rid = first_difference(off[2], ext[2])
@@ -170,7 +170,7 @@ def compare_run(off, ext):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sampling-dir", required=True)
-    ap.add_argument("--pool", required=True, help="selected_pool (i .bnd/.cfg dei modelli del campione)")
+    ap.add_argument("--pool", required=True, help="selected_pool (the .bnd/.cfg of the models of the sample)")
     ap.add_argument("--initial-conditions", required=True)
     ap.add_argument("--sampling-seed", type=int, required=True)
     ap.add_argument("--grid-seed", type=int, required=True)
@@ -179,19 +179,19 @@ def main():
     ap.add_argument("--replicates", type=int, default=3)
     ap.add_argument("--save-time", type=int, default=60)
     ap.add_argument("--max-live-cells", type=int, required=True,
-                    help="OFFLINE_EXTRACTION_MAX_LIVE_CELLS: lo stesso tetto dell'offline")
+                    help="OFFLINE_EXTRACTION_MAX_LIVE_CELLS: the same cap as the offline")
     ap.add_argument("--scratch-dir", required=True,
-                    help="Dove scrivere le run rifatte (fuori dal dataset), in una sottocartella nuova per esecuzione")
+                    help="Where to write the redone runs (outside the dataset), in a new subfolder per execution")
     ap.add_argument("--output", required=True, help="reuse_test.json")
     ap.add_argument("--pool-script-name", default="extraction_pool_job.sh")
     ap.add_argument("--poll-interval", type=int, default=30)
     ap.add_argument("--accounts", required=True,
-                    help="JSON del blocco EXTRACTION_HPC del config piu' remote_url dell'account di default "
+                    help="JSON of the EXTRACTION_HPC block of the config plus remote_url of the default account "
                          "(change two-hpc-accounts-offline)")
-    ap.add_argument("--no-preflight", action="store_true", help="SOLO TEST: salta il controllo degli account")
+    ap.add_argument("--no-preflight", action="store_true", help="TEST ONLY: skips the account check")
     ap.add_argument("--stale-minutes", type=int, default=1500)
     ap.add_argument("--test-contexts", default=None,
-                    help="SOLO TEST (task 8.1): contesti fra cui scegliere invece di 1..n-offline")
+                    help="TEST ONLY (task 8.1): contexts to choose from instead of 1..n-offline")
     args = ap.parse_args()
 
     import data_extraction_hpc as d

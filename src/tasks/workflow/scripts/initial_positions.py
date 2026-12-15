@@ -16,9 +16,9 @@ from typing import Dict, List, Tuple, Optional
 #            type="circle" or "square",
 #            center=(x, y),
 #            density=0.1,
-#            cell_type=0, # Sempre 0, non abbiamo mai implementato multipli booleani
+#            cell_type=0, # Always 0, we never implemented multiple booleans
 #            mode="sparse" or "contour" # dense non usato
-#            length=50.0 # raggio del cerchio o lato del quadrato
+#            length=50.0 # radius of the circle or side of the square
 #        )
 #############################################################
 
@@ -26,17 +26,17 @@ from typing import Dict, List, Tuple, Optional
 
 
 def model_stream(stage_seed: int, boolean_family: str, boolean_model: str) -> random.Random:
-    """Generatore dedicato a UN modello, derivato dalla sua identita'.
+    """Generator dedicated to ONE model, derived from its identity.
 
-    Serve un intero derivato in modo stabile: random.Random(tupla) passa per
-    hash(), e l'hash delle stringhe in Python e' randomizzato per processo
-    (PYTHONHASHSEED), quindi darebbe posizioni diverse a ogni esecuzione.
-    sha256 su una chiave canonica e' stabile fra processi, macchine e versioni.
+    A stably derived integer is needed: random.Random(tuple) goes through
+    hash(), and the hash of strings in Python is randomised per process
+    (PYTHONHASHSEED), so it would give different positions at every run.
+    sha256 on a canonical key is stable across processes, machines and versions.
 
-    L'identita' e' (famiglia, nome) e non model_ID: model_ID viene assegnato
-    dalla selezione, cioe' DOPO il filtraggio, che e' proprio la fase che ha
-    bisogno della chiave. stage_seed entra nella chiave perche' la stessa
-    identita' non produca lo stesso stream in fasi diverse.
+    The identity is (family, name) and not model_ID: model_ID is assigned
+    by the selection, that is AFTER the filtering, which is exactly the phase that
+    needs the key. stage_seed enters the key so that the same
+    identity does not produce the same stream in different phases.
     """
     key = f"{stage_seed}|{boolean_family}|{boolean_model}".encode("utf-8")
     return random.Random(int.from_bytes(hashlib.sha256(key).digest()[:8], "big"))
@@ -46,13 +46,13 @@ Cell = Tuple[float, float, float, int]  # x, y, z, cell_type_id
 # Default spacing for dense and contour modes (based on volume of 1000 u^3 in PhysiCell settings)
 SPACING_DEFAULT = 16.82
 
-# Il dominio PhysiCell e' [-domain_size, +domain_size] con domain_size = 206
-# (SimulationParameters.get_defaults). Il modulo geometrico lavorava in +/-100,
-# cioe' su meno di un quarto dell'area disponibile, e per giunta il vincolo sul
-# centro usava length/2 mentre il blob si estende di length intero: le cellule
-# potevano finire fuori dal box dichiarato. Qui i bound coincidono con il
-# dominio meno un margine, e il centro e' vincolato con length intero, quindi
-# nessuna cellula puo' uscire.
+# The PhysiCell domain is [-domain_size, +domain_size] with domain_size = 206
+# (SimulationParameters.get_defaults). The geometry module worked in +/-100,
+# that is on less than a quarter of the available area, and moreover the constraint on the
+# centre used length/2 while the blob extends by the whole length: cells
+# could end up outside the declared box. Here the bounds coincide with the
+# domain minus a margin, and the centre is constrained with the whole length, so
+# no cell can get out.
 DOMAIN_HALF_SIZE = 206.0
 BOUNDARY_MARGIN = 6.0
 X_MAX = DOMAIN_HALF_SIZE - BOUNDARY_MARGIN   # 200.0
@@ -60,55 +60,55 @@ X_MIN = -X_MAX
 Y_MAX = X_MAX
 Y_MIN = -Y_MAX
 
-# Ampiezze del regime legacy (X_MAX era 100), tenute esplicite: derivarle da
-# X_MAX le farebbe cambiare insieme al dominio e PHYSIBENCH_LEGACY non
-# riprodurrebbe piu' niente.
+# Ranges of the legacy regime (X_MAX was 100), kept explicit: deriving them from
+# X_MAX would make them change together with the domain and PHYSIBENCH_LEGACY would
+# no longer reproduce anything.
 LEGACY_HALF_SIZE = 100.0
 LEGACY_LENGTH_MIN = 50.0
 LEGACY_LENGTH_MAX = (LEGACY_HALF_SIZE * 2) / 2.6   # 76.9
 
-# Regime corrente: mediana 92 cellule, media 144, p90 304 su 2000 campioni,
-# contro 95 / 182 / 498 del regime che produsse i 612 (X_MAX=500). La coda e'
-# piu' corta perche' quel regime piazzava le cellule fuori dal dominio; qui il
-# massimo |coordinata| misurato e' 200.0 su un dominio di 206.
+# Current regime: median 92 cells, mean 144, p90 304 over 2000 samples,
+# against 95 / 182 / 498 of the regime that produced the 612 (X_MAX=500). The tail is
+# shorter because that regime placed cells outside the domain; here the
+# maximum measured |coordinate| is 200.0 on a domain of 206.
 #
-# Change rmse-distance-and-sector-coverage: LENGTH_MIN 100 -> 150 e DENSITY_MIN
-# 0.5 -> 0.2, insieme al vincolo di copertura dei settori (vedi sotto). Il
-# vincolo da solo basterebbe (nessuna configurazione con length < 122 lo
-# supera), ma con questi range l'accettazione sale dal 43% al 77% e il mix di
-# forme si riequilibra (26 quadrati / 22 cerchi invece di 32 / 16 su 48):
-# con length piccolo un quadrato raggiunge i settori d'angolo piu' facilmente
-# di un cerchio, e il vincolo favorirebbe i quadrati 2:1.
+# Change rmse-distance-and-sector-coverage: LENGTH_MIN 100 -> 150 and DENSITY_MIN
+# 0.5 -> 0.2, together with the sector coverage constraint (see below). The
+# constraint alone would be enough (no configuration with length < 122 passes
+# it), but with these ranges the acceptance rises from 43% to 77% and the mix of
+# shapes is rebalanced (26 squares / 22 circles instead of 32 / 16 out of 48):
+# with a small length a square reaches the corner sectors more easily
+# than a circle, and the constraint would favour squares 2:1.
 LENGTH_MIN = 150.0
 LENGTH_MAX = 200.0
 DENSITY_MIN = 0.2
 DENSITY_MAX = 1.0
 
-# Range di densita' del regime PHYSIBENCH_GEOMETRY=regions, congelati ai valori
-# che il regime usava prima della change (era DENSITY_MIN/DENSITY_MAX condivisi):
-# il regime e' esente dal vincolo e deve restituire esattamente le stesse
-# configurazioni di prima.
+# Density range of the PHYSIBENCH_GEOMETRY=regions regime, frozen at the values
+# that the regime used before the change (it was the shared DENSITY_MIN/DENSITY_MAX):
+# the regime is exempt from the constraint and must return exactly the same
+# configurations as before.
 REGIONS_DENSITY_MIN = 0.5
 REGIONS_DENSITY_MAX = 1.0
 
-# Copertura dei settori (change rmse-distance-and-sector-coverage). Il dominio
-# [-SECTOR_DOMAIN_HALF, +SECTOR_DOMAIN_HALF]^2 e' diviso in SECTOR_GRID x
-# SECTOR_GRID settori quadrati di lato 2*SECTOR_DOMAIN_HALF/SECTOR_GRID
-# (137.33 um con i valori qui sotto). La motilita' e' disattivata, quindi un
-# settore vuoto a t=0 resta vuoto per tutta la simulazione.
+# Sector coverage (change rmse-distance-and-sector-coverage). The domain
+# [-SECTOR_DOMAIN_HALF, +SECTOR_DOMAIN_HALF]^2 is divided into SECTOR_GRID x
+# SECTOR_GRID square sectors of side 2*SECTOR_DOMAIN_HALF/SECTOR_GRID
+# (137.33 um with the values below). Motility is off, so a sector
+# that is empty at t=0 stays empty for the whole simulation.
 SECTOR_DOMAIN_HALF = DOMAIN_HALF_SIZE
 SECTOR_GRID = 3
 MIN_CELLS_PER_SECTOR = 5
 
-# Tetto ai tentativi del ciclo di riestrazione. Con accettazione p = 0.77 per
-# tentativo, la probabilita' che 200 tentativi falliscano tutti e'
-# 0.23^200 ~ 1e-128: il tetto non scatta mai per caso, solo se un regime e'
-# configurato in modo che nessuna configurazione possa soddisfare il vincolo.
+# Cap on the attempts of the redraw loop. With acceptance p = 0.77 per
+# attempt, the probability that 200 attempts all fail is
+# 0.23^200 ~ 1e-128: the cap never triggers by chance, only if a regime is
+# configured so that no configuration can satisfy the constraint.
 MAX_COVERAGE_ATTEMPTS = 200
 
 
 def coverage_parameters():
-    """I parametri del vincolo di copertura, da registrare con il run."""
+    """The parameters of the coverage constraint, to be recorded with the run."""
     return {"domain_half": SECTOR_DOMAIN_HALF, "grid": SECTOR_GRID,
             "min_cells_per_sector": MIN_CELLS_PER_SECTOR}
 
@@ -121,11 +121,11 @@ def log_coverage_parameters(printer=print):
 
 
 def sector_counts(cells, half=None, grid=None):
-    """Numero di cellule per settore, lista di grid*grid interi (indice = riga*grid + colonna,
-    riga dal basso). `cells` e' la lista restituita da InitialPosition.get_cells().
-    Una cellula sul bordo esterno del dominio cade nell'ultimo settore della riga/colonna.
-    I default si leggono dalle costanti di modulo AL MOMENTO DELLA CHIAMATA, non alla
-    definizione, cosi' cambiarle ha effetto."""
+    """Number of cells per sector, a list of grid*grid integers (index = row*grid + column,
+    row from the bottom). `cells` is the list returned by InitialPosition.get_cells().
+    A cell on the outer edge of the domain falls in the last sector of the row/column.
+    The defaults are read from the module constants AT CALL TIME, not at
+    definition time, so changing them has effect."""
     half = SECTOR_DOMAIN_HALF if half is None else half
     grid = SECTOR_GRID if grid is None else grid
     side = 2.0 * half / grid
@@ -138,21 +138,21 @@ def sector_counts(cells, half=None, grid=None):
 
 
 def covers_all_sectors(cells, kmin=None, half=None, grid=None):
-    """True se ogni settore contiene almeno kmin cellule:  min(n_1, ..., n_{grid^2}) >= kmin.
-    Default dalle costanti di modulo, letti alla chiamata."""
+    """True if every sector contains at least kmin cells:  min(n_1, ..., n_{grid^2}) >= kmin.
+    Defaults from the module constants, read at call time."""
     kmin = MIN_CELLS_PER_SECTOR if kmin is None else kmin
     return min(sector_counts(cells, half, grid)) >= kmin
 
 @dataclass
 class InitialPosition:
-    # Serializzata dentro il set di protocolli rilasciato: cambiandone la forma
-    # va incrementato PROTOCOL_FILE_FORMAT_VERSION in simulation_model_protocol.py.
+    # Serialised inside the released protocol set: if its shape changes,
+    # PROTOCOL_FILE_FORMAT_VERSION in simulation_model_protocol.py must be incremented.
     type: str #circle or square
-    center: Tuple[float, float] #Diagonale superiore sinistra
+    center: Tuple[float, float] #Upper left corner
     density: float = 0.1
-    cell_type: str = "default" #Se vogliamo usare + booleani 
+    cell_type: str = "default" #If we want to use more booleans 
     mode: str = "sparse" #dense, sparse, contour
-    length: float = 0.0 #Lato del quadrato o raggio del cerchio
+    length: float = 0.0 #Side of the square or radius of the circle
     seed: Optional[int] = None
 
     def test_boundaries(self):
@@ -163,49 +163,49 @@ class InitialPosition:
 
     @staticmethod
     def get_random(seed: Optional[int] = None, rng: Optional[random.Random] = None):
-        """rng governa la GEOMETRIA (tipo, centro, densita', mode, length); seed
-        governa QUALI nodi del reticolo vengono occupati dentro quella geometria
-        (usato da get_cells).
+        """rng governs the GEOMETRY (type, centre, density, mode, length); seed
+        governs WHICH lattice nodes are occupied inside that geometry
+        (used by get_cells).
 
-        Sono due cose distinte e vanno seedate entrambe. Prima la geometria
-        usciva sempre dal generatore globale e il parametro seed veniva solo
-        memorizzato: la firma suggeriva che seed determinasse la posizione, ma
-        determinava solo il riempimento. Con il generatore globale la geometria
-        di un modello dipendeva da quante estrazioni erano state consumate prima,
-        cioe' da quanti modelli lo precedevano nell'enumerazione del pool --
-        dividere il pool o aggiungere un modello spostava tutto.
+        They are two distinct things and both must be seeded. Before, the geometry
+        always came from the global generator and the seed parameter was only
+        stored: the signature suggested that seed determined the position, but it
+        only determined the filling. With the global generator the geometry
+        of a model depended on how many draws had been consumed before,
+        that is on how many models preceded it in the pool enumeration --
+        splitting the pool or adding a model moved everything.
 
-        rng=None mantiene il comportamento sul generatore globale, per i
-        chiamanti che non hanno un'identita' su cui appoggiarsi.
+        rng=None keeps the behaviour on the global generator, for
+        callers that have no identity to rely on.
         """
         r = rng if rng is not None else random
-        # Popolazione iniziale raddoppiata rispetto alla versione precedente
-        # (mediana 21 -> 40 cellule su 400 campioni). Serviva perche' con ~20
-        # cellule la deviazione standard fra contesti non puo' avvicinarsi alla
-        # soglia di 30 richiesta dal filtraggio offline: la scala assoluta della
-        # popolazione e la soglia sono accoppiate.
+        # Initial population doubled with respect to the previous version
+        # (median 21 -> 40 cells over 400 samples). It was needed because with ~20
+        # cells the standard deviation across contexts cannot get close to the
+        # threshold of 30 required by the offline filtering: the absolute scale of the
+        # population and the threshold are coupled.
         #
-        # Si agisce su length x1.4 e sul limite inferiore della densita'. Il
-        # fattore 1.4 e non 2 perche' in modalita' "contour" le cellule stanno
-        # sul perimetro, che cresce linearmente e non con l'area: sqrt(2) dava
-        # solo 1.6x. Il centro resta libero fino a +/-63 (prima +/-73), quindi
-        # la diversita' spaziale su cui lavorano le otto funzioni geometriche e'
-        # sostanzialmente conservata.
+        # We act on length x1.4 and on the lower limit of the density. The
+        # factor 1.4 and not 2 because in "contour" mode the cells are on the
+        # perimeter, which grows linearly and not with the area: sqrt(2) gave
+        # only 1.6x. The centre stays free up to +/-63 (before +/-73), so
+        # the spatial diversity on which the eight geometric functions work is
+        # substantially preserved.
         #
-        # Il limite inferiore di densita' a 0.2 elimina anche le configurazioni
-        # da una sola cellula, su cui le funzioni spaziali non dicono niente.
-        # PHYSIBENCH_LEGACY=1 riporta le ampiezze precedenti al raddoppio
-        # (mediana 21 cellule invece di 40), per confronti A/B.
+        # The lower density limit of 0.2 also eliminates single-cell
+        # configurations, on which the spatial functions say nothing.
+        # PHYSIBENCH_LEGACY=1 restores the ranges from before the doubling
+        # (median 21 cells instead of 40), for A/B comparisons.
         legacy = os.environ.get("PHYSIBENCH_LEGACY") == "1"
         if legacy:
-            # ESENTE dal vincolo di copertura dei settori: questo regime esiste
-            # solo per riprodurre i risultati che hanno prodotto i 612 modelli, e
-            # il vincolo li cambierebbe. Restituisce esattamente le configurazioni
-            # di prima, nello stesso ordine di consumo del generatore.
+            # EXEMPT from the sector coverage constraint: this regime exists
+            # only to reproduce the results that produced the 612 models, and
+            # the constraint would change them. It returns exactly the configurations
+            # of before, in the same consumption order of the generator.
             length = r.uniform(LEGACY_LENGTH_MIN, LEGACY_LENGTH_MAX)
             half = LEGACY_HALF_SIZE
-            # Vincolo storico: length/2. Conservato com'era, bug compreso, perche'
-            # e' quello che ha prodotto i risultati con cui si fanno i confronti.
+            # Historical constraint: length/2. Kept as it was, bug included, because
+            # it is what produced the results used for the comparisons.
             cx = r.uniform(-half + (length / 2), half - (length / 2))
             cy = r.uniform(-half + (length / 2), half - (length / 2))
             density = r.uniform(0, 0.8)
@@ -214,26 +214,26 @@ class InitialPosition:
             return InitialPosition(type=type, center=(cx, cy), density=density,
                                    cell_type="default", mode=mode, length=length, seed=seed)
         elif os.environ.get("PHYSIBENCH_GEOMETRY") == "regions":
-            # ESENTE dal vincolo di copertura dei settori. Gli anelli "contour"
-            # (raggio <= 75 um, centro in [-35,-15]^2) non raggiungono mai il
-            # settore d'angolo opposto: il suo punto piu' vicino, (68.67, 68.67),
-            # dista almeno sqrt(2 * 83.67^2) = 118.3 um dal centro. Con il vincolo
-            # ogni anello verrebbe scartato e il regime diventerebbe di nascosto
-            # "solo sparse", un'altra distribuzione. Densita' sui range congelati
-            # REGIONS_DENSITY_MIN/MAX, per restituire le configurazioni di prima.
-            # Geometria vincolata alle regioni di valutazione FISSE del filtro
-            # offline (cerchio r=100 e quadrato +/-50 in (0,0); gli stessi
-            # spostati in (-50,-50)). Squared vale esattamente 0 se TUTTE le
-            # cellule stanno fuori dal quadrato, e la posizione iniziale e'
-            # fissa per modello su tutti i 215 contesti: un modello il cui
-            # blob non tocca i quadrati ha sigma=0 su Squared e non passa mai.
-            # Qui ogni popolazione tocca entrambi i quadrati (intersezione
-            # [-50,0]^2): centro in [-35,-15]^2; per "contour" il raggio deve
-            # restare sotto la distanza dal centro all'angolo piu' lontano del
-            # quadrato spostato (~79), per "sparse" non c'e' limite.
-            # Misurato su 3000 campioni: sparse mediana 157 cellule, taglia
-            # entrambi i quadrati nel 100%; contour 24 cellule, 98%.
-            # |coordinata| max 194 su dominio 206.
+            # EXEMPT from the sector coverage constraint. The "contour" rings
+            # (radius <= 75 um, centre in [-35,-15]^2) never reach the
+            # opposite corner sector: its closest point, (68.67, 68.67),
+            # is at least sqrt(2 * 83.67^2) = 118.3 um from the centre. With the constraint
+            # every ring would be discarded and the regime would silently become
+            # "sparse only", another distribution. Density on the frozen ranges
+            # REGIONS_DENSITY_MIN/MAX, to return the configurations of before.
+            # Geometry constrained to the FIXED evaluation regions of the offline
+            # filter (circle r=100 and square +/-50 at (0,0); the same
+            # shifted to (-50,-50)). Squared is exactly 0 if ALL the
+            # cells are outside the square, and the initial position is
+            # fixed per model over all the 215 contexts: a model whose
+            # blob does not touch the squares has sigma=0 on Squared and never passes.
+            # Here every population touches both squares (intersection
+            # [-50,0]^2): centre in [-35,-15]^2; for "contour" the radius must
+            # stay below the distance from the centre to the farthest corner of the
+            # shifted square (~79), for "sparse" there is no limit.
+            # Measured on 3000 samples: sparse median 157 cells, cuts
+            # both squares in 100%; contour 24 cells, 98%.
+            # max |coordinate| 194 on a domain of 206.
             mode = r.choice(["sparse", "contour"])
             length = r.uniform(100.0, 160.0) if mode == "sparse" else r.uniform(55.0, 75.0)
             cx = r.uniform(-35.0, -15.0)
@@ -244,25 +244,25 @@ class InitialPosition:
             return InitialPosition(type=type, center=(cx, cy), density=density,
                                    cell_type=cell_type, mode=mode, length=length, seed=seed)
 
-        # Regime di default: estrai, controlla la copertura dei settori, e in caso
-        # di rifiuto riestrai TUTTO (geometria e seed di riempimento) dallo stesso
-        # generatore r. I chiamanti ottengono il seed di riempimento proprio cosi'
-        # (seed = rng.randint(...) prima della chiamata), quindi una riestrazione
-        # ripete esattamente cio' che farebbe un chiamante per una configurazione
-        # nuova: quella accettata e' un'estrazione della stessa distribuzione,
-        # condizionata al vincolo, mai una configurazione corretta a mano.
-        # Mode sempre "sparse": un anello "contour" lascia vuoto il proprio
-        # interno, e con la motilita' disattivata resterebbe vuoto per sempre.
+        # Default regime: draw, check the sector coverage, and in case
+        # of rejection redraw EVERYTHING (geometry and filling seed) from the same
+        # generator r. Callers get the filling seed exactly this way
+        # (seed = rng.randint(...) before the call), so a redraw
+        # repeats exactly what a caller would do for a new
+        # configuration: the accepted one is a draw from the same distribution,
+        # conditioned on the constraint, never a configuration corrected by hand.
+        # Mode always "sparse": a "contour" ring leaves its own
+        # interior empty, and with motility off it would stay empty forever.
         for attempt in range(MAX_COVERAGE_ATTEMPTS):
-            # Senza seed il riempimento userebbe il generatore globale a ogni
-            # get_cells(): il controllo qui sotto e la simulazione vedrebbero due
-            # insiemi di cellule diversi. Il seed si fissa quindi sempre, da r.
+            # Without a seed the filling would use the global generator at every
+            # get_cells(): the check below and the simulation would see two
+            # different sets of cells. The seed is therefore always fixed, from r.
             if seed is None or attempt > 0:
                 seed = r.randint(0, 2**31 - 1)
             length = r.uniform(LENGTH_MIN, LENGTH_MAX)
-            # length intero, non length/2: il blob si estende di length dal
-            # centro (radius per il cerchio, half-side per il quadrato), quindi
-            # questo e' il vincolo che garantisce |coordinata| <= X_MAX.
+            # whole length, not length/2: the blob extends by length from the
+            # centre (radius for the circle, half-side for the square), so
+            # this is the constraint that guarantees |coordinate| <= X_MAX.
             lim = X_MAX - length
             cx = r.uniform(-lim, lim)
             cy = r.uniform(-lim, lim)
@@ -353,12 +353,12 @@ def fill_circle(
         if density == 1:
             cells = possible_cells
         elif max_n_cells > 0:
-            # int(density * max_n_cells) tronca a 0 per density basse (fino
-            # a 0 nel range [0, 0.8] di InitialPosition.get_random()) --
-            # cells.csv finirebbe con solo l'header, e PhysiCell va in
-            # segfault caricando un CSV di posizioni cellulari vuoto con
-            # <cell_positions enabled="true">. Almeno 1 cellula se la
-            # geometria ne ammette almeno una.
+            # int(density * max_n_cells) truncates to 0 for low density (down
+            # to 0 in the range [0, 0.8] of InitialPosition.get_random()) --
+            # cells.csv would end up with only the header, and PhysiCell
+            # segfaults when loading an empty CSV of cell positions with
+            # <cell_positions enabled="true">. At least 1 cell if the
+            # geometry admits at least one.
             rng = random.Random(seed) if seed is not None else random
             n_cells = max(1, int(density * max_n_cells))
             cells = rng.sample(possible_cells, min(n_cells, max_n_cells))
@@ -403,7 +403,7 @@ def fill_square(
 
     possible_cells: List[Cell] = []
 
-    # --- Costruzione della griglia regolare (possible_cells) ---
+    # --- Building the regular grid (possible_cells) ---
     x = x_min
     while x <= x_max:
         y = y_min
@@ -416,15 +416,15 @@ def fill_square(
 
     cells: List[Cell] = []
 
-    # --- Riempimento in base al mode ---
+    # --- Filling according to the mode ---
 
     if mode == "sparse" or mode == "dense":
         if density == 1:
             cells = possible_cells
         elif max_n_cells > 0:
-            # Vedi commento analogo in fill_circle: mai 0 celle se la
-            # geometria ne ammette almeno una, altrimenti cells.csv finisce
-            # con solo l'header e PhysiCell va in segfault.
+            # See the analogous comment in fill_circle: never 0 cells if the
+            # geometry admits at least one, otherwise cells.csv ends up
+            # with only the header and PhysiCell segfaults.
             rng = random.Random(seed) if seed is not None else random
             n_cells = max(1, int(density * max_n_cells))
             cells = rng.sample(possible_cells, min(n_cells, max_n_cells))
@@ -437,7 +437,7 @@ def fill_square(
         y_max = max(cell[1] for cell in possible_cells)
         for cell in possible_cells:
             x, y, _, _ = cell
-            # Se il punto è vicino a uno dei 4 bordi
+            # If the point is close to one of the 4 edges
             if x == x_min or x == x_max or y == y_min or y == y_max:
                 cells.append(cell)
 
@@ -447,27 +447,27 @@ def fill_square(
     return cells
 
 
-# ==================== CONDIZIONI INIZIALI CONDIVISE ====================
-# Change offline-dataset-simulations: cinque popolazioni iniziali condivise da
-# tutti i modelli (una per modello nell'offline, tutte e cinque nel dataset),
-# estratte UNA volta da INITIAL_CONDITIONS_SEED e rilasciate in
-# initial_conditions.json. Il file contiene la ricetta di ogni condizione
-# (geometria + seed di riempimento accettato), non l'elenco delle cellule: la
-# ricetta le determina per intero, e get_cells() le ricostruisce.
+# ==================== SHARED INITIAL CONDITIONS ====================
+# Change offline-dataset-simulations: five initial populations shared by
+# all the models (one per model in the offline, all five in the dataset),
+# drawn ONCE from INITIAL_CONDITIONS_SEED and released in
+# initial_conditions.json. The file contains the recipe of each condition
+# (geometry + accepted filling seed), not the list of cells: the
+# recipe determines them entirely, and get_cells() rebuilds them.
 #
-# Cambiando la forma del file va incrementato INITIAL_CONDITIONS_FORMAT_VERSION.
+# If the shape of the file changes, INITIAL_CONDITIONS_FORMAT_VERSION must be incremented.
 INITIAL_CONDITIONS_FORMAT_VERSION = 1
 N_INITIAL_CONDITIONS = 5
 
 
 def draw_initial_conditions(seed: int, n: int = N_INITIAL_CONDITIONS) -> List[InitialPosition]:
-    """Le n condizioni iniziali, estratte da UN generatore inizializzato con seed.
+    """The n initial conditions, drawn from ONE generator initialised with seed.
 
-    Per k = 1..n: seed di riempimento = rng.randint(...), poi get_random(seed, rng),
-    cioe' il regime di default (sparse + vincolo di copertura dei settori), la
-    stessa procedura dei 48 protocolli online. Gli altri regimi (PHYSIBENCH_LEGACY,
-    PHYSIBENCH_GEOMETRY=regions) cambierebbero in silenzio la distribuzione:
-    se sono attivi ci si ferma.
+    For k = 1..n: filling seed = rng.randint(...), then get_random(seed, rng),
+    that is the default regime (sparse + sector coverage constraint), the
+    same procedure as the 48 online protocols. The other regimes (PHYSIBENCH_LEGACY,
+    PHYSIBENCH_GEOMETRY=regions) would silently change the distribution:
+    if they are active it stops.
     """
     if os.environ.get("PHYSIBENCH_LEGACY") == "1" or os.environ.get("PHYSIBENCH_GEOMETRY"):
         raise RuntimeError(
@@ -478,8 +478,8 @@ def draw_initial_conditions(seed: int, n: int = N_INITIAL_CONDITIONS) -> List[In
 
 
 def save_initial_conditions(path: str, conditions: List[InitialPosition], seed: int) -> None:
-    """Scrive initial_conditions.json: seed, parametri di copertura e, per ogni
-    condizione (numerata da 1), la ricetta: geometria e seed di riempimento."""
+    """Writes initial_conditions.json: seed, coverage parameters and, for each
+    condition (numbered from 1), the recipe: geometry and filling seed."""
     payload = {
         "format_version": INITIAL_CONDITIONS_FORMAT_VERSION,
         "initial_conditions_seed": int(seed),
@@ -497,10 +497,10 @@ def save_initial_conditions(path: str, conditions: List[InitialPosition], seed: 
 
 
 def load_initial_conditions(path: str) -> Dict[int, InitialPosition]:
-    """Legge initial_conditions.json: {numero: InitialPosition}, numeri 1..5.
+    """Reads initial_conditions.json: {number: InitialPosition}, numbers 1..5.
 
-    Un file di un'altra forma o con un numero diverso di condizioni e' un errore,
-    non un file da usare comunque."""
+    A file of another shape or with a different number of conditions is an error,
+    not a file to be used anyway."""
     with open(path, "r") as f:
         payload = json.load(f)
     version = payload.get("format_version")
@@ -512,7 +512,7 @@ def load_initial_conditions(path: str) -> Dict[int, InitialPosition]:
         entry = dict(entry)
         number = int(entry.pop("number"))
         ip = InitialPosition(**entry)
-        ip.center = tuple(ip.center)  # JSON rende le tuple liste
+        ip.center = tuple(ip.center)  # JSON turns tuples into lists
         conditions[number] = ip
     expected = list(range(1, N_INITIAL_CONDITIONS + 1))
     if sorted(conditions) != expected or payload.get("n_conditions") != N_INITIAL_CONDITIONS:
@@ -522,7 +522,7 @@ def load_initial_conditions(path: str) -> Dict[int, InitialPosition]:
 
 
 def get_initial_condition(conditions: Dict[int, InitialPosition], number: int) -> InitialPosition:
-    """La condizione `number`. Mai un ripiego: una condizione assente e' un errore."""
+    """The condition `number`. Never a fallback: a missing condition is an error."""
     try:
         return conditions[int(number)]
     except KeyError:

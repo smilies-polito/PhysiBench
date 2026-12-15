@@ -1,41 +1,41 @@
 """
 offline_metrics.py
 ------------------
-Metriche dell'offline filtering (change offline-filter-spatial-metrics, disegno del
-2026-12-09, popolosita' a settori e forma del 2026-12-10). Due passi (design D1):
+Metrics of the offline filtering (change offline-filter-spatial-metrics, design of
+2026-12-09, population by sectors and shape of 2026-12-10). Two steps (design D1):
 
-  compute    lettura dello store dell'offline (output/sampling/store), una riga per
-             simulazione:
-               initial_cells   cellule al frame 0
-               live_cells      cellule vive al frame finale (frame 36, t = 2160 min)
-               live_s0..live_s8  vive nei 9 settori (3x3) del dominio
-               centroid_x_um   baricentro delle vive (um, 2 decimali); vuoto se 0 vive
+  compute    reads the offline store (output/sampling/store), one row per
+             simulation:
+               initial_cells   cells at frame 0
+               live_cells      live cells at the final frame (frame 36, t = 2160 min)
+               live_s0..live_s8  live cells in the 9 sectors (3x3) of the domain
+               centroid_x_um   centroid of the live cells (um, 2 decimals); empty if 0 live
                centroid_y_um
-               aggregates      componenti connesse del grafo di contatto delle vive
-                               (centri a distanza <= contact_um) con >= min_cells cellule
-               elongation      1 - b^2/a^2 dell'ellisse delle cellule di questi aggregati,
-                               tutti insieme (4 decimali); vuoto senza aggregati
-             Vive e settori sono controllati contro l'indice dello store.
-             Il risultato non dipende da nessuna soglia. Scrive
-             <out>/parts/<id dei parametri>/<tentativo>.csv.gz (uno per tentativo,
-             riprendibile: D11), poi <out>/per_simulation.csv.gz e
+               aggregates      connected components of the contact graph of the live cells
+                               (centres at distance <= contact_um) with >= min_cells cells
+               elongation      1 - b^2/a^2 of the ellipse of the cells of these aggregates,
+                               all together (4 decimals); empty without aggregates
+             Live cells and sectors are checked against the store index.
+             The result does not depend on any threshold. It writes
+             <out>/parts/<parameters id>/<attempt>.csv.gz (one per attempt,
+             resumable: D11), then <out>/per_simulation.csv.gz and
              <out>/parameters.json.
 
-  summarize  dalla tabella per simulazione (valori arrotondati, quelli rilasciati: D5)
-             le quattro metriche per modello (D6), sigma con ddof = 0 sui contesti:
-               population     per settore, sigma di live_sk/(initial/9) sui 215 contesti
-                              (estinte = 0); passa con abbastanza settori sopra soglia
-               position       standard distance sqrt(sx^2 + sy^2) dei baricentri di
-                              contesto, solo sui contesti con mean_r live >= minimo;
-                              non valutabile se questi contesti sono meno del minimo
-               fragmentation  sigma del numero di aggregati sui 215 contesti (estinte = 0)
-               shape          sigma di elongation sui contesti con almeno un aggregato;
-                              non valutabile se questi contesti sono meno del minimo
-             Passa se valore >= soglia; recommended = OR,
-             passes_all_metrics = AND (solo informazione).
+  summarize  from the per-simulation table (rounded values, the released ones: D5)
+             the four metrics per model (D6), sigma with ddof = 0 over the contexts:
+               population     per sector, sigma of live_sk/(initial/9) over the 215 contexts
+                              (extinct = 0); passes with enough sectors above threshold
+               position       standard distance sqrt(sx^2 + sy^2) of the context
+                              centroids, only over contexts with mean_r live >= minimum;
+                              not evaluable if these contexts are fewer than the minimum
+               fragmentation  sigma of the number of aggregates over the 215 contexts (extinct = 0)
+               shape          sigma of elongation over contexts with at least one aggregate;
+                              not evaluable if these contexts are fewer than the minimum
+             Passes if value >= threshold; recommended = OR,
+             passes_all_metrics = AND (information only).
 
-Nessuna operazione casuale: output identico byte per byte fra esecuzioni e con
-qualunque numero di processi (D10).
+No random operation: output identical byte by byte across runs and with
+any number of processes (D10).
 """
 
 import argparse
@@ -56,14 +56,14 @@ from initial_positions import SECTOR_DOMAIN_HALF, SECTOR_GRID  # noqa: E402
 
 VERSION = "offline_metrics 3"
 
-# --------------------------------------------------------------------------- costanti
+# --------------------------------------------------------------------------- constants
 HALF = float(SECTOR_DOMAIN_HALF)      # 206 um
 GRID = int(SECTOR_GRID)               # 3
 N_SECTORS = GRID * GRID
 SIDE = 2 * HALF / GRID
-N_FRAMES = 37                         # frame 0..36, max_time 2160 min, ogni 60 min
-CONTACT_TOLERANCE = 1e-6              # relativa: una coppia a esattamente contact_um e' a contatto
-CENTROID_DECIMALS = 2                 # precisione dello store (D5)
+N_FRAMES = 37                         # frames 0..36, max_time 2160 min, every 60 min
+CONTACT_TOLERANCE = 1e-6              # relative: a pair at exactly contact_um is in contact
+CENTROID_DECIMALS = 2                 # precision of the store (D5)
 ELONGATION_DECIMALS = 4
 
 SECTOR_COLS = [f"s{k}" for k in range(N_SECTORS)]
@@ -84,9 +84,9 @@ class MetricsError(RuntimeError):
 
 def check_measurement_params(contact_um, min_cells):
     if contact_um is None or not float(contact_um) > 0:
-        raise ValueError(f"offline_filter.fragmentation_contact_um = {contact_um!r}: serve un numero > 0")
+        raise ValueError(f"offline_filter.fragmentation_contact_um = {contact_um!r}: a number > 0 is required")
     if min_cells is None or float(min_cells) != int(float(min_cells)) or int(float(min_cells)) < 1:
-        raise ValueError(f"offline_filter.fragmentation_min_cells = {min_cells!r}: serve un intero >= 1")
+        raise ValueError(f"offline_filter.fragmentation_min_cells = {min_cells!r}: an integer >= 1 is required")
     return float(contact_um), int(float(min_cells))
 
 
@@ -103,13 +103,13 @@ def parameters_text(contact_um, min_cells):
 
 
 def parts_path(out_dir, contact_um, min_cells):
-    """Cartella delle parti di questa misura (D11): versione e parametri diversi hanno
-    cartelle diverse, quindi una ripresa non riusa mai parti di un'altra misura."""
+    """Folder of the parts of this measurement (D11): different versions and parameters have
+    different folders, so a resume never reuses parts of another measurement."""
     return os.path.join(out_dir, PARTS,
                         hashlib.sha256(parameters_text(contact_um, min_cells).encode()).hexdigest()[:12])
 
 
-# --------------------------------------------------------------------------- misure
+# --------------------------------------------------------------------------- measurements
 def sectors(x, y):
     i = np.clip(((x + HALF) // SIDE).astype(int), 0, GRID - 1)
     j = np.clip(((y + HALF) // SIDE).astype(int), 0, GRID - 1)
@@ -117,9 +117,9 @@ def sectors(x, y):
 
 
 def aggregates(x, y, contact_um, min_cells):
-    """Componenti connesse del grafo di contatto (centri a distanza <= contact_um,
-    tolleranza relativa CONTACT_TOLERANCE) con almeno min_cells cellule: quante sono e
-    quali cellule ne fanno parte (maschera)."""
+    """Connected components of the contact graph (centres at distance <= contact_um,
+    relative tolerance CONTACT_TOLERANCE) with at least min_cells cells: how many there are and
+    which cells belong to them (mask)."""
     n = len(x)
     if n < min_cells:
         return 0, np.zeros(n, bool)
@@ -135,13 +135,13 @@ def aggregates(x, y, contact_um, min_cells):
 
 
 def elongation(x, y):
-    """1 - b^2/a^2, con a^2 e b^2 autovalori maggiore e minore della covarianza delle
-    posizioni: 0 = rotonda, vicino a 1 = una linea. Forma chiusa per la matrice 2x2."""
+    """1 - b^2/a^2, with a^2 and b^2 the larger and smaller eigenvalues of the covariance of
+    the positions: 0 = round, close to 1 = a line. Closed form for the 2x2 matrix."""
     dx, dy = x - x.mean(), y - y.mean()
     sxx, syy, sxy = (dx * dx).mean(), (dy * dy).mean(), (dx * dy).mean()
     t, d = sxx + syy, np.sqrt((sxx - syy) ** 2 + 4 * sxy ** 2)
     if not t > 0:
-        raise MetricsError("elongation: cellule tutte nello stesso punto")
+        raise MetricsError("elongation: all cells at the same point")
     return 2 * d / (t + d)
 
 
@@ -150,15 +150,15 @@ def _fmt(v, nd):
 
 
 def measure_record(rec, contact_um, min_cells):
-    """(subject, context, replicate), vive e settori dell'ultimo frame salvato (per il
-    controllo contro l'indice), riga della tabella come stringhe."""
+    """(subject, context, replicate), live cells and sectors of the last saved frame (for the
+    check against the index), table row as strings."""
     job = rec["job"]
     try:
         s, rest = job.replace("subject_", "", 1).split("_context_")
         c, r = rest.split("_rep_")
         s, c, r = int(s), int(c), int(r)
     except ValueError:
-        raise MetricsError(f"nome di job non previsto: {job!r}")
+        raise MetricsError(f"unexpected job name: {job!r}")
     frames = rec["frames"]
     initial = len(frames[0][1])
     _, _ids, xs, ys, codes = frames[-1]
@@ -167,7 +167,7 @@ def measure_record(rec, contact_um, min_cells):
     y = np.asarray(ys, float)[alive] / 100
     last_live = len(x)
     last_sec = sectors(x, y) if len(x) else np.zeros(N_SECTORS, int)
-    if len(frames) != N_FRAMES:          # meno frame del previsto: estinta al frame finale
+    if len(frames) != N_FRAMES:          # fewer frames than expected: extinct at the final frame
         x, y = x[:0], y[:0]
     n = len(x)
     final_sec = sectors(x, y) if n else np.zeros(N_SECTORS, int)
@@ -186,7 +186,7 @@ def measure_record(rec, contact_um, min_cells):
 
 
 def _gzip_writer(path):
-    """Testo gzip riproducibile byte per byte: data 0 e nessun nome di file nell'intestazione (D10)."""
+    """Gzip text reproducible byte by byte: date 0 and no file name in the header (D10)."""
     import io
     return io.TextIOWrapper(gzip.GzipFile(filename="", mode="wb", fileobj=open(path, "wb"), mtime=0),
                             encoding="utf-8", newline="")
@@ -202,9 +202,9 @@ def attempt_names(store_dir):
 
 
 def measure_attempt(store_dir, name, parts_dir, contact_um, min_cells):
-    """Misura un tentativo e scrive la sua parte (tmp + rename). Errore, e nessuna parte,
-    se vive o settori misurati non coincidono con l'indice o se store e indice non hanno
-    gli stessi job."""
+    """Measures one attempt and writes its part (tmp + rename). Error, and no part,
+    if the measured live cells or sectors do not match the index or if store and index do not have
+    the same jobs."""
     with open(os.path.join(store_dir, name + INDEX_SUFFIX), newline="") as f:
         idx = {row["job"]: row for row in csv.DictReader(f)}
     rows, seen = [], set()
@@ -213,20 +213,20 @@ def measure_attempt(store_dir, name, parts_dir, contact_um, min_cells):
             rec = json.loads(line)
             job = rec["job"]
             if job in seen:
-                raise MetricsError(f"{name}: {job} compare due volte nello store")
+                raise MetricsError(f"{name}: {job} appears twice in the store")
             seen.add(job)
             if job not in idx:
-                raise MetricsError(f"{name}: {job} e' nello store ma non nell'indice")
+                raise MetricsError(f"{name}: {job} is in the store but not in the index")
             _key, last_live, last_sec, row = measure_record(rec, contact_um, min_cells)
             if last_live != int(idx[job]["live_last"]):
-                raise MetricsError(f"{name}: {job}: vive misurate {last_live} != indice {idx[job]['live_last']}")
+                raise MetricsError(f"{name}: {job}: measured live cells {last_live} != index {idx[job]['live_last']}")
             want = [int(idx[job][c]) for c in SECTOR_COLS]
             if last_sec.tolist() != want:
-                raise MetricsError(f"{name}: {job}: settori misurati {last_sec.tolist()} != indice {want}")
+                raise MetricsError(f"{name}: {job}: measured sectors {last_sec.tolist()} != index {want}")
             rows.append(row)
     missing = set(idx) - seen
     if missing:
-        raise MetricsError(f"{name}: {len(missing)} job nell'indice ma non nello store, es. {sorted(missing)[0]}")
+        raise MetricsError(f"{name}: {len(missing)} jobs in the index but not in the store, e.g. {sorted(missing)[0]}")
     os.makedirs(parts_dir, exist_ok=True)
     final = os.path.join(parts_dir, name + ".csv.gz")
     tmp = final + ".tmp"
@@ -249,29 +249,29 @@ def expected_jobs(subjects_csv, n_contexts, replicates):
 
 
 def merge_parts(parts_dir, names, out_csv, expected):
-    """Unisce le parti in out_csv ordinato per (modello, contesto, replica). Errore se
-    una simulazione manca o compare due volte."""
+    """Merges the parts into out_csv sorted by (model, context, replicate). Error if
+    a simulation is missing or appears twice."""
     rows, where = [], {}
     for name in names:
         with gzip.open(os.path.join(parts_dir, name + ".csv.gz"), "rt", encoding="utf-8", newline="") as f:
             rd = csv.reader(f)
             if next(rd) != COLUMNS:
-                raise MetricsError(f"{name}: intestazione della parte diversa da {COLUMNS}")
+                raise MetricsError(f"{name}: header of the part differs from {COLUMNS}")
             for row in rd:
                 key = (int(row[0]), int(row[1]), int(row[2]))
                 if key in where:
-                    raise MetricsError(f"subject_{key[0]}_context_{key[1]}_rep_{key[2]} compare in "
-                                       f"{where[key]} e in {name}")
+                    raise MetricsError(f"subject_{key[0]}_context_{key[1]}_rep_{key[2]} appears in "
+                                       f"{where[key]} and in {name}")
                 where[key] = name
                 rows.append((key, row))
     missing = expected - set(where)
     if missing:
         k = sorted(missing)[0]
-        raise MetricsError(f"{len(missing)} simulazioni mancanti, es. subject_{k[0]}_context_{k[1]}_rep_{k[2]}")
+        raise MetricsError(f"{len(missing)} missing simulations, e.g. subject_{k[0]}_context_{k[1]}_rep_{k[2]}")
     extra = set(where) - expected
     if extra:
         k = sorted(extra)[0]
-        raise MetricsError(f"{len(extra)} simulazioni fuori dalla campagna, es. subject_{k[0]}_context_{k[1]}_rep_{k[2]}")
+        raise MetricsError(f"{len(extra)} simulations outside the campaign, e.g. subject_{k[0]}_context_{k[1]}_rep_{k[2]}")
     rows.sort(key=lambda kr: kr[0])
     tmp = out_csv + ".tmp"
     with _gzip_writer(tmp) as f:
@@ -288,7 +288,7 @@ def compute(store_dir, out_dir, expected, contact_um, min_cells, workers=16, nam
     parts_dir = parts_path(out_dir, contact_um, min_cells)
     os.makedirs(parts_dir, exist_ok=True)
     todo = [n for n in names if not os.path.exists(os.path.join(parts_dir, n + ".csv.gz"))]
-    log(f"[offline_metrics] tentativi {len(names)}, da misurare {len(todo)}")
+    log(f"[offline_metrics] attempts {len(names)}, to measure {len(todo)}")
     if todo:
         with ProcessPoolExecutor(max(1, workers)) as ex:
             for i, (n, k) in enumerate(ex.map(_measure_job, [(store_dir, n, parts_dir, contact_um, min_cells) for n in todo])):
@@ -298,7 +298,7 @@ def compute(store_dir, out_dir, expected, contact_um, min_cells, workers=16, nam
     with open(tmp, "w") as f:
         f.write(parameters_text(contact_um, min_cells))
     os.replace(tmp, os.path.join(out_dir, PARAMETERS))
-    log(f"[offline_metrics] {n_rows} simulazioni in {os.path.join(out_dir, PER_SIMULATION)}")
+    log(f"[offline_metrics] {n_rows} simulations in {os.path.join(out_dir, PER_SIMULATION)}")
     return n_rows
 
 
@@ -312,36 +312,36 @@ VALUE_DECIMALS = 6
 
 
 def parse_filter_params(params):
-    """Le chiavi del filtro sono obbligatorie: mancante, None o vuota -> errore
-    che nomina la chiave."""
+    """The filter keys are mandatory: missing, None or empty -> error
+    naming the key."""
     out = {}
     for k in FILTER_KEYS:
         v = params.get(k) if params is not None else None
         if v is None or (isinstance(v, str) and v.strip() in ("", "None", "null")):
-            raise ValueError(f"offline_filter.{k} non impostato: e' obbligatorio")
+            raise ValueError(f"offline_filter.{k} not set: it is mandatory")
         try:
             out[k] = float(v)
         except (TypeError, ValueError):
-            raise ValueError(f"offline_filter.{k} = {v!r}: serve un numero")
+            raise ValueError(f"offline_filter.{k} = {v!r}: a number is required")
         if out[k] < 0:
-            raise ValueError(f"offline_filter.{k} = {v!r}: serve un numero >= 0")
+            raise ValueError(f"offline_filter.{k} = {v!r}: a number >= 0 is required")
     if out["population_min_sectors"] not in range(1, N_SECTORS + 1):
         raise ValueError(f"offline_filter.population_min_sectors = {params['population_min_sectors']!r}: "
-                         f"serve un intero fra 1 e {N_SECTORS}")
+                         f"an integer between 1 and {N_SECTORS} is required")
     return out
 
 
 def load_per_simulation(path):
-    """Array (S, C, R) per colonna; i valori vuoti sono NaN."""
+    """Array (S, C, R) per column; empty values are NaN."""
     with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
         rd = csv.reader(f)
         if next(rd) != COLUMNS:
-            raise MetricsError(f"{path}: intestazione diversa da {COLUMNS}")
+            raise MetricsError(f"{path}: header differs from {COLUMNS}")
         raw = [row for row in rd]
     key = np.array([[int(r[0]), int(r[1]), int(r[2])] for r in raw])
     S, C, R = key.max(0) + 1
     if len(raw) != S * C * R:
-        raise MetricsError(f"{path}: {len(raw)} righe, attese {S}x{C}x{R} = {S * C * R}")
+        raise MetricsError(f"{path}: {len(raw)} rows, expected {S}x{C}x{R} = {S * C * R}")
     data = {}
     for j, col in enumerate(COLUMNS[3:], start=3):
         a = np.full((S, C, R), np.nan)
@@ -349,37 +349,37 @@ def load_per_simulation(path):
         data[col] = a
     for col in ["initial_cells", "live_cells", "aggregates"] + LIVE_SECTOR_COLS:
         if np.isnan(data[col]).any():
-            raise MetricsError(f"{path}: {col} vuoto in qualche simulazione")
+            raise MetricsError(f"{path}: {col} empty in some simulation")
     return data
 
 
 def summarize(data, params):
-    """data: da load_per_simulation. params: le chiavi del filtro (FILTER_KEYS).
-    -> dict con array per modello."""
+    """data: from load_per_simulation. params: the filter keys (FILTER_KEYS).
+    -> dict with arrays per model."""
     p = parse_filter_params(params)
     live, init, agg = data["live_cells"], data["initial_cells"], data["aggregates"]
     S = live.shape[0]
     n0 = init[:, 0, 0]
     bad = np.flatnonzero((init != n0[:, None, None]).any((1, 2)))
     if len(bad):
-        raise MetricsError(f"modello {bad[0]}: initial_cells diverso fra le sue simulazioni "
-                           f"({len(bad)} modelli in tutto)")
+        raise MetricsError(f"model {bad[0]}: initial_cells differs among its simulations "
+                           f"({len(bad)} models in total)")
     if (n0 <= 0).any():
-        raise MetricsError(f"modello {np.flatnonzero(n0 <= 0)[0]}: initial_cells = 0")
+        raise MetricsError(f"model {np.flatnonzero(n0 <= 0)[0]}: initial_cells = 0")
 
     sec = np.stack([data[c] for c in LIVE_SECTOR_COLS], axis=-1)          # (S, C, R, 9)
     if (sec.sum(-1) != live).any():
-        raise MetricsError("le vive dei 9 settori non sommano a live_cells in qualche simulazione")
+        raise MetricsError("the live cells of the 9 sectors do not sum to live_cells in some simulation")
     population = (sec.mean(2) / (n0[:, None, None] / N_SECTORS)).std(1)   # (S, 9)
     population_sectors = (population >= p["population_sector_sigma_min"]).sum(1)
     fragmentation = agg.mean(2).std(1)
 
     has = live >= 1
     if np.isnan(data["centroid_x_um"][has]).any() or np.isnan(data["centroid_y_um"][has]).any():
-        raise MetricsError("baricentro vuoto in una simulazione con cellule vive")
+        raise MetricsError("empty centroid in a simulation with live cells")
     n_rep = has.sum(2)
-    # Contesti con poche vive (media delle repliche): baricentro quasi casuale, fuori
-    # dalla posizione (regola del 2026-12-10, per contesto e non per modello).
+    # Contexts with few live cells (mean over replicates): almost random centroid, left out
+    # of the position (rule of 2026-12-10, per context and not per model).
     ctx = (live.mean(2) >= p["position_min_cells"]) & (n_rep >= 1)
     gx = np.where(has, data["centroid_x_um"], 0.0).sum(2) / np.maximum(n_rep, 1)
     gy = np.where(has, data["centroid_y_um"], 0.0).sum(2) / np.maximum(n_rep, 1)
@@ -388,10 +388,10 @@ def summarize(data, params):
     for s in np.flatnonzero(evaluable):
         position[s] = np.sqrt(gx[s, ctx[s]].var() + gy[s, ctx[s]].var())
 
-    # Forma: contesti con almeno una replica con aggregati, media di queste repliche.
+    # Shape: contexts with at least one replicate with aggregates, mean over these replicates.
     el = data["elongation"]
     if (np.isnan(el) != (agg == 0)).any():
-        raise MetricsError("elongation vuota con aggregati, o presente senza aggregati")
+        raise MetricsError("elongation empty with aggregates, or present without aggregates")
     n_el = (agg >= 1).sum(2)
     ec = np.where(agg >= 1, el, 0.0).sum(2) / np.maximum(n_el, 1)
     shape_evaluable = (n_el >= 1).sum(1) >= max(2, p["shape_min_contexts"])
@@ -399,9 +399,9 @@ def summarize(data, params):
     for s in np.flatnonzero(shape_evaluable):
         shape[s] = ec[s, n_el[s] >= 1].std()
 
-    # Un valore per contesto e metrica, con i contesti usati: servono alla scelta dei
-    # modelli del dataset (dataset_selection.py). Popolosita': vive/iniziali, cioe' la
-    # media dei 9 settori. Posizione: distanza dal centro medio del modello.
+    # One value per context and metric, with the contexts used: they are needed to choose the
+    # dataset models (dataset_selection.py). Population: live/initial, that is the
+    # mean of the 9 sectors. Position: distance from the mean centre of the model.
     every = np.ones(ctx.shape, bool)
     pos_used, shape_used = ctx & evaluable[:, None], (n_el >= 1) & shape_evaluable[:, None]
     dist = np.zeros(ctx.shape)
@@ -430,7 +430,7 @@ def read_subjects(subjects_csv):
         rows = list(csv.DictReader(f))
     for i, r in enumerate(rows):
         if int(r["index"]) != i:
-            raise MetricsError(f"{subjects_csv}: riga {i} con index {r['index']}")
+            raise MetricsError(f"{subjects_csv}: row {i} with index {r['index']}")
     return rows
 
 
@@ -446,10 +446,10 @@ FINAL_POOL_COLUMNS = (["model_ID", "family", "model", "interface", "initial_cond
 
 
 def per_model_rows(summary, subjects):
-    """Righe di final_pool.csv (D8), una per modello in ordine di subjects.csv;
-    model_ID = posizione, come in suite_manifest.write_suite."""
+    """Rows of final_pool.csv (D8), one per model in subjects.csv order;
+    model_ID = position, as in suite_manifest.write_suite."""
     if len(subjects) != len(summary["recommended"]):
-        raise MetricsError(f"{len(subjects)} modelli in subjects.csv, {len(summary['recommended'])} nella tabella")
+        raise MetricsError(f"{len(subjects)} models in subjects.csv, {len(summary['recommended'])} in the table")
     rows = []
     for s, subj in enumerate(subjects):
         rows.append([s, subj["family"], subj["model"], subj["interface"], subj["initial_condition"],
@@ -492,7 +492,7 @@ def _write_csv(path, header, rows):
 
 
 def write_release(summary, subjects, out_dir, measurement=None):
-    """final_pool.csv, recommended_models.csv, all_metrics_models.csv e
+    """final_pool.csv, recommended_models.csv, all_metrics_models.csv and
     offline_filter_report.json in out_dir (D8)."""
     os.makedirs(out_dir, exist_ok=True)
     rows = per_model_rows(summary, subjects)
@@ -513,18 +513,18 @@ def write_release(summary, subjects, out_dir, measurement=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
-    c = sub.add_parser("compute", help="misura tutte le simulazioni dello store")
+    c = sub.add_parser("compute", help="measure all the simulations of the store")
     c.add_argument("--store", required=True)
-    c.add_argument("--subjects", required=True, help="subjects.csv dell'offline")
+    c.add_argument("--subjects", required=True, help="subjects.csv of the offline")
     c.add_argument("--n-contexts", type=int, required=True)
     c.add_argument("--replicates", type=int, required=True)
     c.add_argument("--output-dir", required=True)
     c.add_argument("--contact-um", type=float, required=True, help="offline_filter.fragmentation_contact_um")
     c.add_argument("--min-cells", type=int, required=True, help="offline_filter.fragmentation_min_cells")
     c.add_argument("--workers", type=int, default=16)
-    c.add_argument("--attempts", nargs="*", help="SOLO TEST: tentativi da misurare (default: tutti)")
-    c.add_argument("--expected", help="SOLO TEST: file con una terna 'modello contesto replica' per riga "
-                                      "al posto della campagna intera")
+    c.add_argument("--attempts", nargs="*", help="TEST ONLY: attempts to measure (default: all)")
+    c.add_argument("--expected", help="TEST ONLY: file with one triple 'model context replicate' per line "
+                                      "in place of the whole campaign")
     a = ap.parse_args(argv)
     if a.expected:
         with open(a.expected) as f:

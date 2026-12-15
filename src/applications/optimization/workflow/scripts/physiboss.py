@@ -83,7 +83,7 @@ class LocalPhysiboss:
             # Booleans were built for a different version of physiboss with 2 different nodes names.
             with open(file_path, 'r') as f:
                 content = f.read()
-            # Nessun rename dei nodi: il mapping XML usa i nomi generici (input_sub, ...).
+            # No node rename: the XML mapping uses the generic names (input_sub, ...).
             with open(file_path, 'w') as f:
                 f.write(content)
 
@@ -312,7 +312,7 @@ class RemotePhysiboss:
                 # Booleans were built for a different version of physiboss with 2 different nodes names.
                 with open(file_path, 'r') as f:
                     content = f.read()
-                # Nessun rename dei nodi: il mapping XML usa i nomi generici (input_sub, ...).
+                # No node rename: the XML mapping uses the generic names (input_sub, ...).
                 with open(file_path, 'w') as f:
                     f.write(content)
 

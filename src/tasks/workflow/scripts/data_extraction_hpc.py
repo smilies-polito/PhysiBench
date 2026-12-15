@@ -30,16 +30,16 @@ run_script = None
 
 # ==================== SCHEDULING (GLOBAL VARIABLES FROM CLI) ====================
 GRID_SIZE       = None
-# R3.5.a rebuttal (reviewer 3): un UNICO seed condiviso da tutti i modelli,
-# non piu' uno diverso per modello -- il reviewer chiede esplicitamente
-# "a shared core set of contexts applied to all 60 models" per avere
-# confronti modello-modello appaiati sullo stesso contesto, non un covering
-# array diverso (seppur valido) per ciascuno.
+# R3.5.a rebuttal (reviewer 3): a SINGLE seed shared by all models,
+# no longer a different one per model -- the reviewer explicitly asks for
+# "a shared core set of contexts applied to all 60 models" to have
+# paired model-to-model comparisons on the same context, not a different
+# (although valid) covering array for each.
 GRID_SEED       = None
-# R3.5.a rebuttal (reviewer 3): numero di repliche stocastiche per contesto,
-# per stimare la variabilita' dovuta al simulatore (PhysiCell e' deterministico
-# a parita' di random_seed -- vedi _apply_xml_settings in data_extraction_physiboss.py).
-# Il totale di simulazioni per modello e' 5 condizioni x N_CONTEXTS x N_REPLICATES
+# R3.5.a rebuttal (reviewer 3): number of stochastic replicates per context,
+# to estimate the variability due to the simulator (PhysiCell is deterministic
+# with the same random_seed -- see _apply_xml_settings in data_extraction_physiboss.py).
+# The total number of simulations per model is 5 conditions x N_CONTEXTS x N_REPLICATES
 # (change offline-dataset-simulations).
 N_REPLICATES    = None
 MAX_CONCURRENT  = None
@@ -47,27 +47,34 @@ SAVE_TIME       = None
 MAX_RETRIES     = None
 STALE_MINUTES   = None
 base_mount_path = None
+# Released folder of the model files (<root>/<family>/<version>.bnd|.cfg). The working
+# files go to base_mount_path (change dataset-release-export, D4); None: base_mount_path.
+model_files_root = None
 times_dir = None
-# Simulazioni abbandonate in questa invocazione, su tutti i modelli: (modello, job,
-# chunk falliti, motivo). Change offline-dataset-failures-cell-cap, D3.
+
+
+def _model_files_root():
+    return model_files_root or base_mount_path
+# Simulations abandoned in this invocation, over all models: (model, job,
+# failed chunks, reason). Change offline-dataset-failures-cell-cap, D3.
 ABANDONED: List[Tuple[str, str, int, str]] = []
 MAX_LIVE_CELLS: Optional[int] = None   # --max-live-cells (OFFLINE_EXTRACTION_MAX_LIVE_CELLS)
-# Change offline-dataset-simulations: blocchi di contesti ammessi (design D4) e
-# numerazione unica (design D3). GRID_SIZE resta 2000 per costruire la griglia;
-# se ne pianificano solo i primi N_CONTEXTS.
+# Change offline-dataset-simulations: allowed blocks of contexts (design D4) and
+# single numbering (design D3). GRID_SIZE stays 2000 to build the grid;
+# only the first N_CONTEXTS are planned.
 ALLOWED_NUMBER_OF_CONTEXTS = (500, 1000, 1500, 2000)
-CONTEXT_BLOCK   = 500               # contesti per chunk (change dataset-campaign-continuous-queue, D2)
+CONTEXT_BLOCK   = 500               # contexts per chunk (change dataset-campaign-continuous-queue, D2)
 N_CONTEXTS      = None
 SUBSAMPLE_SEED  = None
 N_OFFLINE       = None
-CONTEXT_NUMBERS: List[int] = []     # i numeri pianificati: 1..N_CONTEXTS (o, solo nei test, una lista)
+CONTEXT_NUMBERS: List[int] = []     # the planned numbers: 1..N_CONTEXTS (or, in tests only, a list)
 
 
 # ==================== LISTA MODELLI E CONDIZIONI INIZIALI ====================
-# I modelli da simulare sono i selezionati di model_selection.json (scritto dalla
-# selezione nel notebook: reference_model, variant_ID, model_ID). Le popolazioni
-# iniziali sono le 5 condizioni condivise di initial_conditions.json, per numero:
-# niente piu' posizione per modello e niente ripiego senza seed.
+# The models to simulate are the ones selected in model_selection.json (written by the
+# selection in the notebook: reference_model, variant_ID, model_ID). The initial
+# populations are the 5 shared conditions of initial_conditions.json, by number:
+# no more position per model and no fallback without a seed.
 CONDITIONS: Dict[int, InitialPosition] = {}
 MODELS: List[Tuple[str, str, Optional[str]]] = []
 
@@ -83,8 +90,8 @@ def parse_model_key(model_key: str) -> Tuple[str, str, Optional[str]]:
 
 
 def load_selected_models(selection_path: str) -> List[Tuple[str, str, Optional[str]]]:
-    """(reference_model, variant_ID, model_ID) dei modelli selezionati, nell'ordine
-    del file. La stessa lista la leggono conversione e manifest."""
+    """(reference_model, variant_ID, model_ID) of the selected models, in the order
+    of the file. The same list is read by the conversion and the manifest."""
     with open(selection_path, "r") as f:
         records = json.load(f)
     models = [(r["reference_model"], r["variant_ID"], None if r.get("model_ID") is None else str(r["model_ID"]))
@@ -100,13 +107,13 @@ def load_models_and_conditions(pool_directory, selection_path, conditions_path):
     MODELS = load_selected_models(selection_path)
     for family, version, _ in MODELS:
         original_path = os.path.join(pool_directory, family)
-        destination_dir = os.path.join(base_mount_path, family)
+        destination_dir = os.path.join(_model_files_root(), family)
         os.makedirs(destination_dir, exist_ok=True)
         import filecmp
         for ext in ("bnd", "cfg"):
             src = os.path.join(original_path, f"{version}.{ext}")
             dst = os.path.join(destination_dir, f"{version}.{ext}")
-            # Solo se manca o e' diverso: una seconda esecuzione non tocca il dataset.
+            # Only if it is missing or different: a second run does not touch the dataset.
             if not (os.path.isfile(dst) and filecmp.cmp(src, dst, shallow=False)):
                 print(f"Copying {src} to {dst}")
                 shutil.copyfile(src, dst)
@@ -124,65 +131,65 @@ SSH_OPTS = [
     "-o", "ServerAliveInterval=30",
     "-o", "ServerAliveCountMax=3",
     "-o", "ConnectTimeout=10",
-    # Facoltativo ma consigliato: multiplex per ridurre handshake
+    # Optional but recommended: multiplexing to reduce handshakes
     # "-o", "ControlMaster=auto",
     # "-o", "ControlPersist=60s",
     # "-o", "ControlPath=~/.ssh/ctl-%r@%h:%p",
 ]
 
 # ==================== SIM PARAMS ====================
-# I parametri di simulazione condivisi con le altre fasi NON hanno default qui:
-# vengono copiati da SimulationParameters.get_defaults() da extraction_sim_params()
-# (change diffusion-dt-1-threshold-20, spec network-update-regime). Prima questa
-# dataclass ne teneva una copia sua, rimasta a dt_diffusion 0.256 e
-# intracellular_dt/scaling 10/10 mentre le altre fasi erano passate a 120/1
-# (decisione del 2026-09-15): l'estrazione girava in un regime diverso.
+# The simulation parameters shared with the other phases have NO default here:
+# they are copied from SimulationParameters.get_defaults() by extraction_sim_params()
+# (change diffusion-dt-1-threshold-20, spec network-update-regime). Before, this
+# dataclass kept its own copy, which stayed at dt_diffusion 0.256 and
+# intracellular_dt/scaling 10/10 while the other phases had moved to 120/1
+# (decision of 2026-09-15): the extraction ran in a different regime.
 SHARED_SIM_FIELDS = ("max_time", "domain_size", "dt_diffusion", "dt_mechanics", "dt_phenotype",
                      "diffusion_coefficient", "speed", "intracellular_dt", "scaling")
 
 
-# SimParams sta in data_extraction_physiboss.py, che usa solo la libreria standard:
-# il worker sul nodo gira con il python3 di sistema (senza numpy) e per fare
-# l'unpickle del payload deve importare il modulo della classe. Qui importava
-# doe_covering_array, cioe' numpy: verificato, l'unpickle falliva senza numpy.
+# SimParams lives in data_extraction_physiboss.py, which uses only the standard library:
+# the worker on the node runs with the system python3 (without numpy) and to
+# unpickle the payload it must import the module of the class. Here it used to import
+# doe_covering_array, i.e. numpy: verified, the unpickle failed without numpy.
 from data_extraction_physiboss import SimParams
 
 
 def extraction_sim_params(save_time, max_live_cells=None):
-    """SimParams dell'estrazione: i campi condivisi da SimulationParameters.get_defaults().
+    """SimParams of the extraction: the shared fields from SimulationParameters.get_defaults().
 
-    L'import e' qui dentro, non in cima al modulo: questa funzione gira solo sul
-    client; un'istanza unpickled sul nodo porta gia' i suoi valori."""
+    The import is in here, not at the top of the module: this function runs only on the
+    client; an instance unpickled on the node already carries its values."""
     from simulation_model_protocol import SimulationParameters
     d = SimulationParameters.get_defaults()
-    # SimParams viene da data_extraction_physiboss, quindi il pickle la registra
-    # con quel modulo anche quando questo file gira come __main__.
-    # Tetto sulle sole vive al valore del config, come l'offline (change
-    # offline-dataset-failures-cell-cap): stesso XML, lo richiede il test di riuso.
+    # SimParams comes from data_extraction_physiboss, so the pickle registers it
+    # with that module even when this file runs as __main__.
+    # Cap on live cells only, at the config value, as in the offline (change
+    # offline-dataset-failures-cell-cap): same XML, the reuse test requires it.
     if max_live_cells is None:
-        raise SystemExit("max_live_cells mancante: --max-live-cells (OFFLINE_EXTRACTION_MAX_LIVE_CELLS)")
+        raise SystemExit("max_live_cells missing: --max-live-cells (OFFLINE_EXTRACTION_MAX_LIVE_CELLS)")
     return SimParams(**{f: getattr(d, f) for f in SHARED_SIM_FIELDS}, save_time=save_time,
                      cell_cap_live_only=True, max_live_cells=int(max_live_cells))
 
 
 # ==================== GRID ====================
-# Le righe della griglia hanno periodo e durata come FRAZIONI, come i 48 protocolli
-# online (change unify-context-ranges); i minuti per il simulatore vengono da
+# The grid rows have period and duration as FRACTIONS, like the 48 online
+# protocols (change unify-context-ranges); the minutes for the simulator come from
 # _row_minutes / simulation_model_protocol.stimulation_minutes.
-# I contesti vengono dalla numerazione unica, doe_covering_array.numbered_contexts
-# (condivisa con offline_sampling.py): 1-215 i contesti dell'offline, 216-2000 le
-# altre righe della griglia. Si pianificano i primi N_CONTEXTS (blocchi da 500).
+# The contexts come from the single numbering, doe_covering_array.numbered_contexts
+# (shared with offline_sampling.py): 1-215 are the offline contexts, 216-2000 the
+# other grid rows. The first N_CONTEXTS are planned (blocks of 500).
 
 # ==================== HPC STATUS HELPERS ====================
-# ssh/scp sono compilati contro l'OpenSSL di SISTEMA. Dentro il container
-# LD_LIBRARY_PATH punta alle librerie di conda (serve alla libstdc++ per
-# numpy/scipy), e quei binari finiscono per caricare una libcrypto di minor
-# version diversa: OpenSSH se ne accorge, stampa "OpenSSL version mismatch"
-# e chiama fatal(). Il driver vedeva solo scp/ssh falliti e ritentava a vuoto
-# ogni 60 s, senza sottomettere niente.
+# ssh/scp are compiled against the SYSTEM OpenSSL. Inside the container
+# LD_LIBRARY_PATH points to the conda libraries (needed by libstdc++ for
+# numpy/scipy), and those binaries end up loading a libcrypto of a different minor
+# version: OpenSSH notices, prints "OpenSSL version mismatch"
+# and calls fatal(). The driver only saw failed scp/ssh and retried in vain
+# every 60 s, without submitting anything.
 #
-# Si antepone quindi "env -u LD_LIBRARY_PATH" a ogni invocazione: il processo
-# padre tiene le sue librerie gia' caricate, i figli ssh/scp partono puliti.
+# So "env -u LD_LIBRARY_PATH" is prepended to every invocation: the parent
+# process keeps its already loaded libraries, the ssh/scp children start clean.
 SSH_ENV_PREFIX = ["env", "-u", "LD_LIBRARY_PATH"]
 SSH_ENV_PREFIX_STR = "env -u LD_LIBRARY_PATH"
 
@@ -223,8 +230,8 @@ def _times_csv_path(base_model_dir: str) -> str:
     """
     return dataset_times.times_csv_path(times_dir, os.path.basename(base_model_dir.rstrip("/")))
 
-# Scrittura dei tempi condivisa con la conversione (dataset_times.py, change
-# pre-offline-fixes D6-D7): stesse colonne, nessun sim_id scritto due volte.
+# Writing of the times shared with the conversion (dataset_times.py, change
+# pre-offline-fixes D6-D7): same columns, no sim_id written twice.
 def _parse_cpu_time_csv(csv_path: str) -> Dict[str, Optional[str]]:
     return dataset_times.parse_cpu_time_csv(csv_path)
 
@@ -234,16 +241,16 @@ def _update_total_row(times_csv: str) -> None:
 
 # ==================== FETCH (JSON + TEMPI) ====================
 def dataset_file_stem(condition: int, context_id: int, replicate: int) -> str:
-    """Nome dei file di una simulazione: condizione, contesto, replica (design D4)."""
+    """Name of the files of a simulation: condition, context, replicate (design D4)."""
     return f"{condition}_{context_id}_{replicate}"
 
 
 # ==================== STORE DEL MODELLO ====================
-# Change extraction-compact-storage: le simulazioni di un modello stanno in
-# <modello>/data/store/, un file compatto e un indice per tentativo di chunk, con
-# lo stesso modulo dell'offline e la chiave sim_id = <condizione>_<contesto>_<replica>
-# (D1, D2). Niente piu' cell_data/, input_parameters/, run_info/ per simulazione:
-# si scrivono solo all'export della release (export_dataset_files.py, D8).
+# Change extraction-compact-storage: the simulations of a model live in
+# <model>/data/store/, one compact file and one index per chunk attempt, with
+# the same module as the offline and the key sim_id = <condition>_<context>_<replicate>
+# (D1, D2). No more cell_data/, input_parameters/, run_info/ per simulation:
+# they are written only at the release export (export_dataset_files.py, D8).
 _MODEL_STORES: Dict[str, "ostore.OfflineStore"] = {}
 _STAGED: Dict[str, Dict[str, str]] = {}
 STAGING_MAP = "sim_ids.tsv"
@@ -254,8 +261,8 @@ def model_store_dir(base_model_dir: str) -> str:
 
 
 def model_store(base_model_dir: str) -> "ostore.OfflineStore":
-    """Lo store del modello (indici letti una volta per processo, poi aggiornati a ogni
-    tentativo salvato con add_published)."""
+    """The model store (indexes read once per process, then updated at every
+    attempt saved with add_published)."""
     key = os.path.abspath(base_model_dir)
     if key not in _MODEL_STORES:
         _MODEL_STORES[key] = ostore.OfflineStore(model_store_dir(key), key="sim_id")
@@ -263,13 +270,13 @@ def model_store(base_model_dir: str) -> "ostore.OfflineStore":
 
 
 def staging_dir(base_model_dir: str) -> str:
-    """Solo backend remote-per-job (D6): i job scaricati uno a uno aspettano qui, una
-    cartella per job, e a fine modello entrano nello store in un file solo."""
+    """remote-per-job backend only (D6): the jobs downloaded one by one wait here, one
+    folder per job, and at the end of the model they enter the store in a single file."""
     return os.path.join(base_model_dir, "data", "staging")
 
 
 def _staged(base_model_dir: str) -> Dict[str, str]:
-    """{sim_id: job} dei job in attesa nello staging (letto una volta, poi aggiornato)."""
+    """{sim_id: job} of the jobs waiting in the staging (read once, then updated)."""
     key = os.path.abspath(base_model_dir)
     if key not in _STAGED:
         out = {}
@@ -285,7 +292,7 @@ def _staged(base_model_dir: str) -> Dict[str, str]:
 
 
 def flush_staging(base_model_dir: str) -> int:
-    """Porta nello store i job dello staging (D6) e svuota lo staging. Ritorna quanti."""
+    """Moves the staging jobs into the store (D6) and empties the staging. Returns how many."""
     staged = _staged(base_model_dir)
     if not staged:
         return 0
@@ -301,21 +308,21 @@ def flush_staging(base_model_dir: str) -> int:
 
 
 def check_if_featched(condition: int, context_id: int, replicate: int, base_model_dir: str) -> bool:
-    """True se questa (condizione, contesto, replica) e' gia' nel dataset: nell'indice
-    dello store del modello (D4), o in attesa nello staging del backend per-job (D6).
+    """True if this (condition, context, replicate) is already in the dataset: in the index
+    of the model store (D4), or waiting in the staging of the per-job backend (D6).
 
-    Copre sia le simulazioni prodotte da una run precedente di questa fase, sia
-    quelle riusate dal filtraggio e convertite da convert_sampling_to_dataset.py:
-    hanno lo stesso sim_id, quindi l'estrazione salta da sola i contesti gia'
-    coperti senza doverne tenere una lista a parte.
+    It covers both the simulations produced by a previous run of this phase, and
+    those reused from the filtering and converted by convert_sampling_to_dataset.py:
+    they have the same sim_id, so the extraction skips the already
+    covered contexts by itself without keeping a separate list.
     """
     stem = dataset_file_stem(condition, context_id, replicate)
     return model_store(base_model_dir).has(stem) or stem in _staged(base_model_dir)
 
 
 def _append_times_rows(base_model_dir: str, cpu_texts: Dict[str, Tuple[str, List[str]]]) -> None:
-    """Righe dei tempi, come prima, dal testo dei CPU_time_*.csv. cpu_texts:
-    {job: (sim_id, [testi])}."""
+    """Time rows, as before, from the text of the CPU_time_*.csv. cpu_texts:
+    {job: (sim_id, [texts])}."""
     dataset_times.append_times_rows(_times_csv_path(base_model_dir), [
         {"job_name": job, "sim_id": stem, **dataset_times.parse_cpu_time_text(text)}
         for job, (stem, texts) in sorted(cpu_texts.items()) for text in texts])
@@ -323,9 +330,9 @@ def _append_times_rows(base_model_dir: str, cpu_texts: Dict[str, Tuple[str, List
 def fetch_jsons(job_name: str, sim_id: Tuple[int, int, int], base_model_dir: str) -> None:
     """
     Download ONLY postprocessed JSONs (and CPU time CSV), then clean remote.
-    Il post_json va nello staging del modello e, a fine modello, nello store con
+    The post_json goes into the model staging and, at the end of the model, into the store with
     sim_id = (condition, context_id, replicate) (change extraction-compact-storage, D6).
-    I tempi CPU vanno nel CSV del modello.
+    The CPU times go into the model CSV.
     """
 
     # Remote and local temp
@@ -381,15 +388,15 @@ def fetch_jsons(job_name: str, sim_id: Tuple[int, int, int], base_model_dir: str
 
 def _process_local_post_json(local_post_json_dir: str, job_name: str, sim_id: Tuple[int, int, int], base_model_dir: str) -> None:
     """
-    Solo backend remote-per-job (fetch_jsons): mette il post_json scaricato di un job
-    nello staging del modello e registra i suoi tempi CPU. A fine modello
-    flush_staging() lo porta nello store (change extraction-compact-storage, D6).
-    Il backend local-pool non passa di qui: legge il tar del chunk direttamente
-    nello store (_fetch_and_merge_extraction_chunk).
+    remote-per-job backend only (fetch_jsons): puts the downloaded post_json of a job
+    into the model staging and records its CPU times. At the end of the model
+    flush_staging() moves it into the store (change extraction-compact-storage, D6).
+    The local-pool backend does not go through here: it reads the chunk tar directly
+    into the store (_fetch_and_merge_extraction_chunk).
     """
     stem = dataset_file_stem(*sim_id)
     if not os.path.isfile(os.path.join(local_post_json_dir, ostore.cell_data_name(job_name))):
-        return   # fallita: niente da salvare
+        return   # failed: nothing to save
     dst = os.path.join(staging_dir(base_model_dir), job_name)
     shutil.rmtree(dst, ignore_errors=True)
     os.makedirs(dst)
@@ -406,24 +413,24 @@ def _process_local_post_json(local_post_json_dir: str, job_name: str, sim_id: Tu
                 texts.append(f.read())
     _append_times_rows(base_model_dir, {job_name: (stem, texts)})
 
-# ==================== UNITA' DI LAVORO ====================
-# Una simulazione e' indirizzata da (condizione, contesto, replica), design D4:
-# condizione 1..5, contesto dalla numerazione unica (1..N_CONTEXTS), replica
-# 1..N_REPLICATES. La condizione viene prima: e' la divisione a monte del contesto.
+# ==================== WORK UNITS ====================
+# A simulation is addressed by (condition, context, replicate), design D4:
+# condition 1..5, context from the single numbering (1..N_CONTEXTS), replicate
+# 1..N_REPLICATES. The condition comes first: it is the division upstream of the context.
 WORK_UNITS: List[Tuple[int, int, int, Tuple[float, float, float, float, float, float]]] = []
 _FIELDS = ("tp", "td", "xmin", "xmax", "ymin", "ymax")
 
 
 def planned_contexts(grid_seed: int, subsample_seed: int, n_offline: int, grid_size: int,
                      context_numbers: List[int]):
-    """{numero: combo} dei contesti pianificati, dalla numerazione unica."""
+    """{number: combo} of the planned contexts, from the single numbering."""
     numbered = {c["number"]: tuple(c[f] for f in _FIELDS)
                 for c in numbered_contexts(grid_seed, subsample_seed, n_offline=n_offline, grid_size=grid_size)}
     return {n: numbered[n] for n in context_numbers}
 
 
 def build_work_units(contexts_by_number, n_replicates, n_conditions: int = N_INITIAL_CONDITIONS):
-    """(condition, context_id, replicate, combo) per ogni simulazione, tutto 1-based."""
+    """(condition, context_id, replicate, combo) for every simulation, all 1-based."""
     return [
         (k, context_id, r + 1, combo)
         for k in range(1, n_conditions + 1)
@@ -433,9 +440,9 @@ def build_work_units(contexts_by_number, n_replicates, n_conditions: int = N_INI
 
 
 def _row_minutes(tp: float, td: float, sim_params: SimParams) -> Tuple[float, float]:
-    """(periodo, durata) in minuti di una riga della griglia, che ha le frazioni dei 48
-    protocolli online (change unify-context-ranges): stessa regola, stimulation_minutes.
-    Import qui dentro per lo stesso motivo di extraction_sim_params: gira solo sul client."""
+    """(period, duration) in minutes of a grid row, which has the fractions of the 48
+    online protocols (change unify-context-ranges): same rule, stimulation_minutes.
+    Imported in here for the same reason as extraction_sim_params: it runs only on the client."""
     from simulation_model_protocol import stimulation_minutes
     return stimulation_minutes(tp, td, sim_params.max_time)
 
@@ -461,15 +468,15 @@ def submit_one(condition: int,
     )
     model_tag = f"{model.boolean_family}_{model.boolean_model}" if model_id is None else f"{model.boolean_family}_{model.boolean_model}_{model_id}"
     job_name  = _extraction_job_name(model_tag, condition, context_id, combo, replicate)
-    # random_seed 0-based: e' il seed di PhysiCell, non il numero di replica
-    # rilasciato. Le tre repliche di un contesto restano seed 0, 1, 2 come nel
-    # filtraggio, cosi' le run riusate e quelle nuove sono confrontabili.
+    # random_seed 0-based: it is the PhysiCell seed, not the released replicate
+    # number. The three replicates of a context stay seed 0, 1, 2 as in the
+    # filtering, so the reused runs and the new ones are comparable.
     Physiboss.run_remote_wt_settings(model, protocol, job_name, sim_params,
                                      remote_user, remote_host, remote_base, run_script, base_mount_path,
                                      random_seed=replicate - 1)
     return (job_name, (condition, context_id, replicate))
 
-# ==================== RUN (CODA DINAMICA + FAULT TOLERANCE) ====================
+# ==================== RUN (DYNAMIC QUEUE + FAULT TOLERANCE) ====================
 def run_for_one_model(boolean_family: str, boolean_model: str, model_id: Optional[str] = None) -> None:
     print(f"\n=== MODEL: {boolean_family}/{boolean_model} ===")
     model = ModelParameters(boolean_family=boolean_family, boolean_model=boolean_model)
@@ -478,7 +485,7 @@ def run_for_one_model(boolean_family: str, boolean_model: str, model_id: Optiona
     base_model_dir = os.path.join(base_mount_path, model_tag)
     data_dir = os.path.join(base_model_dir, "data")
     os.makedirs(data_dir, exist_ok=True)
-    # Job rimasti nello staging da un'esecuzione interrotta: nello store prima di ripartire.
+    # Jobs left in the staging by an interrupted run: into the store before restarting.
     flush_staging(base_model_dir)
 
     global WORK_UNITS
@@ -582,9 +589,9 @@ def run_for_one_model(boolean_family: str, boolean_model: str, model_id: Optiona
             print(f"⏳ running:{len(in_flight)}/{MAX_CONCURRENT} | queued:{total-submitted}")
             time.sleep(15)
 
-    # Fine modello: i job scaricati uno a uno entrano nello store (D6).
+    # End of model: the jobs downloaded one by one enter the store (D6).
     n_staged = flush_staging(base_model_dir)
-    print(f"store: {n_staged} simulazioni salvate in {model_store_dir(base_model_dir)}")
+    print(f"store: {n_staged} simulations saved in {model_store_dir(base_model_dir)}")
     # After finishing this model: recompute TOTAL row in the per-model CSV
     _update_total_row(_times_csv_path(base_model_dir))
 
@@ -595,32 +602,32 @@ def main():
         run_for_one_model(fam, mod, model_id)
 
 
-# ==================== BACKEND local-pool (chunked SLURM + pool locale) ====================
+# ==================== BACKEND local-pool (chunked SLURM + local pool) ====================
 
 def _extraction_job_name(model_tag: str, condition: int, context_id: int, combo, replicate: int) -> str:
-    """Il job porta condizione, contesto e replica, non un indice piatto (stesso schema in entrambi i backend)."""
+    """The job carries condition, context and replicate, not a flat index (same scheme in both backends)."""
     tp, td = combo[0], combo[1]
     return f"{model_tag}_sim_{condition}_{context_id}_{replicate}_TP{tp}_TD{td}"
 
 
 def _stage_extraction_model_pool(model: ModelParameters, staging_dir: str) -> None:
-    """Copia SOLO il .bnd/.cfg del modello di questo run in staging_dir (layout {family}/{version}.bnd|.cfg), da spedire con ogni chunk."""
+    """Copies ONLY the .bnd/.cfg of the model of this run into staging_dir (layout {family}/{version}.bnd|.cfg), to ship with every chunk."""
     family, version = model.boolean_family, model.boolean_model
     os.makedirs(os.path.join(staging_dir, family), exist_ok=True)
     for ext in ("bnd", "cfg"):
-        src = os.path.join(base_mount_path, family, f"{version}.{ext}")
+        src = os.path.join(_model_files_root(), family, f"{version}.{ext}")
         dst = os.path.join(staging_dir, family, f"{version}.{ext}")
         shutil.copyfile(src, dst)
 
 
 @dataclass
 class ExtractionChunk:
-    """Un chunk del dataset: un modello e un blocco di contesti (change
-    dataset-campaign-continuous-queue, D1-D3). units: [(condizione, contesto, replica, combo)]."""
+    """A chunk of the dataset: one model and one block of contexts (change
+    dataset-campaign-continuous-queue, D1-D3). units: [(condition, context, replicate, combo)]."""
     family: str
     version: str
     model_id: Optional[str]
-    label: str          # dal blocco ("c501_1000"), non da un indice: non dipende da N_CONTEXTS
+    label: str          # from the block ("c501_1000"), not from an index: it does not depend on N_CONTEXTS
     units: list
 
     @property
@@ -638,8 +645,8 @@ def _model_tag(family: str, version: str, model_id: Optional[str]) -> str:
 
 def build_chunks(models, contexts_by_number, n_replicates: int,
                  n_conditions: int = N_INITIAL_CONDITIONS) -> List[ExtractionChunk]:
-    """La coda unica (D2, D4): prima il blocco 1-500 di tutti i modelli, nell'ordine di
-    model_selection.json, poi 501-1000 e cosi' via. Nessun sorteggio."""
+    """The single queue (D2, D4): first block 1-500 of all models, in the order of
+    model_selection.json, then 501-1000 and so on. No random draw."""
     blocks: Dict[int, dict] = {}
     for number, combo in contexts_by_number.items():
         blocks.setdefault((number - 1) // CONTEXT_BLOCK, {})[number] = combo
@@ -652,8 +659,8 @@ def build_chunks(models, contexts_by_number, n_replicates: int,
 
 
 def _pending_units(chunk: ExtractionChunk, base_model_dir: str, excluded=()) -> Dict[str, tuple]:
-    """{job: unita'} del chunk ancora senza risultato, tolti i job di excluded (abbandonati
-    D2, in volo): estendere il blocco da 500 a 1000 pianifica solo i contesti nuovi."""
+    """{job: unit} of the chunk still without a result, minus the jobs in excluded (abandoned
+    D2, in flight): extending the block from 500 to 1000 plans only the new contexts."""
     out = {}
     for unit in chunk.units:
         condition, context_id, replicate, combo = unit
@@ -666,8 +673,8 @@ def _pending_units(chunk: ExtractionChunk, base_model_dir: str, excluded=()) -> 
 
 
 def _records_root() -> str:
-    """Record dei chunk sul client (run.json, failed_logs/, markers/*.err), da cui si
-    contano i fallimenti di ogni simulazione (D2). I nomi dei job portano il modello."""
+    """Chunk records on the client (run.json, failed_logs/, markers/*.err), from which the
+    failures of each simulation are counted (D2). The job names carry the model."""
     return os.path.join(times_dir, "chunk_logs")
 
 
@@ -681,7 +688,7 @@ def _prepare_extraction_chunk_payload(chunk_dir_local: str, pending: Dict[str, t
 
     tasks = []
     for job_name, (condition, context_id, replicate, combo) in pending.items():
-        replicate_idx = replicate - 1   # seed PhysiCell, 0-based
+        replicate_idx = replicate - 1   # PhysiCell seed, 0-based
         tp, td, xmin, xmax, ymin, ymax = combo
         init_pos = get_initial_condition(CONDITIONS, condition)
         period_min, duration_min = _row_minutes(tp, td, sim_params)
@@ -690,22 +697,22 @@ def _prepare_extraction_chunk_payload(chunk_dir_local: str, pending: Dict[str, t
             xmin=xmin, xmax=xmax, ymin=ymin, ymax=ymax,
             initial_positions=init_pos,
         )
-        # job_name viene da (condizione, contesto, replica), come job_index nel record: e' la
-        # sola chiave che lega la cartella jobs/<job_name> dell'HPC alla sua simulazione.
+        # job_name comes from (condition, context, replicate), like job_index in the record: it is the
+        # only key that links the jobs/<job_name> folder on the HPC to its simulation.
         tasks.append((job_name, model, protocol, sim_params, replicate_idx))
 
     with open(os.path.join(chunk_dir_local, "tasks.pickle"), "wb") as f:
-        # protocol=4 e non il default: il payload viene scritto dal python del
-        # driver e riletto dal python3 DI SISTEMA del nodo, che puo' essere piu'
-        # vecchio. Il protocollo 4 e' leggibile da qualunque Python 3.4+.
+        # protocol=4 and not the default: the payload is written by the python of the
+        # driver and read back by the SYSTEM python3 of the node, which may be
+        # older. Protocol 4 is readable by any Python 3.4+.
         pickle.dump(tasks, f, protocol=4)
 
 
-# Un chunk ucciso di brutto (SIGKILL, crash del nodo, OOM) non scrive nessun
-# marker: il trap di extraction_pool_job.sh non gira. Senza questo controllo il
-# poll resterebbe su "ancora in esecuzione" per sempre. squeue e' la verita':
-# se il job non e' piu' in coda e nessun marker e' comparso, e' morto.
-SLURM_GRACE_SECONDS = 180   # squeue puo' non vederlo subito dopo sbatch
+# A chunk killed hard (SIGKILL, node crash, OOM) writes no
+# marker: the trap of extraction_pool_job.sh does not run. Without this check the
+# poll would stay on "still running" forever. squeue is the truth:
+# if the job is no longer in the queue and no marker appeared, it is dead.
+SLURM_GRACE_SECONDS = 180   # squeue may not see it right after sbatch
 
 
 def _parse_slurm_job_id(sbatch_output: str) -> Optional[str]:
@@ -713,17 +720,17 @@ def _parse_slurm_job_id(sbatch_output: str) -> Optional[str]:
     return m.group(1) if m else None
 
 
-# Account HPC del local-pool (change two-hpc-accounts-offline): lista di
-# pool_accounts.PoolAccount del blocco EXTRACTION_HPC, default per primo. La
-# imposta prepare_accounts() (main, reuse_test.py) prima del primo modello.
+# HPC accounts of the local-pool (change two-hpc-accounts-offline): list of
+# pool_accounts.PoolAccount of the EXTRACTION_HPC block, default first. It is
+# set by prepare_accounts() (main, reuse_test.py) before the first model.
 ACCOUNTS: Optional[list] = None
 POOL_SCRIPT: Optional[str] = None
 
 
 def prepare_accounts(accounts, pool_script_name: str, preflight: bool = True) -> None:
-    """Account del local-pool per questa invocazione: record aperti solo su account
-    configurati, poi il controllo all'avvio di ogni account (D3, D5). Una volta sola,
-    prima di qualunque sottomissione."""
+    """Local-pool accounts for this invocation: open records only on configured
+    accounts, then the startup check of every account (D3, D5). Only once,
+    before any submission."""
     global ACCOUNTS, POOL_SCRIPT
     ACCOUNTS = pa.parse_accounts(accounts, "EXTRACTION_HPC") if not isinstance(accounts, list) else accounts
     POOL_SCRIPT = pool_script_name
@@ -735,16 +742,16 @@ def prepare_accounts(accounts, pool_script_name: str, preflight: bool = True) ->
 def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, account, chunk_dir_local: str, base_model_dir: str,
                                        sim_id_by_job_name: Dict[str, Tuple[int, int, int]]) -> None:
     """
-    Recupera un chunk come l'offline e la selezione online (change
-    offline-dataset-simulations, design D7): UN tar con post_json/ (file per
-    simulazione e tempi), marker, log delle fallite e run.json. Il tar non si
-    scompatta: si legge in streaming nello store del modello, un file e un indice
-    per tentativo (change extraction-compact-storage, D3), e i tempi CPU vanno nel
-    CSV del modello come prima. run.json e i log in times/chunk_logs/<chunk>. Poi in
-    locale si cancella tutto il resto del chunk (payload e file scaricati): nella
-    cartella del modello restano solo i dati. Sull'HPC le cartelle del chunk si
-    cancellano quando non hanno piu' nessun cell_data che manchi in locale (change
-    pre-offline-fixes). account: il PoolAccount su cui il tentativo e' stato sottomesso.
+    Fetches a chunk like the offline and the online selection (change
+    offline-dataset-simulations, design D7): ONE tar with post_json/ (file per
+    simulation and times), markers, logs of the failed ones and run.json. The tar is not
+    unpacked: it is read in streaming into the model store, one file and one index
+    per attempt (change extraction-compact-storage, D3), and the CPU times go into the
+    model CSV as before. run.json and the logs in times/chunk_logs/<chunk>. Then locally
+    everything else of the chunk is deleted (payload and downloaded files): in the
+    model folder only the data remain. On the HPC the chunk folders are
+    deleted when they no longer hold any cell_data that is missing locally (change
+    pre-offline-fixes). account: the PoolAccount on which the attempt was submitted.
     """
     store = model_store(base_model_dir)
     local_jobs = os.path.join(chunk_dir_local, "fetched_jobs")
@@ -766,14 +773,14 @@ def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, account, chunk_dir
                                           skip=set(store.where), sim_ids=sim_ids, on_record=on_record)
         os.remove(local_tar)
     else:
-        # Niente tar (job ucciso prima di harvest): i job completati sono comunque
-        # in una delle due cartelle remote, e contengono solo i file da trattenere.
-        print(f"[local-pool] {chunk_remote_name}: nessun post_json.tar, scp per-file")
+        # No tar (job killed before harvest): the completed jobs are anyway
+        # in one of the two remote folders, and they contain only the files to keep.
+        print(f"[local-pool] {chunk_remote_name}: no post_json.tar, per-file scp")
         for remote_jobs in (f"{account.results}/{chunk_remote_name}/jobs",
                             f"{account.jobs}/{chunk_remote_name}/jobs"):
             account.scp_from(f"{remote_jobs}/*", local_jobs, recursive=True)
-        # Anche i marker .err e i log delle fallite (D1): senza, una simulazione
-        # fallita in un chunk ucciso sembrerebbe solo "non partita".
+        # Also the .err markers and the logs of the failed ones (D1): without them, a failed
+        # simulation in a killed chunk would look only like "not started".
         os.makedirs(os.path.join(local_jobs, "markers"), exist_ok=True)
         account.scp_from(f"{account.jobs}/{chunk_remote_name}/markers/*.err",
                          os.path.join(local_jobs, "markers") + "/")
@@ -784,45 +791,45 @@ def _fetch_and_merge_extraction_chunk(chunk_remote_name: str, account, chunk_dir
         store.add_published(name)
     done = set(published)
     _append_times_rows(base_model_dir, {j: v for j, v in cpu_texts.items() if v[0] in done})
-    print(f"[local-pool] chunk {chunk_remote_name} ({account.name}): {len(published)} simulazioni salvate in "
+    print(f"[local-pool] chunk {chunk_remote_name} ({account.name}): {len(published)} simulations saved in "
           f"{model_store_dir(base_model_dir)}")
 
     lpb.keep_chunk_records(local_jobs, os.path.join(_records_root(), chunk_remote_name))
     shutil.rmtree(chunk_dir_local, ignore_errors=True)
 
-    # Cartelle remote: via quando l'HPC non ha piu' nessun cell_data che manchi in
-    # locale (change pre-offline-fixes, D3-D5; stessa regola dell'offline).
+    # Remote folders: removed when the HPC no longer holds any cell_data that is missing
+    # locally (change pre-offline-fixes, D3-D5; same rule as the offline).
     missing = [job for job, sim_id in sim_id_by_job_name.items()
                if not check_if_featched(*sim_id, base_model_dir)]
     removable, why = lpb.remote_dirs_removable(tar_ok, missing, lambda: account.list_cell_jobs(chunk_remote_name))
     if not removable:
-        print(f"[local-pool] chunk {chunk_remote_name}: {why}: cartelle remote NON cancellate.")
+        print(f"[local-pool] chunk {chunk_remote_name}: {why}: remote folders NOT deleted.")
         return
     if missing:
-        print(f"[local-pool] chunk {chunk_remote_name}: {why}: cartelle remote cancellate.")
+        print(f"[local-pool] chunk {chunk_remote_name}: {why}: remote folders deleted.")
     account.remove(chunk_remote_name)
 
 
 def run_chunks_local_pool(chunks: List[ExtractionChunk], poll_interval_seconds: int, poll_hook=None,
                           time_limit=None, time_limit_slow=None, slow_families=(), signal_margin=None) -> bool:
-    """Una coda sola su tutti i modelli (change dataset-campaign-continuous-queue), con lo
-    stesso comportamento dell'ultima versione dell'offline. True se c'era lavoro da fare.
+    """A single queue over all models (change dataset-campaign-continuous-queue), with the
+    same behaviour as the latest version of the offline. True if there was work to do.
 
-    - Ordine: quello di chunks. Un posto libero va sempre al primo chunk con simulazioni
-      mancanti e nessun tentativo in volo, anche se i blocchi prima non sono finiti.
-    - I posti si riempiono a inizio giro e subito dopo ogni chunk raccolto.
-    - Account (change two-hpc-accounts-offline): ACCOUNTS (prepare_accounts). Ogni tentativo
-      va sull'account con piu' posti liberi e resta li' finche' non e' raccolto.
-    - All'avvio si riprendono TUTTI i tentativi aperti in times/chunk_logs, anche di blocchi o
-      modelli fuori dal piano (ritorno a 500 contesti): si raccolgono e non si rimettono in coda.
-    - Limite SLURM: time_limit_slow per le famiglie di slow_families, time_limit per le altre;
-      signal_margin = preavviso del walltime in secondi. None lascia i valori dello script.
-    poll_hook: solo test, (records_root, accounts) a ogni giro."""
+    - Order: that of chunks. A free slot always goes to the first chunk with missing
+      simulations and no attempt in flight, even if the earlier blocks are not finished.
+    - The slots are filled at the start of the round and right after every chunk collected.
+    - Accounts (change two-hpc-accounts-offline): ACCOUNTS (prepare_accounts). Every attempt
+      goes to the account with the most free slots and stays there until it is collected.
+    - At startup ALL the open attempts in times/chunk_logs are resumed, even of blocks or
+      models outside the plan (return to 500 contexts): they are collected and not put back in the queue.
+    - SLURM limit: time_limit_slow for the families in slow_families, time_limit for the others;
+      signal_margin = walltime warning in seconds. None leaves the values of the script.
+    poll_hook: tests only, (records_root, accounts) at every round."""
     if ACCOUNTS is None:
         raise RuntimeError("local-pool extraction without accounts: call prepare_accounts() first")
     sim_params = extraction_sim_params(SAVE_TIME, MAX_LIVE_CELLS)
-    # Forzato a 1: local_pool_backend.compute_workers() dimensiona i worker
-    # assumendo 1 thread OpenMP per simulazione (vedi local_pool_backend.py).
+    # Forced to 1: local_pool_backend.compute_workers() sizes the workers
+    # assuming 1 OpenMP thread per simulation (see local_pool_backend.py).
     sim_params.num_threads = 1
 
     def model_dir(model_tag):
@@ -833,27 +840,27 @@ def run_chunks_local_pool(chunks: List[ExtractionChunk], poll_interval_seconds: 
     by_prefix = {c.prefix: c for c in chunks}
     if len(by_prefix) != len(chunks):
         raise ValueError("duplicated chunks in the extraction plan")
-    in_flight: Dict[str, dict] = {}   # tentativo -> record
+    in_flight: Dict[str, dict] = {}   # attempt -> record
     for rec in pa.open_submissions(records_root):
         in_flight[rec["attempt"]] = rec
-        print(f"[local-pool] ripreso {rec['attempt']} (account {rec['account']}, job {rec.get('job_id')}, "
-              f"{len(rec['job_names'])} sim) da un'esecuzione precedente"
-              f"{'' if rec['prefix'] in by_prefix else ', fuori dal piano: solo raccolta'}")
+        print(f"[local-pool] resumed {rec['attempt']} (account {rec['account']}, job {rec.get('job_id')}, "
+              f"{len(rec['job_names'])} sim) from a previous run"
+              f"{'' if rec['prefix'] in by_prefix else ', outside the plan: collect only'}")
 
     abandoned = lpb.abandoned_simulations(records_root)
-    # In coda solo i chunk con qualcosa da fare: un modello completo non si tocca (nemmeno la
-    # riga dei totali dei tempi). L'ordine e' quello di chunks.
+    # Only the chunks with something to do are queued: a complete model is not touched (not even the
+    # totals row of the times). The order is that of chunks.
     waiting = {c.prefix for c in chunks if _pending_units(c, model_dir(c.model_tag), abandoned)}
-    print(f"[local-pool] {len(chunks)} chunk nel piano, {len(waiting)} con simulazioni da fare, "
-          f"{len(in_flight)} tentativi in volo", flush=True)
+    print(f"[local-pool] {len(chunks)} chunks in the plan, {len(waiting)} with simulations to do, "
+          f"{len(in_flight)} attempts in flight", flush=True)
     worked = bool(waiting or in_flight)
     if worked and not any(a.cap for a in ACCOUNTS):
         raise RuntimeError("EXTRACTION_HPC: every account has max_chunks 0, nothing can be submitted")
     open_models = {by_prefix[p].model_tag for p in waiting} | {r["model"] for r in in_flight.values()}
 
     def submit_waiting():
-        """Riempie i posti liberi dall'inizio della coda. Lo stato (abbandonate, in volo,
-        tentativi aperti per account) si ricalcola dai record a ogni chiamata."""
+        """Fills the free slots from the start of the queue. The state (abandoned, in flight,
+        open attempts per account) is recomputed from the records at every call."""
         abandoned = lpb.abandoned_simulations(records_root)
         busy = {rec["prefix"] for rec in in_flight.values()}
         excluded = set(abandoned).union(*(rec["job_names"] for rec in in_flight.values()))
@@ -863,7 +870,7 @@ def run_chunks_local_pool(chunks: List[ExtractionChunk], poll_interval_seconds: 
                 continue
             account = pa.choose_account(ACCOUNTS, counts)
             if account is None:
-                break             # nessun posto libero: si riprova dopo la prossima raccolta
+                break             # no free slot: retry after the next collection
             base_model_dir = model_dir(chunk.model_tag)
             pending = _pending_units(chunk, base_model_dir, excluded)
             if not pending:
@@ -874,16 +881,16 @@ def run_chunks_local_pool(chunks: List[ExtractionChunk], poll_interval_seconds: 
             _prepare_extraction_chunk_payload(
                 chunk_dir_local, pending,
                 ModelParameters(boolean_family=chunk.family, boolean_model=chunk.version), sim_params)
-            # Tentativo dal contatore su disco: mai lo stesso nome dopo un riavvio.
+            # Attempt from the counter on disk: never the same name after a restart.
             chunk_remote_name = f"{chunk.prefix}_a{lpb.claim_chunk_attempt(records_root, chunk.prefix)}"
             limit = time_limit_slow if chunk.family in slow_families else time_limit
             print(f"➡️ submitting {chunk_remote_name} ({len(pending)} sim) on {account.name}, "
-                  f"limite {limit or 'dello script'}")
+                  f"limit {limit or 'of the script'}")
             account.ship(chunk_dir_local, chunk_remote_name)
             slurm_job_id = account.submit(POOL_SCRIPT, chunk_remote_name, time_limit=limit,
                                           signal_margin=signal_margin)
-            # job_index nel record: un client riavviato ritrova (condizione, contesto,
-            # replica) di ogni job in volo.
+            # job_index in the record: a restarted client finds the (condition, context,
+            # replicate) of every job in flight.
             in_flight[chunk_remote_name] = pa.write_submission(records_root, chunk_remote_name, {
                 "stage": "extraction", "model": chunk.model_tag, "prefix": chunk.prefix, "label": chunk.label,
                 "account": account.name, "job_id": slurm_job_id, "job_names": sorted(pending),
@@ -893,16 +900,16 @@ def run_chunks_local_pool(chunks: List[ExtractionChunk], poll_interval_seconds: 
             waiting.discard(chunk.prefix)
 
     def close_finished_models():
-        """Riga dei totali dei tempi quando un modello non ha piu' niente in coda ne' in volo (D7)."""
+        """Totals row of the times when a model has nothing left in the queue or in flight (D7)."""
         still = {by_prefix[p].model_tag for p in waiting} | {r["model"] for r in in_flight.values()}
         for model_tag in sorted(open_models - still):
             open_models.discard(model_tag)
             _update_total_row(_times_csv_path(model_dir(model_tag)))
             try:
-                os.rmdir(os.path.join(model_dir(model_tag), "chunks"))   # nel modello restano solo i dati
+                os.rmdir(os.path.join(model_dir(model_tag), "chunks"))   # only the data remain in the model
             except OSError:
                 pass
-            print(f"🎉 {model_tag}: niente piu' in coda. Data in: {os.path.join(model_dir(model_tag), 'data')}")
+            print(f"🎉 {model_tag}: nothing left in the queue. Data in: {os.path.join(model_dir(model_tag), 'data')}")
 
     while waiting or in_flight:
         submit_waiting()
@@ -926,11 +933,11 @@ def run_chunks_local_pool(chunks: List[ExtractionChunk], poll_interval_seconds: 
             if status in ("OK", "ERR"):
                 reason = f"marker finished.{status.lower()}"
             elif (time.time() - meta["submitted_at"]) > SLURM_GRACE_SECONDS:
-                # Nessun marker. Se SLURM non ha piu' il job in coda, e' morto
-                # senza che il trap sia riuscito a girare (SIGKILL, nodo caduto,
-                # OOM): va raccolto e risottomesso, non atteso all'infinito.
-                # alive puo' tornare None (squeue irraggiungibile):
-                # in quel caso non si conclude niente e si riprova al giro dopo.
+                # No marker. If SLURM no longer has the job in the queue, it died
+                # without the trap managing to run (SIGKILL, node down,
+                # OOM): it must be collected and resubmitted, not awaited forever.
+                # alive may return None (squeue unreachable):
+                # in that case nothing is concluded and it is retried at the next round.
                 alive = account.alive(meta.get("job_id"))
                 if alive is False:
                     reason = "sparito da squeue senza marker"
@@ -938,10 +945,10 @@ def run_chunks_local_pool(chunks: List[ExtractionChunk], poll_interval_seconds: 
                     reason = f"nessun marker e nessuna risposta da squeue da {STALE_MINUTES} minuti"
 
             if reason is None:
-                print(f"⏳ {chunk_remote_name} ({account.name}) ancora in esecuzione...")
+                print(f"⏳ {chunk_remote_name} ({account.name}) still running...")
                 continue
 
-            print(f"📥 {chunk_remote_name} ({account.name}) da recuperare: {reason}")
+            print(f"📥 {chunk_remote_name} ({account.name}) to fetch: {reason}")
             t0 = time.time()
             base_model_dir = model_dir(meta["model"])
             _fetch_and_merge_extraction_chunk(
@@ -949,15 +956,15 @@ def run_chunks_local_pool(chunks: List[ExtractionChunk], poll_interval_seconds: 
                 {j: tuple(v) for j, v in meta["job_index"].items()})
             pa.close_submission(records_root, chunk_remote_name, reason)
             del in_flight[chunk_remote_name]
-            print(f"[local-pool] {chunk_remote_name}: raccolto in {time.time() - t0:.0f} s", flush=True)
-            # Di nuovo in coda, al suo posto nell'ordine: submit_waiting ricalcola cosa manca
-            # e risottomette solo quello, o lo toglie se non manca niente.
+            print(f"[local-pool] {chunk_remote_name}: collected in {time.time() - t0:.0f} s", flush=True)
+            # Back in the queue, at its place in the order: submit_waiting recomputes what is missing
+            # and resubmits only that, or removes it if nothing is missing.
             if meta["prefix"] in by_prefix:
                 waiting.add(meta["prefix"])
-            # Il posto appena liberato si riempie prima dello scarico successivo.
+            # The slot just freed is filled before the next download.
             submit_waiting()
 
-    # Le abbandonate (D3 di offline-dataset-failures-cell-cap): elenco ed errore a fine invocazione.
+    # The abandoned ones (D3 of offline-dataset-failures-cell-cap): list and error at the end of the invocation.
     close_finished_models()
     abandoned = lpb.abandoned_simulations(records_root)
     for chunk in chunks if abandoned else ():
@@ -969,20 +976,20 @@ def run_chunks_local_pool(chunks: List[ExtractionChunk], poll_interval_seconds: 
 
 def run_for_one_model_local_pool(boolean_family: str, boolean_model: str, model_id: Optional[str],
                                   poll_interval_seconds: int, work_units, label: str) -> bool:
-    """Solo per reuse_test.py: poche unita' scelte di un modello, in un chunk solo, sullo
-    stesso percorso della campagna (payload, worker, postprocess, merge)."""
+    """Only for reuse_test.py: a few chosen units of one model, in a single chunk, on the
+    same path as the campaign (payload, worker, postprocess, merge)."""
     return run_chunks_local_pool(
         [ExtractionChunk(boolean_family, boolean_model, model_id, label, list(work_units))], poll_interval_seconds)
 
 
 def main_local_pool(poll_interval_seconds: int, **limits) -> bool:
-    """True se almeno un modello aveva simulazioni da fare."""
+    """True if at least one model had simulations to do."""
     contexts = planned_contexts(GRID_SEED, SUBSAMPLE_SEED, N_OFFLINE, GRID_SIZE, CONTEXT_NUMBERS)
     return run_chunks_local_pool(build_chunks(MODELS, contexts, N_REPLICATES), poll_interval_seconds, **limits)
 
 
 def _slurm_time(value: str) -> str:
-    """Limite SLURM "HH:MM:SS" (argparse type), al massimo 24:00:00; come nell'offline."""
+    """SLURM limit "HH:MM:SS" (argparse type), at most 24:00:00; as in the offline."""
     m = re.fullmatch(r"(\d{1,2}):([0-5]\d):([0-5]\d)", str(value).strip())
     if not m or not (0 < int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)) <= 24 * 3600):
         raise argparse.ArgumentTypeError(f"time limit must be \"HH:MM:SS\", > 0 and <= 24:00:00, got {value!r}")
@@ -997,67 +1004,70 @@ if __name__ == "__main__":
     parser.add_argument("--remote-results", default="", help="HPC results dir (default: REMOTE_BASE/results)")
     parser.add_argument("--run-script", default="", help="HPC run script path (default: REMOTE_BASE/run_job.sh)")
     parser.add_argument("--grid-size", type=int, default=2000,
-                        help="Righe della griglia (2000): servono a costruire la numerazione unica, "
-                             "non a decidere quanti contesti simulare (--number-of-contexts)")
+                        help="Grid rows (2000): needed to build the single numbering, "
+                             "not to decide how many contexts to simulate (--number-of-contexts)")
     parser.add_argument("--number-of-contexts", type=int, required=True,
-                        help="extraction_number_of_contexts: blocco di contesti del dataset, uno fra "
-                             "500, 1000, 1500, 2000 (i primi N della numerazione unica)")
+                        help="extraction_number_of_contexts: block of contexts of the dataset, one of "
+                             "500, 1000, 1500, 2000 (the first N of the single numbering)")
     parser.add_argument("--subsample-seed", type=int, required=True,
-                        help="SAMPLING_SEED: serve a ricostruire la numerazione unica (contesti 1-215 = offline)")
+                        help="SAMPLING_SEED: needed to rebuild the single numbering (contexts 1-215 = offline)")
     parser.add_argument("--n-offline", type=int, required=True,
-                        help="sampling_number_of_contexts (215): quanti contesti la numerazione mette per primi")
+                        help="sampling_number_of_contexts (215): how many contexts the numbering puts first")
     parser.add_argument("--initial-conditions", required=True,
-                        help="initial_conditions.json: le 5 condizioni iniziali condivise")
+                        help="initial_conditions.json: the 5 shared initial conditions")
     parser.add_argument("--selected-models", required=True,
-                        help="model_selection.json: i modelli selezionati per il dataset "
+                        help="model_selection.json: the models selected for the dataset "
                              "(reference_model, variant_ID, model_ID)")
     parser.add_argument("--test-contexts", default=None,
-                        help="SOLO TEST (task 8.1): numeri di contesto separati da virgola al posto di "
-                             "1..N. Spento di default.")
+                        help="TEST ONLY (task 8.1): comma-separated context numbers instead of "
+                             "1..N. Off by default.")
     parser.add_argument("--grid-seed", type=int, required=True,
-                        help="Seed UNICO condiviso da tutti i modelli per il covering array (R3.5.a rebuttal, reviewer 3): "
-                             "stesso valore per ogni modello, cosi' i contesti sono identici su tutti e 60 (confronti appaiati)")
+                        help="SINGLE seed shared by all models for the covering array (R3.5.a rebuttal, reviewer 3): "
+                             "same value for every model, so the contexts are identical on all 60 (paired comparisons)")
     parser.add_argument("--replicates", type=int, default=3,
-                        help="R3.5.a rebuttal (reviewer 3): repliche stocastiche per contesto (random_seed diverso, "
-                             "stessa combo), per stimare la variabilita' dovuta al simulatore. Non cambia il numero "
-                             "di contesti distinti: il totale per modello e' 5 condizioni x number-of-contexts x replicates.")
+                        help="R3.5.a rebuttal (reviewer 3): stochastic replicates per context (different random_seed, "
+                             "same combo), to estimate the variability due to the simulator. It does not change the number "
+                             "of distinct contexts: the total per model is 5 conditions x number-of-contexts x replicates.")
     parser.add_argument("--max-concurrent", type=int, default=100, help="Max parallel jobs")
     parser.add_argument("--save-time", type=int, default=60, help="Save interval (min) written in XML")
     parser.add_argument("--max-live-cells", type=int, required=True,
-                        help="Tetto di cellule VIVE (OFFLINE_EXTRACTION_MAX_LIVE_CELLS, 20000): "
+                        help="Cap on LIVE cells (OFFLINE_EXTRACTION_MAX_LIVE_CELLS, 20000): "
                              "change offline-dataset-failures-cell-cap")
     parser.add_argument("--max-retries", type=int, default=1, help="Max retries for failed job")
     parser.add_argument("--stale-minutes", type=int, default=1500, help="Minutes without marker -> stale")
     parser.add_argument("--base-mount-path", default="/mnt", help="Local mount path for results")
     parser.add_argument("--input-pool", help="Where to find boolean models")
+    parser.add_argument("--model-files-root", default=None,
+                        help="Released dataset folder that receives <family>/<version>.bnd|.cfg "
+                             "(default: --base-mount-path)")
     parser.add_argument("--times-dir", help="Directory to store times")
     parser.add_argument("--backend", choices=["remote-per-job", "local-pool"], default="local-pool",
-                        help="local-pool (default): un job SLURM per modello e blocco di 500 contesti, ciascuno esegue le sue "
-                             "simulazioni con un pool di worker locali su un nodo intero (stile tubulomodel "
-                             "Morris/Sobol). remote-per-job: un job SLURM per simulazione -- selezionabile "
-                             "esplicitamente se lo sbatch dedicato per local-pool non e' ancora pronto sull'HPC.")
+                        help="local-pool (default): one SLURM job per model and block of 500 contexts, each runs its "
+                             "simulations with a pool of local workers on a whole node (tubulomodel "
+                             "Morris/Sobol style). remote-per-job: one SLURM job per simulation -- selectable "
+                             "explicitly if the dedicated sbatch for local-pool is not yet ready on the HPC.")
     parser.add_argument("--time-limit", type=_slurm_time, default=None,
-                        help="Solo --backend local-pool: limite SLURM (HH:MM:SS) dei chunk. Assente: quello dello script")
+                        help="--backend local-pool only: SLURM limit (HH:MM:SS) of the chunks. Absent: that of the script")
     parser.add_argument("--time-limit-slow", type=_slurm_time, default=None,
-                        help="Solo --backend local-pool: limite SLURM dei chunk delle famiglie di --slow-families")
+                        help="--backend local-pool only: SLURM limit of the chunks of the families in --slow-families")
     parser.add_argument("--slow-families", default="",
-                        help="Solo --backend local-pool: famiglie lente, separate da virgola")
+                        help="--backend local-pool only: slow families, comma-separated")
     parser.add_argument("--signal-margin", type=int, default=None,
-                        help="Solo --backend local-pool: preavviso del walltime in secondi (sbatch --signal=B:TERM@<s>)")
+                        help="--backend local-pool only: walltime warning in seconds (sbatch --signal=B:TERM@<s>)")
     parser.add_argument("--pool-script-name", default="extraction_pool_job.sh",
-                        help="Solo --backend local-pool: script sbatch remoto per un chunk")
+                        help="--backend local-pool only: remote sbatch script for a chunk")
     parser.add_argument("--accounts", default=None,
-                        help="Solo --backend local-pool (obbligatorio): JSON del blocco EXTRACTION_HPC del "
-                             "config piu' remote_url dell'account di default (change two-hpc-accounts-offline). "
-                             "Ogni account usa <remote_base>/jobs, /results e /logs.")
+                        help="--backend local-pool only (mandatory): JSON of the EXTRACTION_HPC block of the "
+                             "config plus remote_url of the default account (change two-hpc-accounts-offline). "
+                             "Each account uses <remote_base>/jobs, /results and /logs.")
     parser.add_argument("--no-preflight", action="store_true",
-                        help="SOLO TEST: salta il controllo all'avvio degli account")
+                        help="TEST ONLY: skips the startup check of the accounts")
     parser.add_argument("--poll-interval", type=int, default=30,
-                        help="Solo --backend local-pool: secondi fra un poll e l'altro dei chunk in esecuzione")
+                        help="--backend local-pool only: seconds between one poll and the next of the running chunks")
     parser.add_argument("--done-file", default=None,
-                        help="Marker di completamento (unico output Snakemake della regola, change "
-                             "offline-dataset-failures-cell-cap D7): scritto per ultimo, solo se non "
-                             "resta nessuna simulazione mancante o abbandonata")
+                        help="Completion marker (the only Snakemake output of the rule, change "
+                             "offline-dataset-failures-cell-cap D7): written last, only if no "
+                             "missing or abandoned simulation remains")
 
     args = parser.parse_args()
     if args.backend == "local-pool":
@@ -1085,6 +1095,7 @@ if __name__ == "__main__":
     MAX_RETRIES = args.max_retries
     STALE_MINUTES = args.stale_minutes
     base_mount_path = args.base_mount_path
+    model_files_root = args.model_files_root
     N_CONTEXTS = validate_number_of_contexts(args.number_of_contexts)
     SUBSAMPLE_SEED = args.subsample_seed
     N_OFFLINE = args.n_offline
@@ -1107,8 +1118,8 @@ if __name__ == "__main__":
     remote_results_path: {remote_results_path}
     run_script: {run_script}
 
-    GRID_SIZE: {GRID_SIZE} (numerazione) | contesti pianificati: {len(CONTEXT_NUMBERS)} (N_CONTEXTS {N_CONTEXTS}{", TEST " + args.test_contexts if args.test_contexts else ""})
-    N_REPLICATES: {N_REPLICATES} (totale simulazioni/modello: {N_INITIAL_CONDITIONS} x {len(CONTEXT_NUMBERS)} x {N_REPLICATES} = {N_INITIAL_CONDITIONS * len(CONTEXT_NUMBERS) * N_REPLICATES})
+    GRID_SIZE: {GRID_SIZE} (numbering) | planned contexts: {len(CONTEXT_NUMBERS)} (N_CONTEXTS {N_CONTEXTS}{", TEST " + args.test_contexts if args.test_contexts else ""})
+    N_REPLICATES: {N_REPLICATES} (total simulations/model: {N_INITIAL_CONDITIONS} x {len(CONTEXT_NUMBERS)} x {N_REPLICATES} = {N_INITIAL_CONDITIONS * len(CONTEXT_NUMBERS) * N_REPLICATES})
     MAX_CONCURRENT: {MAX_CONCURRENT}
     SAVE_TIME: {SAVE_TIME}
     MAX_RETRIES: {MAX_RETRIES}
@@ -1143,22 +1154,22 @@ if __name__ == "__main__":
 
     # Orchestrator timings (optional; not requested in per-model CSVs)
     print(f"\n=== ALL DONE in {total} seconds ===")
-    if worked:   # un lancio senza niente da fare non sovrascrive il tempo del lancio vero
+    if worked:   # a launch with nothing to do does not overwrite the time of the real launch
         os.makedirs(times_dir, exist_ok=True)
         with open(os.path.join(times_dir, "data_extraction_effective_time.txt"), "w", encoding="utf-8") as f:
             f.write(f"Total wall time: {total:.2f} seconds\n")
 
-    # Fine (D3, D7): con simulazioni abbandonate, elenco ed errore, nessun marker.
+    # End (D3, D7): with abandoned simulations, list and error, no marker.
     abandoned_csv = os.path.join(times_dir, "abandoned_simulations.csv")
     if ABANDONED:
         lpb.write_abandoned_csv(abandoned_csv, ABANDONED)
-        print(f"ERRORE: {len(ABANDONED)} simulazioni abbandonate dopo {lpb.MAX_CHUNK_FAILURES} chunk falliti "
-              f"(elenco in {abandoned_csv}):")
+        print(f"ERROR: {len(ABANDONED)} simulations abandoned after {lpb.MAX_CHUNK_FAILURES} failed chunks "
+              f"(list in {abandoned_csv}):")
         for model_tag, job, n, reason in ABANDONED[:50]:
             print(f"  {job}: {reason}")
         sys.exit(1)
     if os.path.exists(abandoned_csv):
-        os.remove(abandoned_csv)     # elenco di una run precedente, ormai superato
+        os.remove(abandoned_csv)     # list of a previous run, now outdated
     if args.done_file:
         lpb.write_done_file(args.done_file, {"stage": "extraction", "n_contexts": len(CONTEXT_NUMBERS),
                                              "models": len(MODELS), "time": time.strftime("%Y-%m-%d %H:%M:%S")})

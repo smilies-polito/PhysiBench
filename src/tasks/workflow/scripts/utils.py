@@ -18,10 +18,10 @@ def print_and_log(value):
     with open(LOG_PATH, "a") as f:
         f.write(value + "\n")
 
-# Finestra temporale della firma comportamentale (fase 0 e fase 1).
-# Il paper dichiara "final six recorded time points"; PHYSIBENCH_SIGNATURE_FRAMES
-# permette di provare altre finestre senza toccare il default: "6" (default),
-# "all" (tutti i frame salvati), o un intero N (ultimi N).
+# Time window of the behavioural signature (phase 0 and phase 1).
+# The paper states "final six recorded time points"; PHYSIBENCH_SIGNATURE_FRAMES
+# allows trying other windows without touching the default: "6" (default),
+# "all" (all saved frames), or an integer N (last N).
 import os as _os
 import numpy as _np
 

@@ -2,26 +2,26 @@
 """
 selection_resimulation_test.py
 ------------------------------
-Test 3 della selezione (change interface-mutation-selection, design D8): 42 simulazioni registrate
-sull'HPC, rifatte in locale con lo stesso container, devono dare gli stessi conteggi frame per frame
-(e gli stessi conteggi per settore, per i mutanti).
+Test 3 of the selection (change interface-mutation-selection, design D8): 42 simulations recorded
+on the HPC, redone locally with the same container, must give the same counts frame by frame
+(and the same counts per sector, for the mutants).
 
-Prima di simulare controlla, in sola lettura sull'HPC e sempre con l'account rsmeriglio:
-  - che il .sif locale abbia lo stesso sha256 di container.sif sull'HPC;
-  - se sull'HPC c'e' container_sandbox/ (lo script dei job la usa al posto del .sif), che i file
-    sotto /opt e /usr della sandbox e del .sif locale abbiano la stessa impronta;
-  - config_template/ dell'HPC, copiato nella cartella di prova e controllato con sha256: e' il
-    template da cui il worker costruisce ogni job dir (PHYSIBENCH_CONFIG_TEMPLATE).
-Se qualcosa differisce si ferma senza simulare.
+Before simulating it checks, read-only on the HPC and always with the account rsmeriglio:
+  - that the local .sif has the same sha256 as container.sif on the HPC;
+  - if the HPC has container_sandbox/ (the job script uses it in place of the .sif), that the files
+    under /opt and /usr of the sandbox and of the local .sif have the same fingerprint;
+  - config_template/ of the HPC, copied into the test folder and checked with sha256: it is the
+    template from which the worker builds every job dir (PHYSIBENCH_CONFIG_TEMPLATE).
+If anything differs it stops without simulating.
 
-Campione, senza generatori casuali: per ogni modello di base la prima interfaccia tenuta
-(parents.json, posizione 0) e il primo mutante tenuto di quell'interfaccia (kept.json); protocolli
-0, 16 e 32; prima ripetizione (r = 1), con il seed del suo record. 7 x 2 x 3 = 42 simulazioni.
-Ogni simulazione usa il payload registrato del suo chunk (chunk.json con sim_params e seed dei
-protocolli, protocols.json, modello) e il simulate() del worker (make_container_simulator).
+Sample, without random generators: for each base model the first kept interface
+(parents.json, position 0) and the first kept mutant of that interface (kept.json); protocols
+0, 16 and 32; first replicate (r = 1), with the seed of its record. 7 x 2 x 3 = 42 simulations.
+Each simulation uses the recorded payload of its chunk (chunk.json with sim_params and seed of the
+protocols, protocols.json, model) and the simulate() of the worker (make_container_simulator).
 
-Cartella di lavoro: output/tests/selection_resimulation/, con TMPDIR e MPLCONFIGDIR dentro; si
-cancella solo se tutto coincide e senza --keep.
+Work folder: output/tests/selection_resimulation/, with TMPDIR and MPLCONFIGDIR inside; it is
+deleted only if everything matches and without --keep.
 
   cd src/tasks && python workflow/scripts/selection_resimulation_test.py --config config/config.yaml
 """
@@ -46,7 +46,7 @@ REPO = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", "..", ".."))
 TESTS_DIR = os.path.join(REPO, "output", "tests", "selection_resimulation")
 PROTOCOLS = (0, 16, 32)
 REPLICATE = 1
-ALLOWED_USER = "rsmeriglio"           # unico account HPC da usare (regole dell'utente)
+ALLOWED_USER = "rsmeriglio"           # only HPC account to use (user rules)
 TREE_HASH = ('{ find opt usr -xdev -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; '
              'find opt usr -xdev -type l -printf "%p -> %l\\n" | LC_ALL=C sort; } | sha256sum')
 
@@ -64,7 +64,7 @@ def sha256_file(path):
 
 
 def check_image_and_template(remote_url, base, sif, work):
-    """Controlli in sola lettura sull'HPC; ritorna il percorso locale del config_template verificato."""
+    """Read-only checks on the HPC; returns the local path of the verified config_template."""
     if not remote_url.startswith(ALLOWED_USER + "@"):
         raise SystemExit(f"[resim] remote_url {remote_url!r}: only the {ALLOWED_USER} account may be used")
     remote_sif = ssh(remote_url, f"sha256sum {base}/container.sif").split()[0]
@@ -116,7 +116,7 @@ def _payload_of(sim, cid):
 
 
 def sample(interface_root, mutation_root, parents_path):
-    """[(fase, famiglia, id, cartella sim)] nell'ordine di parents.json, senza generatori casuali."""
+    """[(phase, family, id, sim folder)] in the order of parents.json, without random generators."""
     with open(parents_path) as f:
         parents = json.load(f)["parents"]
     out = []
@@ -130,7 +130,7 @@ def sample(interface_root, mutation_root, parents_path):
 
 
 def build_chunk(work, sim, cid):
-    """Chunk di un solo candidato dal payload registrato (chunk.json, protocols.json, modello)."""
+    """Chunk of a single candidate from the recorded payload (chunk.json, protocols.json, model)."""
     payload, c, cand = _payload_of(sim, cid)
     d = os.path.join(work, "chunks", cid)
     os.makedirs(os.path.join(d, "model_pool", cand["family"]))
@@ -169,7 +169,7 @@ def main():
     tempfile.tempdir = None
     print(f"[resim] work folder {work}")
     tpl = check_image_and_template(cfg["remote_url"], cfg["selection_remote_base"], sif, work)
-    # Prima di importare physiboss: il worker sull'HPC costruisce le job dir da questo template.
+    # Before importing physiboss: the worker on the HPC builds the job dirs from this template.
     os.environ["PHYSIBENCH_CONFIG_TEMPLATE"] = tpl
     import selection_chunk_worker as w
 
@@ -217,7 +217,7 @@ def main():
     print(f"[resim] {len(jobs) - len(bad)}/{len(jobs)} identical ({n_sectors} with sectors), "
           f"{time.time() - t0:.0f} s -> {'PASS' if ok else 'FAIL'}")
     if ok and not args.keep:
-        shutil.rmtree(work)                 # cartella creata da questo test
+        shutil.rmtree(work)                 # folder created by this test
     else:
         print(f"[resim] work folder kept: {work}")
     return 0 if ok else 1

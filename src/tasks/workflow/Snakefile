@@ -13,8 +13,8 @@ rule all:
         variance_decomposition = config["variance_decomposition_dir"] + "/components.csv",
         behavioral_levels = config["behavioral_levels_dir"] + "/rank_comparison.csv",
         extraction = config["extraction_done_file"],
-        # Release non zippata con il layout del paper (change dataset-release-export):
-        # file dello screening nella suite, export per simulazione e manifest.
+        # Unzipped release with the paper layout (change dataset-release-export):
+        # screening files in the suite, per-simulation export and manifest.
         release_suite = config["release_dir"] + "/benchmark_suite_files.json",
         release_manifest = config["extraction_results_dir"] + "/multiscale_simulations_manifest.json"
 
@@ -42,3 +42,7 @@ include: "rules/data_extraction.smk"
 # Individual Simulations Run
 # -----------------------------------------------------
 include: "rules/run_simulations.smk"
+
+# Paper numbers (ground-truth summary; not in rule all, run by name)
+# -----------------------------------------------------
+include: "rules/paper_numbers.smk"

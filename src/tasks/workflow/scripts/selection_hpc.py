@@ -1,14 +1,14 @@
 """
 selection_hpc.py
 ----------------
-Parte HPC della selezione (fasi interface e mutation, change interface-mutation-selection):
-il remote SSH (sbatch di selection_pool_job.sh, stessi ssh/scp/squeue del filtraggio offline,
-importati da offline_sampling.py), il remote locale dei test, la preparazione di un chunk
-(chunk.json, protocols.json, model_pool/) e l'unione del suo archivio nell'insieme.
+HPC part of the selection (interface and mutation phases, change interface-mutation-selection):
+the SSH remote (sbatch of selection_pool_job.sh, same ssh/scp/squeue as the offline filtering,
+imported from offline_sampling.py), the local remote for tests, the preparation of a chunk
+(chunk.json, protocols.json, model_pool/) and the merge of its archive into the set.
 
-Nessun file gia' su disco si sovrascrive (design D11): un chunk si prepara solo in una cartella
-nuova; i conteggi si accodano soltanto; stato e log falliti si copiano solo per i candidati del
-chunk. Le uniche cartelle cancellate sono le temporanee create qui.
+No file already on disk is overwritten (design D11): a chunk is prepared only in a new
+folder; the counts are only appended; state and failed logs are copied only for the candidates of the
+chunk. The only folders deleted are the temporary ones created here.
 """
 
 import json
@@ -20,27 +20,27 @@ import threading
 import time
 
 
-CHUNK_TAR = "clustering.tar"   # nome dell'archivio di un chunk: lo stesso dei chunk gia' su disco e sull'HPC
+CHUNK_TAR = "clustering.tar"   # name of the archive of a chunk: the same as the chunks already on disk and on the HPC
 
 
-# --------------------------------------------------------------------------- remoti
+# --------------------------------------------------------------------------- remotes
 
 class SshRemote:
-    """HPC via ssh/scp/sbatch, con le stesse convenzioni del filtraggio offline."""
+    """HPC via ssh/scp/sbatch, with the same conventions as the offline filtering."""
 
     def __init__(self, remote_url, remote_temp_path, remote_results_path, pool_script_name, base_dir,
                  time_limit=None):
         import offline_sampling as osm
         self.osm = osm
         self.url, self.temp, self.results, self.script = remote_url, remote_temp_path, remote_results_path, pool_script_name
-        self.base = base_dir          # sbatch parte da qui: base dello sbatch e log in base/logs
-        # Limite di tempo SLURM per chunk (es. "02:00:00"), prevale sulle 24 h dello script:
-        # job corti entrano nei buchi dello scheduler (change level1-campaign-hoad-capped).
+        self.base = base_dir          # sbatch starts from here: base of the sbatch and logs in base/logs
+        # SLURM time limit per chunk (e.g. "02:00:00"), overrides the 24 h of the script:
+        # short jobs fit in the gaps of the scheduler (change level1-campaign-hoad-capped).
         self.time_limit = time_limit
 
     def sbatch_command(self, name, time_limit=None):
-        # time_limit: limite di questo invio (change level2-time-limit-by-family, limite per famiglia);
-        # assente = quello del remote
+        # time_limit: limit of this submission (change level2-time-limit-by-family, limit per family);
+        # missing = the one of the remote
         limit = time_limit or self.time_limit
         opt = f"--time={limit} " if limit else ""
         return f"cd {self.base} && sbatch {opt}{self.script} {name}"
@@ -51,7 +51,7 @@ class SshRemote:
             stderr=subprocess.STDOUT, timeout=timeout).decode()
 
     def ship(self, local_dir, name):
-        """Prima sottomissione: copia la cartella del chunk (che sull'HPC non deve esistere)."""
+        """First submission: copies the chunk folder (which must not exist on the HPC)."""
         self._ssh(f"test ! -e {self.temp}/{name}")
         rc = os.system(f"{self.osm.SSH_ENV_PREFIX_STR} scp {self.osm.SSH_MULTIPLEX_ARGS_STRINGIFIED} -r "
                        f"{local_dir} {self.url}:{self.temp}/{name}")
@@ -70,26 +70,26 @@ class SshRemote:
         return self.osm._slurm_job_alive(job, self.url)
 
     def fetch(self, name, dest_tar):
-        """Scarica l'archivio del chunk (CHUNK_TAR); True se c'e'."""
+        """Downloads the archive of the chunk (CHUNK_TAR); True if it is there."""
         rc = os.system(f"{self.osm.SSH_ENV_PREFIX_STR} scp {self.osm.SSH_MULTIPLEX_ARGS_STRINGIFIED} "
                        f"{self.url}:{self.results}/{name}/{CHUNK_TAR} {dest_tar}")
         return rc == 0 and os.path.isfile(dest_tar)
 
 
 class LocalRemote:
-    """'HPC' locale per i test: esegue il worker in un thread con un simulatore dato."""
+    """Local 'HPC' for tests: runs the worker in a thread with a given simulator."""
 
     def __init__(self, root, simulate, workers=4, stop_after_first=None, kill_first=None, delay=None):
         self.root, self.simulate, self.workers = root, simulate, workers
-        # delay: nome -> secondi di attesa prima di girare, al primo invio (change
-        # level2-fill-slots-fast-first: un chunk dopo torna prima di uno prima, per i test)
+        # delay: name -> seconds to wait before running, at the first submission (change
+        # level2-fill-slots-fast-first: a later chunk returns before an earlier one, for tests)
         self.delay = dict(delay or {})
         self.stop_after_first = dict(stop_after_first or {})
-        # kill_first: come stop_after_first, ma senza summary.json (job ucciso da walltime/scancel)
+        # kill_first: like stop_after_first, but without summary.json (job killed by walltime/scancel)
         self.kill_first = dict(kill_first or {})
         self.threads = {}
         self.time_limit = None
-        # invii con il loro limite, (nome, limite), per i test (change level2-time-limit-by-family)
+        # submissions with their limit, (name, limit), for tests (change level2-time-limit-by-family)
         self.submissions = []
         os.makedirs(os.path.join(root, "jobs"), exist_ok=True)
         os.makedirs(os.path.join(root, "results"), exist_ok=True)
@@ -120,7 +120,7 @@ class LocalRemote:
             w.run_chunk(job_path, self.simulate, self.workers, stop_after=stop or kill, log=lambda *a: None)
             if kill:
                 os.remove(os.path.join(job_path, "summary.json"))
-            # come selection_pool_job.sh (change level2-bigger-chunks): run.json a ogni uscita
+            # like selection_pool_job.sh (change level2-bigger-chunks): run.json at every exit
             with open(os.path.join(job_path, "run.json"), "w") as f:
                 json.dump({"job": name, "node": "local", "start": start, "end": time.time(),
                            "reason": "walltime" if kill else "done", "exit_code": 143 if kill else 0}, f)
@@ -147,16 +147,16 @@ class LocalRemote:
         return True
 
 
-# --------------------------------------------------------------------------- un insieme
+# --------------------------------------------------------------------------- a set
 
 def _chunk_name(set_name, index):
     return f"{set_name}__c{index:03d}"
 
 
 def _prepare_chunk(local_dir, name, candidates, set_cfg):
-    """Prepara la cartella di un chunk NUOVO (change interface-mutation-selection, design D11): se la
-    cartella del chunk (local_dir o la sua cartella madre chunks/<nome>) esiste gia', errore e nessun
-    file toccato. Un registro dei chunk incompleto non puo' cosi' sovrascrivere un chunk su disco."""
+    """Prepares the folder of a NEW chunk (change interface-mutation-selection, design D11): if the
+    chunk folder (local_dir or its parent folder chunks/<name>) already exists, error and no
+    file touched. An incomplete chunk registry thus cannot overwrite a chunk on disk."""
     chunk_dir = os.path.dirname(local_dir) if os.path.basename(local_dir) == "payload" else local_dir
     if os.path.lexists(chunk_dir) or os.path.lexists(local_dir):
         raise RuntimeError(f"chunk folder {chunk_dir} already exists: refusing to prepare {name} over it "
@@ -181,7 +181,7 @@ def _prepare_chunk(local_dir, name, candidates, set_cfg):
 
 
 def _append_new_counts(src, dst):
-    """Accoda a dst le righe di src con (r, p) non ancora presenti in dst (append-only)."""
+    """Appends to dst the rows of src with (r, p) not yet present in dst (append-only)."""
     def keys(path):
         out = set()
         if os.path.isfile(path):
@@ -213,7 +213,7 @@ def _append_new_counts(src, dst):
 
 
 def _belongs(filename, ids):
-    """True se un file di state/ (<id>.json) o di failed_logs/ (<id>__r<r>_p<p>.<ext>) e' di uno dei candidati."""
+    """True if a file of state/ (<id>.json) or of failed_logs/ (<id>__r<r>_p<p>.<ext>) belongs to one of the candidates."""
     for cid in ids:
         if filename == cid + ".json" or filename.startswith(cid + "__r"):
             return True
@@ -221,12 +221,12 @@ def _belongs(filename, ids):
 
 
 def _merge_tar(tar_path, set_dir, ids):
-    """Estrae counts/state/summary del chunk e li copia nell'insieme, con i log delle
-    simulazioni fallite (failed_logs/, change clustering-node-local-jobs). Ritorna il summary del chunk.
-    ids: i candidati del chunk (change interface-mutation-selection, design D11): si toccano solo i
-    loro file; un file dell'archivio di un altro candidato e' un errore e non si copia nulla."""
+    """Extracts counts/state/summary of the chunk and copies them into the set, with the logs of the
+    failed simulations (failed_logs/, change clustering-node-local-jobs). Returns the summary of the chunk.
+    ids: the candidates of the chunk (change interface-mutation-selection, design D11): only their
+    files are touched; a file of the archive of another candidate is an error and nothing is copied."""
     ids = list(ids)
-    tmp = tar_path + ".d"            # cartella temporanea di questa funzione
+    tmp = tar_path + ".d"            # temporary folder of this function
     shutil.rmtree(tmp, ignore_errors=True)
     with tarfile.open(tar_path) as t:
         t.extractall(tmp)
@@ -238,9 +238,9 @@ def _merge_tar(tar_path, set_dir, ids):
             if foreign:
                 shutil.rmtree(tmp, ignore_errors=True)
                 raise RuntimeError(f"{tar_path}: {sub}/ holds files of candidates outside the chunk: {foreign[:3]}")
-    # I conteggi si AGGIUNGONO e basta (change level1-campaign-hoad-capped: i dati simulati
-    # non si cancellano mai): si scrivono in coda solo le righe (r, p) che il file dell'insieme
-    # non ha ancora; nessuna riga gia' presente viene tolta o riscritta.
+    # The counts are only ADDED (change level1-campaign-hoad-capped: the simulated data
+    # are never deleted): only the rows (r, p) that the set file does not have yet are
+    # appended; no row already present is removed or rewritten.
     src = os.path.join(tmp, "counts")
     if os.path.isdir(src):
         os.makedirs(os.path.join(set_dir, "counts"), exist_ok=True)
@@ -261,7 +261,7 @@ def _merge_tar(tar_path, set_dir, ids):
 
 
 def _chunk_progress(set_dir, ids):
-    """(simulazioni completate, {id: stato}) per i candidati di un chunk, dai file gia' uniti nell'insieme."""
+    """(completed simulations, {id: state}) for the candidates of a chunk, from the files already merged into the set."""
     from selection_chunk_worker import load_counts
     sims, statuses = 0, {}
     for cid in ids:

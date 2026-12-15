@@ -20,9 +20,10 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import physibench_palette as pal
 import numpy as np
 
-B, INK, INK2 = "#257de0", "#191919", "#666666"
+B, INK, INK2 = pal.SUITE, pal.INK, pal.INK_SOFT
 TRUE = ("True", "true", "1")
 
 

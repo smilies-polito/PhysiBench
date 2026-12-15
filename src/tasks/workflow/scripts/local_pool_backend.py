@@ -1,30 +1,30 @@
 """
 local_pool_backend.py
 ----------------------
-Backend "local pool": esegue molte simulazioni PhysiCell/PhysiBoSS in
-parallelo con un pool di thread all'interno di UN SOLO job SLURM (un nodo
-intero), invece di sottomettere un job SLURM per simulazione. Stesso
-principio usato in tubulomodel per Morris/Sobol
+Backend "local pool": runs many PhysiCell/PhysiBoSS simulations in
+parallel with a thread pool inside ONE SINGLE SLURM job (a whole
+node), instead of submitting one SLURM job per simulation. Same
+principle used in tubulomodel for Morris/Sobol
 (uq_physicell ModelAnalysisContext, parallel_method='inter-process',
-num_workers~94): pochi job "grassi", ciascuno fa fan-out internamente,
-azzerando l'overhead di scheduling di centinaia di migliaia di submission
-individuali.
+num_workers~94): few "fat" jobs, each one fans out internally,
+removing the scheduling overhead of hundreds of thousands of individual
+submissions.
 
-Isolamento tra simulazioni concorrenti: ogni simulazione gira dentro
-`apptainer exec --bind job_dir:/mounted container_sif ...`, dove job_dir e'
-una directory PRIVATA per quella simulazione (mai condivisa fra worker).
-Nel container, /opt/PhysiCell/config e /opt/PhysiCell/output sono symlink
-verso /mounted/config e /mounted/output (vedi
-hpc_setup_helper/remote_container.def) -- quindi worker concorrenti non si
-pestano mai i piedi, esattamente come oggi accade lanciando N job SLURM
-separati ciascuno con il proprio bind mount.
+Isolation between concurrent simulations: every simulation runs inside
+`apptainer exec --bind job_dir:/mounted container_sif ...`, where job_dir is
+a PRIVATE directory for that simulation (never shared between workers).
+In the container, /opt/PhysiCell/config and /opt/PhysiCell/output are symlinks
+to /mounted/config and /mounted/output (see
+hpc_setup_helper/remote_container.def) -- so concurrent workers never
+step on each other, exactly as happens today when launching N separate
+SLURM jobs, each with its own bind mount.
 
-Non e' un entry point: viene importato da offline_sampling.py e
-data_extraction_hpc.py per il branch `--backend local-pool`. La
-preparazione della job_dir isolata (config/, boolean network, XML) resta
-nei rispettivi moduli physiboss.py/data_extraction_physiboss.py, per
-riusare la stessa logica di "cosa scrivere nell'XML" gia' condivisa con i
-backend esistenti (local seriale, remote-per-job).
+It is not an entry point: it is imported by offline_sampling.py and
+data_extraction_hpc.py for the `--backend local-pool` branch. The
+preparation of the isolated job_dir (config/, boolean network, XML) stays
+in the respective modules physiboss.py/data_extraction_physiboss.py, to
+reuse the same logic of "what to write in the XML" already shared with the
+existing backends (serial local, remote-per-job).
 """
 
 import concurrent.futures
@@ -39,32 +39,32 @@ from typing import Callable, List, Optional, Tuple
 
 
 def detect_container_runtime() -> str:
-    """Stesso fallback gia' usato in hpc_setup_helper/run_job_data_extraction.sh."""
+    """Same fallback already used in hpc_setup_helper/run_job_data_extraction.sh."""
     for runtime in ("apptainer", "singularity"):
         if shutil.which(runtime):
             return runtime
     raise RuntimeError(
-        "Nessun runtime container trovato (ne' apptainer ne' singularity) sul nodo."
+        "No container runtime found (neither apptainer nor singularity) on the node."
     )
 
 
 def compute_workers(omp_threads: int = 1, workers_arg: Optional[int] = None, reserved: int = 2) -> int:
     """
-    Numero di worker calcolato A RUNTIME sul nodo che esegue il job, non
-    fisso: i nodi HPC hanno core count diversi, quindi non si puo' decidere
-    il valore in anticipo (a differenza di tubulomodel, che gira sempre
-    sullo stesso tipo di nodo e hardcoda --workers 94 nello sbatch).
+    Number of workers computed AT RUNTIME on the node that runs the job, not
+    fixed: HPC nodes have different core counts, so the value cannot be decided
+    in advance (unlike tubulomodel, which always runs on the same type of
+    node and hardcodes --workers 94 in the sbatch).
 
-    SLURM_CPUS_PER_TASK riflette i core REALMENTE allocati a QUESTO job
-    (settato da SLURM in base a --cpus-per-task) -- piu' affidabile di
-    os.cpu_count(), che su alcuni cluster ritorna i core fisici del nodo
-    anche se il job ne ha ricevuti meno via cgroup/cpuset.
+    SLURM_CPUS_PER_TASK reflects the cores ACTUALLY allocated to THIS job
+    (set by SLURM from --cpus-per-task) -- more reliable than
+    os.cpu_count(), which on some clusters returns the physical cores of the node
+    even if the job received fewer via cgroup/cpuset.
 
-    omp_threads e' il numero di thread OpenMP che ciascuna simulazione
-    userà internamente (in local-pool va forzato a 1 nella preparazione
-    della job dir, vedi physiboss.py/data_extraction_physiboss.py) -- serve
-    per non sovra-sottoscrivere: N worker x M thread OpenMP non deve
-    superare i core disponibili.
+    omp_threads is the number of OpenMP threads that each simulation
+    will use internally (in local-pool it must be forced to 1 in the preparation
+    of the job dir, see physiboss.py/data_extraction_physiboss.py) -- it is needed
+    to avoid over-subscription: N workers x M OpenMP threads must not
+    exceed the available cores.
     """
     slurm_cpus = os.environ.get("SLURM_CPUS_PER_TASK")
     if slurm_cpus:
@@ -81,14 +81,14 @@ def compute_workers(omp_threads: int = 1, workers_arg: Optional[int] = None, res
 
 
 def run_timed(cmd, stdout_path: str, stderr_path: str, timeout_seconds: Optional[int] = None):
-    """Esegue cmd e ritorna (exit_code, cpu_s, wall_s) di QUEL processo.
+    """Run cmd and return (exit_code, cpu_s, wall_s) of THAT process.
 
-    Il tempo CPU (user + system) e' quello che os.wait4 riporta per il figlio e
-    i suoi discendenti gia' raccolti (il container): misurato processo per
-    processo, quindi giusto anche con molte simulazioni in parallelo nello
-    stesso worker (change offline-dataset-simulations, design D7). Prima il
-    backend local-pool non registrava nessun tempo. exit_code e' negativo se il
-    processo e' stato ucciso da un segnale (anche dal timeout)."""
+    The CPU time (user + system) is the one that os.wait4 reports for the child and
+    its already collected descendants (the container): measured process by
+    process, so it is correct even with many simulations in parallel in the
+    same worker (change offline-dataset-simulations, design D7). Before, the
+    local-pool backend recorded no time. exit_code is negative if the
+    process was killed by a signal (also by the timeout)."""
     t0 = time.monotonic()
     with open(stdout_path, "w") as out, open(stderr_path, "w") as err:
         proc = subprocess.Popen(cmd, stdout=out, stderr=err)
@@ -101,13 +101,13 @@ def run_timed(cmd, stdout_path: str, stderr_path: str, timeout_seconds: Optional
             if timer:
                 timer.cancel()
     code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -os.WTERMSIG(status)
-    proc.returncode = code   # gia' raccolto con wait4: Popen non deve riaspettarlo
+    proc.returncode = code   # already collected with wait4: Popen must not wait for it again
     return code, usage.ru_utime + usage.ru_stime, time.monotonic() - t0
 
 
 def write_cpu_time_csv(post_json_dir: str, suffix: str, timing: dict) -> str:
-    """CPU_time_<suffix>.csv nel formato di hpc_setup_helper/tools/postprocess_time.py
-    (source,metric,value,unit,notes), piu' le righe del tempo reale."""
+    """CPU_time_<suffix>.csv in the format of hpc_setup_helper/tools/postprocess_time.py
+    (source,metric,value,unit,notes), plus the wall-clock time rows."""
     import csv
     sim_cpu, sim_wall = timing.get("sim", (0.0, 0.0))
     post_cpu, post_wall = timing.get("post", (0.0, 0.0))
@@ -131,19 +131,19 @@ def run_isolated_simulation(
     timing: Optional[dict] = None,
 ) -> bool:
     """
-    timing: se dato, riceve timing["sim"] = (cpu_s, wall_s).
+    timing: if given, receives timing["sim"] = (cpu_s, wall_s).
 
-    Esegue UNA simulazione gia' preparata (config/ dentro job_dir, prodotta
-    da prepare_isolated_job() in physiboss.py/data_extraction_physiboss.py)
-    dentro un container isolato, con lo stesso comando gia' usato lato
-    remoto in hpc_setup_helper/run_job_data_extraction.sh:
+    Run ONE already prepared simulation (config/ inside job_dir, produced
+    by prepare_isolated_job() in physiboss.py/data_extraction_physiboss.py)
+    inside an isolated container, with the same command already used on the
+    remote side in hpc_setup_helper/run_job_data_extraction.sh:
 
         apptainer exec --bind job_dir:/mounted container_sif \\
             bash -lc 'cd /opt/PhysiCell && ./project'
 
-    Scrive job_dir/finished.ok o job_dir/finished.err (stessa convenzione
-    dei marker gia' usati lato remoto), cosi' il chiamante puo' verificarli
-    senza dover rieseguire la simulazione.
+    Write job_dir/finished.ok or job_dir/finished.err (same convention
+    as the markers already used on the remote side), so the caller can check them
+    without having to run the simulation again.
     """
     runtime = container_runtime or detect_container_runtime()
     stdout_path = os.path.join(job_dir, "container_stdout.log")
@@ -178,21 +178,21 @@ def run_isolated_simulation_native(
     timeout_seconds: Optional[int] = None,
 ) -> bool:
     """
-    Come run_isolated_simulation, ma esegue il binario PhysiCell/PhysiBoSS
-    compilato NATIVAMENTE (nessun container) invece che via apptainer/
-    singularity -- per nodi/macchine (es. un server locale senza
-    Singularity/Apptainer installato, come verificato durante lo sviluppo di
-    physibench_pipeline_smoke_test) dove il container non e' disponibile ma
-    project e' gia' compilato in loco (vedi README, "Manual Setup (Conda)").
+    Like run_isolated_simulation, but runs the PhysiCell/PhysiBoSS binary
+    compiled NATIVELY (no container) instead of via apptainer/
+    singularity -- for nodes/machines (e.g. a local server without
+    Singularity/Apptainer installed, as verified during the development of
+    physibench_pipeline_smoke_test) where the container is not available but
+    project is already compiled locally (see README, "Manual Setup (Conda)").
 
-    L'isolamento tra worker concorrenti si ottiene qui SOLO con la working
-    directory (job_dir, prodotta da prepare_isolated_job -- contiene
-    config/ e output/ propri): il binario legge/scrive percorsi relativi
-    (./config/..., ./output/...) quindi eseguirlo con cwd=job_dir lo fa
-    leggere/scrivere dentro la cartella isolata, esattamente come il
-    bind-mount del container fa per il path remoto -- verificato
-    empiricamente (due job con protocolli diversi, eseguiti con lo stesso
-    project_bin ma cwd diverse, producono output distinti e corretti).
+    The isolation between concurrent workers is obtained here ONLY with the working
+    directory (job_dir, produced by prepare_isolated_job -- it contains its own
+    config/ and output/): the binary reads/writes relative paths
+    (./config/..., ./output/...) so running it with cwd=job_dir makes it
+    read/write inside the isolated folder, exactly as the bind-mount of the
+    container does for the remote path -- verified
+    empirically (two jobs with different protocols, run with the same
+    project_bin but different cwd, produce distinct and correct outputs).
     """
     stdout_path = os.path.join(job_dir, "native_stdout.log")
     stderr_path = os.path.join(job_dir, "native_stderr.log")
@@ -228,15 +228,15 @@ def run_isolated_simulation_with_postprocess(
     timeout_seconds: Optional[int] = None,
 ) -> bool:
     """
-    Come run_isolated_simulation, ma esegue anche postprocess.py dopo la
-    simulazione -- stessa sequenza in due passi di
-    hpc_setup_helper/run_job_data_extraction.sh (simulazione, poi
-    postprocess che produce post_json/). Usata dal backend local-pool della
-    pipeline di estrazione (data_extraction_hpc.py), che si aspetta un
-    post_json/ prodotto da postprocess.py, non l'output grezzo. postprocess.py
-    non fa parte di questo repo (vedi README, "Python tools on the HPC") e
-    va gia' pre-deployato sull'HPC a --python-tools-path, come per il
-    backend remote-per-job esistente.
+    Like run_isolated_simulation, but also runs postprocess.py after the
+    simulation -- same two-step sequence as
+    hpc_setup_helper/run_job_data_extraction.sh (simulation, then
+    postprocess that produces post_json/). Used by the local-pool backend of the
+    extraction pipeline (data_extraction_hpc.py), which expects a
+    post_json/ produced by postprocess.py, not the raw output. postprocess.py
+    is not part of this repo (see README, "Python tools on the HPC") and
+    must already be pre-deployed on the HPC at --python-tools-path, as for the
+    existing remote-per-job backend.
     """
     timing: dict = {}
     ok = run_isolated_simulation(job_dir, container_sif, container_runtime, timeout_seconds, timing=timing)
@@ -256,8 +256,8 @@ def run_isolated_simulation_with_postprocess(
             with open(os.path.join(job_dir, "finished.err"), "w") as f:
                 f.write(f"postprocess exit_code={code}\n")
             return False
-        # Tempi della simulazione e del postprocess accanto ai suoi file: tornano
-        # al client con il post_json (design D7).
+        # Times of the simulation and of the postprocess next to its files: they go
+        # back to the client with the post_json (design D7).
         write_cpu_time_csv(os.path.join(job_dir, "post_json"), suffix, timing)
         return True
     except Exception as e:
@@ -287,18 +287,18 @@ def run_pool(
     progress_every: int = 50,
 ) -> PoolResult:
     """
-    Orchestratore a thread pool per un chunk di simulazioni.
+    Thread pool orchestrator for a chunk of simulations.
 
-    Resumability (requisito esplicito: non perdere simulazioni gia' fatte
-    se il chunk viene interrotto per walltime/crash e risottomesso): prima
-    di eseguire un task, controlla se esiste gia'
-    `done_marker_dir/{task_id}.ok` e lo salta. Ogni worker scrive un marker
-    file DISTINTO per task, quindi nessun lock e' necessario (a differenza
-    di un log condiviso scritto da piu' thread).
+    Resumability (explicit requirement: do not lose simulations already done
+    if the chunk is interrupted by walltime/crash and resubmitted): before
+    running a task, it checks whether `done_marker_dir/{task_id}.ok` already
+    exists and skips it. Each worker writes a DISTINCT marker
+    file per task, so no lock is needed (unlike
+    a shared log written by several threads).
 
-    Non usa multiprocessing: ogni task blocca su subprocess.run (rilascia
-    il GIL durante l'attesa), quindi i thread bastano ed evitano l'overhead
-    di pickling di un ProcessPoolExecutor.
+    It does not use multiprocessing: every task blocks on subprocess.run (it releases
+    the GIL while waiting), so threads are enough and avoid the pickling
+    overhead of a ProcessPoolExecutor.
     """
     os.makedirs(done_marker_dir, exist_ok=True)
 
@@ -323,8 +323,8 @@ def run_pool(
     already_done_ids = [t.task_id for t in tasks if _already_done(t.task_id)]
     pending = [t for t in tasks if t.task_id not in already_done_ids]
     if already_done_ids:
-        print(f"[local_pool] {len(already_done_ids)}/{len(tasks)} task gia' completati "
-              f"(resume), eseguo i restanti {len(pending)}.")
+        print(f"[local_pool] {len(already_done_ids)}/{len(tasks)} tasks already completed "
+              f"(resume), running the remaining {len(pending)}.")
     result.completed.extend(already_done_ids)
 
     done_count = len(already_done_ids)
@@ -338,22 +338,22 @@ def run_pool(
             else:
                 result.failed.append(task_id)
             if done_count % progress_every == 0 or done_count == len(tasks):
-                print(f"[local_pool] {done_count}/{len(tasks)} completati "
-                      f"({len(result.failed)} falliti)")
+                print(f"[local_pool] {done_count}/{len(tasks)} completed "
+                      f"({len(result.failed)} failed)")
 
     return result
 
 
-# ==================== CLIENT: recupero di un chunk ====================
-# Usati da offline_sampling.py e data_extraction_hpc.py (lato client), con lo
-# stesso schema della selezione online (design D7): un tar per chunk.
+# ==================== CLIENT: retrieval of a chunk ====================
+# Used by offline_sampling.py and data_extraction_hpc.py (client side), with the
+# same scheme as the online selection (design D7): one tar per chunk.
 
 def download_chunk_tar(scp_fn, remote_tar: str, local_tar: str, dest_dir: str,
                        attempts: int = 4, wait_seconds: int = 5, extract: bool = True) -> bool:
-    """Scarica il tar di un chunk con scp_fn(remote, local) e lo scompatta in dest_dir.
-    False se il tar non arriva: il chiamante ricade sullo scp per-file.
-    extract=False: lo lascia in local_tar senza scompattarlo; lo legge e lo cancella
-    il chiamante (offline, change offline-compact-chunk-storage D7)."""
+    """Download the tar of a chunk with scp_fn(remote, local) and unpack it in dest_dir.
+    False if the tar does not arrive: the caller falls back on the per-file scp.
+    extract=False: leave it in local_tar without unpacking it; the caller reads and
+    deletes it (offline, change offline-compact-chunk-storage D7)."""
     for attempt in range(attempts):
         scp_fn(remote_tar, local_tar)
         if os.path.isfile(local_tar) and os.path.getsize(local_tar) > 0:
@@ -375,25 +375,25 @@ def download_chunk_tar(scp_fn, remote_tar: str, local_tar: str, dest_dir: str,
     return True
 
 
-# Cartelle del chunk sull'HPC (change pre-offline-fixes, D3-D5). Si cancellano quando
-# l'HPC non ha nessun cell_data che manchi in locale. Con il tar scaricato e scompattato
-# e' vero per costruzione: harvest() mette nel tar ogni job con finished.ok, e il tar
-# compare solo completo (scritto in .tmp e rinominato). Le simulazioni che mancano non
-# sono state prodotte (fallite, o interrotte dal walltime). Senza tar (job ucciso senza
-# harvest) basta UNA chiamata ssh per chunk, che elenca i cell_data rimasti sull'HPC.
+# Chunk folders on the HPC (change pre-offline-fixes, D3-D5). They are deleted when
+# the HPC has no cell_data that is missing locally. With the tar downloaded and unpacked
+# this is true by construction: harvest() puts in the tar every job with finished.ok, and
+# the tar appears only complete (written as .tmp and renamed). The missing simulations
+# were not produced (failed, or interrupted by the walltime). Without a tar (job killed
+# without harvest) ONE ssh call per chunk is enough, which lists the cell_data left on the HPC.
 REMOTE_LIST_END = "__physibench_list_end__"
 
 
 def remote_cell_jobs_command(remote_dirs: List[str]) -> str:
-    """Comando remoto che elenca i cell_data sotto le cartelle jobs/ del chunk, con una
-    riga finale di controllo: senza, un ssh fallito sembrerebbe "nessun file"."""
+    """Remote command that lists the cell_data under the jobs/ folders of the chunk, with a
+    final check line: without it, a failed ssh would look like "no file"."""
     dirs = " ".join(f'"{d}"' for d in remote_dirs)
     return (f"for d in {dirs}; do [ -d \"$d\" ] && find \"$d\" -path '*/post_json/cell_data_*'; done; "
             f"echo {REMOTE_LIST_END}")
 
 
 def parse_remote_cell_jobs(returncode: int, stdout: str) -> Optional[set]:
-    """Nomi dei job con un cell_data sull'HPC; None se la chiamata non e' andata a buon fine."""
+    """Names of the jobs with a cell_data on the HPC; None if the call did not succeed."""
     if returncode != 0 or REMOTE_LIST_END not in stdout:
         return None
     jobs = set()
@@ -406,26 +406,26 @@ def parse_remote_cell_jobs(returncode: int, stdout: str) -> Optional[set]:
 
 def remote_dirs_removable(tar_ok: bool, missing_jobs: List[str],
                           list_remote_cell_jobs: Callable[[], Optional[set]]) -> Tuple[bool, str]:
-    """(si possono cancellare, motivo). list_remote_cell_jobs si chiama solo senza tar e
-    con simulazioni mancanti: nel caso normale nessuna chiamata in piu' all'HPC."""
+    """(can be deleted, reason). list_remote_cell_jobs is called only without a tar and
+    with missing simulations: in the normal case no extra call to the HPC."""
     if not missing_jobs:
-        return True, "tutti i cell_data attesi sono in locale"
+        return True, "all expected cell_data are local"
     if tar_ok:
-        return True, (f"{len(missing_jobs)} simulazioni non prodotte (fallite o interrotte), "
-                      f"archivio recuperato: sull'HPC non resta altro")
+        return True, (f"{len(missing_jobs)} simulations not produced (failed or interrupted), "
+                      f"archive retrieved: nothing else is left on the HPC")
     on_hpc = list_remote_cell_jobs()
     if on_hpc is None:
-        return False, "elenco remoto non riuscito"
+        return False, "remote listing failed"
     left = sorted(set(missing_jobs) & on_hpc)
     if left:
-        return False, f"{len(left)} cell_data mancanti in locale sono ancora sull'HPC (es. {left[:3]})"
-    return True, f"{len(missing_jobs)} simulazioni mancanti, nessuna sull'HPC"
+        return False, f"{len(left)} cell_data missing locally are still on the HPC (e.g. {left[:3]})"
+    return True, f"{len(missing_jobs)} missing simulations, none on the HPC"
 
 
 def keep_chunk_records(local_jobs: str, records_dir: str) -> None:
-    """run.json, failed_logs/ e markers/ (solo i .err: le simulazioni fallite dopo i
-    retry del chunk) di un chunk, arrivati nel tar, in records_dir; poi via la cartella
-    dei file scompattati: in locale restano solo i risultati."""
+    """run.json, failed_logs/ and markers/ (only the .err: the simulations failed after the
+    retries of the chunk) of a chunk, arrived in the tar, into records_dir; then remove the
+    folder of the unpacked files: locally only the results remain."""
     os.makedirs(records_dir, exist_ok=True)
     for name in ("run.json", "failed_logs", "markers"):
         src = os.path.join(local_jobs, name)
@@ -441,13 +441,13 @@ def keep_chunk_records(local_jobs: str, records_dir: str) -> None:
 
 
 def claim_chunk_attempt(records_root: str, prefix: str) -> int:
-    """Numero del prossimo tentativo del chunk `prefix` (nome remoto `<prefix>_a<n>`).
+    """Number of the next attempt of the chunk `prefix` (remote name `<prefix>_a<n>`).
 
-    Il contatore e' salvato in <records_root>/chunk_attempts.json PRIMA della
-    sottomissione, cosi' un client riavviato non riusa mai un nome gia' dato: prima
-    ripartiva da a0 e il nuovo chunk sovrascriveva i record del vecchio (perdendo i
-    .err, quindi il conteggio dei fallimenti) e finiva nelle cartelle remote rimaste
-    del vecchio. Conta anche i record gia' presenti (work dir di prima del contatore)."""
+    The counter is saved in <records_root>/chunk_attempts.json BEFORE the
+    submission, so a restarted client never reuses a name already given: before, it
+    restarted from a0 and the new chunk overwrote the records of the old one (losing the
+    .err, hence the count of failures) and ended up in the remote folders left over
+    from the old one. It also counts the records already present (work dir from before the counter)."""
     os.makedirs(records_root, exist_ok=True)
     path = os.path.join(records_root, "chunk_attempts.json")
     try:
@@ -468,11 +468,11 @@ def claim_chunk_attempt(records_root: str, prefix: str) -> int:
     return n
 
 
-# Fallimenti in offline ed estrazione (change offline-dataset-failures-cell-cap, D2).
-# Una simulazione e' fallita in un chunk se quel chunk ha il suo marker finale .err
-# (scritto da run_pool dopo i retry interni). Una simulazione senza risultato e senza
-# .err non e' partita (walltime, job ucciso) e non conta. Con MAX_CHUNK_FAILURES
-# chunk falliti la simulazione si abbandona: la prima volta piu' UNA ripetizione.
+# Failures in offline and extraction (change offline-dataset-failures-cell-cap, D2).
+# A simulation failed in a chunk if that chunk has its final .err marker
+# (written by run_pool after the internal retries). A simulation with no result and no
+# .err did not start (walltime, job killed) and does not count. With MAX_CHUNK_FAILURES
+# failed chunks the simulation is abandoned: the first time plus ONE repetition.
 MAX_CHUNK_FAILURES = 2
 
 
@@ -486,11 +486,11 @@ def _last_line(path: str) -> str:
 
 
 def chunk_failures(records_root: str) -> dict:
-    """{job: {"attempts": n, "reason": str}} dai record dei chunk tenuti sul client,
-    records_root/<chunk>/markers/<job>.err. Derivato dal disco: un client fatto
-    ripartire ritrova gli stessi conteggi (spec chunk-fault-tolerance). Il motivo e'
-    l'ultima riga di finished.err nel record piu' recente in cui la simulazione e'
-    fallita (exit code, oppure l'ultima riga del traceback)."""
+    """{job: {"attempts": n, "reason": str}} from the chunk records kept on the client,
+    records_root/<chunk>/markers/<job>.err. Derived from disk: a restarted client
+    finds the same counts (spec chunk-fault-tolerance). The reason is
+    the last line of finished.err in the most recent record in which the simulation
+    failed (exit code, or the last line of the traceback)."""
     out = {}
     if not os.path.isdir(records_root):
         return out
@@ -512,12 +512,12 @@ def chunk_failures(records_root: str) -> dict:
 
 
 def abandoned_simulations(records_root: str, max_chunk_failures: int = MAX_CHUNK_FAILURES) -> dict:
-    """Le simulazioni fallite in almeno max_chunk_failures chunk: non si risottomettono."""
+    """The simulations failed in at least max_chunk_failures chunks: they are not resubmitted."""
     return {job: e for job, e in chunk_failures(records_root).items() if e["attempts"] >= max_chunk_failures}
 
 
 def write_abandoned_csv(path: str, rows) -> None:
-    """rows: (model, simulation, attempts, reason). Riscritto a ogni fine run."""
+    """rows: (model, simulation, attempts, reason). Rewritten at the end of every run."""
     import csv
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", newline="") as f:
@@ -528,8 +528,8 @@ def write_abandoned_csv(path: str, rows) -> None:
 
 
 def write_done_file(path: str, info: dict) -> None:
-    """Marker di completamento di uno stadio (D7): unico output Snakemake della regola,
-    scritto per ultimo e solo a piano completo."""
+    """Completion marker of a stage (D7): the only Snakemake output of the rule,
+    written last and only when the plan is complete."""
     import json
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".tmp"

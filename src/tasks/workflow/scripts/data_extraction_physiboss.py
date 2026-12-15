@@ -38,13 +38,13 @@ class SimParams:
     diffusion_coefficient: float
     speed: float
     intracellular_dt: float
-    scaling: float  # minuti fisici per 1 unita' di tempo MaBoSS
+    scaling: float  # physical minutes per 1 MaBoSS time unit
     num_threads: int = 3
-    save_time: int = 60  # used by Physiboss to write XML -- NON leggere qui il default a SAVE_TIME
-    # (il global viene risolto al momento dell'IMPORT del modulo, quando SAVE_TIME e' ancora
-    # None: passare sempre save_time=SAVE_TIME esplicitamente).
-    # Tetto di cellule (change offline-dataset-failures-cell-cap): come l'offline, sulle
-    # sole vive e al valore del config (20000). None = non scritto (3500 del template).
+    save_time: int = 60  # used by Physiboss to write XML -- do NOT read the default from SAVE_TIME here
+    # (the global is resolved at module IMPORT time, when SAVE_TIME is still
+    # None: always pass save_time=SAVE_TIME explicitly).
+    # Cell cap (change offline-dataset-failures-cell-cap): as in the offline, on live
+    # cells only and at the config value (20000). None = not written (3500 of the template).
     cell_cap_live_only: bool = False
     max_live_cells: Optional[int] = None
 
@@ -60,15 +60,15 @@ class ModelParameters:
             raise ValueError(f"Model {self.boolean_family}/{self.boolean_model} does not exist.")
 
     def get_XML_parameters(self) -> List[Tuple[str, float]]:
-        # se servono parametri globali del modello, aggiungili qui
+        # if global model parameters are needed, add them here
         return []
 
 @dataclass
 class Protocols:
-    # *** ASSOLUTI, NIENTE NORMALIZZAZIONE ***: minuti gia' convertiti dalle frazioni della
-    # griglia con stimulation_minutes (data_extraction_hpc._row_minutes, change unify-context-ranges)
-    treatment_duration: float  # minuti
-    treatment_period: float    # minuti
+    # *** ABSOLUTE, NO NORMALIZATION ***: minutes already converted from the grid fractions
+    # with stimulation_minutes (data_extraction_hpc._row_minutes, change unify-context-ranges)
+    treatment_duration: float  # minutes
+    treatment_period: float    # minutes
     xmin: float                # 0..10
     xmax: float                # 0..10
     ymin: float                # 0..10
@@ -76,7 +76,7 @@ class Protocols:
     initial_positions: InitialPosition
 
     def get_XML_parameters(self) -> List[Tuple[str, float]]:
-        # scrivi i valori direttamente (assoluti)
+        # write the values directly (absolute)
         return [
             ("treatment_duration", self.treatment_duration),
             ("treatment_period", self.treatment_period),
@@ -92,55 +92,55 @@ class Protocols:
 
 def _prepare_boolean_network_files(network_path: str, boolean_base_name: str, cfg_file: str, bnd_file: str) -> None:
     """
-    Pulisce network_path e vi copia cfg_file/bnd_file rinominati come
-    {boolean_base_name}.cfg/.bnd, applicando il rename dei nodi richiesto
-    dal progetto. Estratta da Physiboss._prepare_boolean_files cosi' e'
-    riusabile anche da prepare_isolated_job (backend local-pool), che
-    scrive dentro una job dir isolata invece che nel NETWORK_PATH condiviso.
+    Cleans network_path and copies cfg_file/bnd_file into it, renamed as
+    {boolean_base_name}.cfg/.bnd, applying the node rename required
+    by the project. Extracted from Physiboss._prepare_boolean_files so that it is
+    also reusable by prepare_isolated_job (local-pool backend), which
+    writes inside an isolated job dir instead of the shared NETWORK_PATH.
     """
     os.system("rm -rf " + network_path)
     os.system(f"mkdir -p {network_path}")
     os.system(f"cp {cfg_file} {network_path}/{boolean_base_name}.cfg")
     os.system(f"cp {bnd_file} {network_path}/{boolean_base_name}.bnd")
-    # Nessun rename dei nodi: il mapping XML usa i nomi generici (input_sub, ...).
+    # No node rename: the XML mapping uses the generic names (input_sub, ...).
 
 
 def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_params, n_cells: int,
                          random_seed: int = 0) -> None:
     """
-    Funzione pura estratta da Physiboss._prepare_local_config (era inline
-    li') cosi' la logica "cosa scrivere nell'XML" e' scritta una sola volta
-    e condivisa anche da prepare_isolated_job (backend local-pool).
+    Pure function extracted from Physiboss._prepare_local_config (it was inline
+    there) so that the logic "what to write in the XML" is written only once
+    and also shared by prepare_isolated_job (local-pool backend).
 
-    max_time, i tre dt, intracellular_dt, scaling e save_time vengono presi da
-    sim_params (SimParams). I campi condivisi con le altre fasi sono copiati da
+    max_time, the three dt, intracellular_dt, scaling and save_time are taken from
+    sim_params (SimParams). The fields shared with the other phases are copied from
     SimulationParameters.get_defaults() in data_extraction_hpc.extraction_sim_params()
-    (change diffusion-dt-1-threshold-20). In passato le due pipeline avevano
-    tempi diversi (4030 min qui, 1700 in sampling), poi SimParams e' rimasta a
-    dt 0.256 e intracellular_dt/scaling 10/10 dopo il passaggio delle altre
-    fasi a 120/1: ora c'e' una sola definizione.
+    (change diffusion-dt-1-threshold-20). In the past the two pipelines had
+    different times (4030 min here, 1700 in sampling), then SimParams stayed at
+    dt 0.256 and intracellular_dt/scaling 10/10 after the other phases moved
+    to 120/1: now there is a single definition.
 
-    random_seed (R3.5.a rebuttal, reviewer 3): il template XML ha
-    random_seed=0 hardcoded per ogni simulazione -- a parita' di
-    configurazione, PhysiCell e' deterministico, quindi ripetere la stessa
-    combo con lo stesso seed darebbe risultati identici. Le r repliche
-    stocastiche per contesto (vedi submit_one/run_for_one_model in
-    data_extraction_hpc.py) devono usare seed DIVERSI per ottenere
-    realizzazioni stocastiche effettivamente diverse dello stesso contesto.
+    random_seed (R3.5.a rebuttal, reviewer 3): the XML template has
+    random_seed=0 hardcoded for every simulation -- with the same
+    configuration, PhysiCell is deterministic, so repeating the same
+    combo with the same seed would give identical results. The r stochastic
+    replicates per context (see submit_one/run_for_one_model in
+    data_extraction_hpc.py) must use DIFFERENT seeds to obtain
+    really different stochastic realizations of the same context.
     """
-    # PhysiCell legge random_seed come int (pugixml as_int satura a 2^31 - 1,
-    # BioFVM/pugixml.cpp:4411): un seed fuori range farebbe girare piu' repliche con
-    # lo stesso seed senza avvisare (bug della run di clustering del 2026-11-07).
+    # PhysiCell reads random_seed as int (pugixml as_int saturates at 2^31 - 1,
+    # BioFVM/pugixml.cpp:4411): an out-of-range seed would make several replicates run with
+    # the same seed without warning (bug of the clustering run of 2026-11-07).
     if isinstance(random_seed, bool) or int(random_seed) != random_seed \
             or not 0 <= int(random_seed) <= 2 ** 31 - 1:
         raise ValueError(f"random_seed {random_seed!r} outside [0, 2147483647]")
-    # model-level params (se ce ne sono)
+    # model-level params (if there are any)
     for (name, value) in model.get_XML_parameters():
         elem = root.find(f'.//{name}')
         if elem is not None:
             elem.text = str(value)
 
-    # protocol-level params ASSOLUTI
+    # protocol-level params, ABSOLUTE
     if protocol is not None:
         for (name, value) in protocol.get_XML_parameters():
             elem = root.find(f'.//{name}')
@@ -155,7 +155,7 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
                 if boundary is not None:
                     boundary.text = str(value)
 
-    # dominio e run-time settings
+    # domain and run-time settings
     half_size = int(sim_params.domain_size)
     root.find('.//x_min').text = str(-half_size)
     root.find('.//x_max').text = str(half_size)
@@ -170,27 +170,27 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
     root.find('.//motility/speed').text = str(sim_params.speed)
     root.find('.//intracellular_dt').text = str(int(sim_params.intracellular_dt))
     root.find('.//scaling').text = str(sim_params.scaling)
-    # number_of_cells DEVE restare 0: in custom.cpp (setup_tissue) governa un
-    # ciclo che piazza quel numero di cellule a caso UNIFORMEMENTE SU TUTTO
-    # IL DOMINIO, e solo dopo carica il cells.csv. Impostandolo a n_cells si
-    # otteneva il doppio delle cellule, meta' dalla geometria campionata e
-    # meta' rumore uniforme -- verificato: 24 posizioni condivise su 48 fra
-    # due repliche, il resto diverso perche' dipende dal random_seed di
-    # PhysiCell, cioe' dall'indice di replica. La popolazione iniziale deve
-    # dipendere solo da InitialPosition, cioe' dalla ricetta della condizione
-    # iniziale che rilasciamo in initial_conditions.json.
+    # number_of_cells MUST stay 0: in custom.cpp (setup_tissue) it drives a
+    # loop that places that number of cells at random UNIFORMLY OVER THE WHOLE
+    # DOMAIN, and only afterwards loads cells.csv. Setting it to n_cells
+    # gave twice the cells, half from the sampled geometry and
+    # half uniform noise -- verified: 24 positions shared out of 48 between
+    # two replicates, the rest different because it depends on the random_seed of
+    # PhysiCell, i.e. on the replicate index. The initial population must
+    # depend only on InitialPosition, i.e. on the recipe of the initial
+    # condition that we release in initial_conditions.json.
     root.find('.//number_of_cells').text = "0"
     root.find('.//random_seed').text = str(int(random_seed))
 
-    # save interval (eventuale override esplicito da sim_params.save_time)
+    # save interval (optional explicit override from sim_params.save_time)
     interval_node = root.find('.//save/full_data/interval')
     if interval_node is None:
         interval_node = root.find('.//full_data/interval')
     if interval_node is not None and getattr(sim_params, "save_time", None) is not None:
         interval_node.text = str(sim_params.save_time)
 
-    # Tetto di cellule, come physiboss.py per l'offline (stesso XML, stessa simulazione:
-    # lo richiede il test di riuso). Template senza i nodi + valore richiesto = errore.
+    # Cell cap, as physiboss.py does for the offline (same XML, same simulation:
+    # the reuse test requires it). Template without the nodes + requested value = error.
     if getattr(sim_params, "cell_cap_live_only", False):
         node = root.find('.//user_parameters/cell_cap_live_only')
         if node is None:
@@ -206,20 +206,20 @@ def _apply_xml_settings(root, model: ModelParameters, protocol: Protocols, sim_p
         node.text = str(int(max_live_cells))
 
 
-# I due container non hanno lo stesso layout, e physiboss.py li deve distinguere.
+# The two containers do not have the same layout, and physiboss.py must tell them apart.
 #
-#   singularity/container.def (locale):  PhysiCell in /bin/PhysiCell,
-#       config e output bind-montati su /virtualconfig e /virtualoutput.
+#   singularity/container.def (local):  PhysiCell in /bin/PhysiCell,
+#       config and output bind-mounted on /virtualconfig and /virtualoutput.
 #   hpc_setup_helper/remote_container.def (HPC): PhysiCell in /opt/PhysiCell,
-#       config e output sono symlink dentro /mounted, cioe' la job dir montata
-#       a run time da run_isolated_simulation.
+#       config and output are symlinks inside /mounted, i.e. the job dir mounted
+#       at run time by run_isolated_simulation.
 #
-# Nel container HPC /opt/PhysiCell/config punta a una directory che al momento
-# della preparazione del job NON esiste ancora, quindi non puo' fare da
-# template per prepare_isolated_job: serve una copia separata del config, il
-# cui percorso arriva da PHYSIBENCH_CONFIG_TEMPLATE (esportato dagli script
-# sbatch) o, per le immagini costruite dopo questo fix, da /opt.
-# La sua esistenza e' anche cio' che distingue i due container.
+# In the HPC container /opt/PhysiCell/config points to a directory that at the time
+# of job preparation does NOT exist yet, so it cannot serve as a
+# template for prepare_isolated_job: a separate copy of the config is needed, whose
+# path comes from PHYSIBENCH_CONFIG_TEMPLATE (exported by the sbatch
+# scripts) or, for images built after this fix, from /opt.
+# Its existence is also what tells the two containers apart.
 PHYSIBENCH_CONFIG_TEMPLATE = (os.environ.get("PHYSIBENCH_CONFIG_TEMPLATE")
                                or "/opt/physibench_config_template")
 IS_HPC_CONTAINER = os.path.isdir(PHYSIBENCH_CONFIG_TEMPLATE)
@@ -268,13 +268,13 @@ class Physiboss:
     def _prepare_local_config(model: ModelParameters, protocol: Protocols, job_name: str, sim_params, base_path,
                                random_seed: int = 0) -> None:
         """
-        Prepara la cartella locale del job:
-        - aggiorna boolean network
-        - scrive positions
-        - aggiorna XML con parametri del modello/protocollo
-        - setta dominio, max_time, dts, omp, diffusion, motility, intracellular_dt
-        - setta save_time (interval)
-        - copia config/ nel job folder
+        Prepares the local job folder:
+        - updates the boolean network
+        - writes the positions
+        - updates the XML with the model/protocol parameters
+        - sets domain, max_time, dts, omp, diffusion, motility, intracellular_dt
+        - sets save_time (interval)
+        - copies config/ into the job folder
         """
 
         # Boolean network
@@ -289,7 +289,7 @@ class Physiboss:
         _apply_xml_settings(root, model, protocol, sim_params, n_cells, random_seed=random_seed)
         tree.write(f"{Physiboss.CONFIG_PATH}/PhysiCell_settings.xml", encoding='utf-8', xml_declaration=True)
 
-        # prepara cartella job
+        # prepare the job folder
         os.system(f"rm -rf {job_name}")
         os.system(f"mkdir {job_name}")
         os.system(f"cp -r {Physiboss.CONFIG_PATH} {job_name}/")
@@ -301,20 +301,20 @@ class Physiboss:
     def prepare_isolated_job(job_dir: str, model: ModelParameters, protocol: Protocols, sim_params, base_path: str,
                               random_seed: int = 0) -> str:
         """
-        Come _prepare_local_config, ma scrive config/network/XML DENTRO
-        job_dir invece che nel CONFIG_PATH condiviso -- usato dal backend
-        local-pool (local_pool_backend.py), dove piu' worker preparano ed
-        eseguono simulazioni in parallelo e non possono condividere stato
-        mutabile. Copia Physiboss.CONFIG_PATH come template di sola
-        lettura (non viene mai scritto qui), poi edita solo la copia
-        isolata. Ritorna job_dir stesso (contiene config/ e output/), pronto
-        per essere bind-montato su /mounted da
+        Like _prepare_local_config, but writes config/network/XML INSIDE
+        job_dir instead of the shared CONFIG_PATH -- used by the local-pool
+        backend (local_pool_backend.py), where several workers prepare and
+        run simulations in parallel and cannot share mutable
+        state. It copies Physiboss.CONFIG_PATH as a read-only template
+        (it is never written here), then edits only the isolated
+        copy. Returns job_dir itself (it holds config/ and output/), ready
+        to be bind-mounted on /mounted by
         local_pool_backend.run_isolated_simulation.
         """
-        # La job dir la crea questa funzione, non il chiamante: run_protocols_pool
-        # faceva makedirs per conto suo, il worker sull'HPC no, e il "cp -r" del
-        # template finiva su un percorso inesistente. Il contratto della funzione
-        # e' "prepara QUESTA job dir", quindi la creazione sta qui.
+        # This function creates the job dir, not the caller: run_protocols_pool
+        # did its own makedirs, the worker on the HPC did not, and the "cp -r" of the
+        # template ended up on a nonexistent path. The contract of the function
+        # is "prepare THIS job dir", so the creation lives here.
         os.makedirs(job_dir, exist_ok=True)
         config_dir = os.path.join(job_dir, "config")
         os.system(f"rm -rf {config_dir}")
@@ -341,8 +341,8 @@ class Physiboss:
         tree.write(xml_path, encoding='utf-8', xml_declaration=True)
 
         os.makedirs(os.path.join(job_dir, "output"), exist_ok=True)
-        # postprocess.py (invocato da local_pool_backend.run_isolated_simulation_with_postprocess)
-        # si aspetta post_json/ gia' esistente, come run_job_data_extraction.sh (mkdir -p "$job_path/post_json").
+        # postprocess.py (invoked by local_pool_backend.run_isolated_simulation_with_postprocess)
+        # expects post_json/ to already exist, come run_job_data_extraction.sh (mkdir -p "$job_path/post_json").
         os.makedirs(os.path.join(job_dir, "post_json"), exist_ok=True)
         return job_dir
 
@@ -351,7 +351,7 @@ class Physiboss:
                                remote_user: str, remote_host: str, remote_base: str, run_script: str, base_path,
                                random_seed: int = 0):
         """
-        Prepara config in locale (incluso save_time), copia al cluster e sottomette il job.
+        Prepares the config locally (including save_time), copies it to the cluster and submits the job.
         """
         Physiboss._prepare_local_config(model, protocol, job_name, sim_params, base_path, random_seed=random_seed)
 
@@ -374,7 +374,7 @@ class Physiboss:
 
         os.system(f"rm -rf {job_name}")
 
-    # --- utility per l’esecuzione locale (opzionale) ---
+    # --- utility for local execution (optional) ---
     @staticmethod
     def run(model: ModelParameters, protocol: Protocols, base_path):
         """

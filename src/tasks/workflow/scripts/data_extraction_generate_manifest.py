@@ -4,6 +4,7 @@ import argparse
 import gzip
 import json
 import os
+import random
 from multiprocessing import Pool
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -32,6 +33,10 @@ def parse_args() -> argparse.Namespace:
                              "conversion and extraction use).")
     parser.add_argument("--number-of-contexts", type=int, required=True,
                         help="Released block: contexts 1..N of the shared numbering.")
+    parser.add_argument("--work-dir", default=None,
+                        help="Working folder of the extraction (config extraction_work_dir): "
+                             "<work>/<model>/data/store and <work>/<model>/converted.json. "
+                             "Default: the mount root (layout before dataset-release-export, D4).")
     parser.add_argument("--times-dir", default=None,
                         help="Times directory of the dataset (config extraction_times_dir); "
                              "default <mnt-root>/times. One row per simulation is required.")
@@ -41,6 +46,14 @@ def parse_args() -> argparse.Namespace:
                         help="Processes, one model at a time each (change dataset-release-export).")
     parser.add_argument("--test-contexts", default=None,
                         help="TEST ONLY (task 8.1): comma-separated context numbers instead of 1..N.")
+    parser.add_argument("--verify-sample", type=int, default=None,
+                        help="Open and fully check only this many simulations per model (seeded sample): "
+                             "their input-parameter file (seed, stimulation fields) and cell-data file "
+                             "(frames). The other entries are written from the store index and the "
+                             "naming conventions (seed = replicate - 1), with presence checked by "
+                             "listing the folders. Default: every simulation is opened and checked.")
+    parser.add_argument("--sample-seed", type=int, default=0,
+                        help="Seed of the per-model sample of --verify-sample")
     return parser.parse_args()
 
 
@@ -50,12 +63,12 @@ def load_json(path: Path) -> Any:
 
 
 def simulation_id_from_path(path: Path):
-    """(initial_condition, simulation_ID, replicate) dal nome del file.
+    """(initial_condition, simulation_ID, replicate) from the file name.
 
-    initial_condition e' una delle 5 popolazioni iniziali condivise,
-    simulation_ID il CONTESTO della numerazione unica, replicate quale delle
-    ripetizioni stocastiche e'. Le ripetizioni di una condizione e di un
-    contesto si trovano fissando i primi due e variando replicate.
+    initial_condition is one of the 5 shared initial populations,
+    simulation_ID is the CONTEXT of the single numbering, replicate is which of the
+    stochastic repetitions it is. The repetitions of one condition and one
+    context are found by fixing the first two and varying replicate.
     """
     prefix = "input_parameters_"
     suffix = ".json"
@@ -106,8 +119,24 @@ def read_seed(input_parameters: Dict[str, Any], input_path: Path) -> int:
     return int(float(value))
 
 
-# Cartelle della radice del dataset che non sono modelli: i tempi di calcolo
-# dell'estrazione (config extraction_times_dir).
+# Stimulation-protocol fields every input-parameter file must carry (paper, "Resource integrity").
+STIMULATION_FIELDS = ("treatment_period", "treatment_duration", "TNF_dirichlet_xmin",
+                      "TNF_dirichlet_xmax", "TNF_dirichlet_ymin", "TNF_dirichlet_ymax")
+
+
+def check_stimulation_fields(input_parameters: Dict[str, Any], input_path: Path) -> None:
+    """Each stimulation field is present with a finite numeric value; otherwise an error naming the file."""
+    for name in STIMULATION_FIELDS:
+        try:
+            value = float(input_parameters[name]["value"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"{input_path}: stimulation field {name} missing or not numeric") from None
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError(f"{input_path}: stimulation field {name} is not finite: {value!r}")
+
+
+# Folders in the dataset root that are not models: the compute times
+# of the extraction (config extraction_times_dir).
 NON_MODEL_DIRS = {"times"}
 
 
@@ -129,8 +158,15 @@ def cell_frames(path: Path) -> int:
 
 def model_entries(job) -> List[Dict[str, Any]]:
     """Manifest entries of one selected model, in (condition, context, replicate) order."""
-    model_key, (reference_model, variant_id, model_id), mnt_root, manifest_dir, times_dir, expected_list = job
+    (model_key, (reference_model, variant_id, model_id), mnt_root, work_root, manifest_dir, times_dir,
+     expected_list, verify_sample, sample_seed) = job
     expected = set(expected_list)
+    # Simulations opened and fully checked: all, or a seeded sample per model.
+    if verify_sample is None:
+        to_open = expected
+    else:
+        to_open = set(random.Random(f"{sample_seed}:{model_key}").sample(sorted(expected),
+                                                                         min(verify_sample, len(expected))))
 
     def rel(path: Path) -> str:
         return os.path.relpath(path, manifest_dir)
@@ -146,9 +182,11 @@ def model_entries(job) -> List[Dict[str, Any]]:
     if missing_files:
         raise FileNotFoundError(f"{model_key}: missing model file(s) {missing_files}")
     cell_dir = model_dir / "data" / "cell_data"
-    index_rows = ostore.OfflineStore(ostore.dataset_store_dir(str(model_dir)), key="sim_id").rows
+    cell_names = set(os.listdir(cell_dir)) if cell_dir.is_dir() else set()
+    work_model_dir = work_root / model_key
+    index_rows = ostore.OfflineStore(ostore.dataset_store_dir(str(work_model_dir)), key="sim_id").rows
 
-    converted_path = model_dir / "converted.json"
+    converted_path = work_model_dir / "converted.json"
     converted = set(load_json(converted_path)["simulations"]) if converted_path.is_file() else set()
 
     found = {simulation_id_from_path(p): p for p in input_dir.glob("input_parameters_*.json")}
@@ -181,7 +219,7 @@ def model_entries(job) -> List[Dict[str, Any]]:
         sim_name = (f"{model_key} initial_condition={condition} simulation_ID={simulation_id} "
                     f"replicate={replicate}")
         cell_path = cell_dir / f"cell_data_{stem}.json.gz"
-        if not cell_path.is_file():
+        if cell_path.name not in cell_names:
             raise FileNotFoundError(f"{sim_name}: missing output file {cell_path}")
         row = index_rows.get(stem)
         if row is None:
@@ -193,10 +231,15 @@ def model_entries(job) -> List[Dict[str, Any]]:
             n_frames = int(row["n_frames"])
         except (TypeError, ValueError):
             raise ValueError(f"{sim_name}: n_frames {row['n_frames']!r} in the store index is not an integer") from None
-        in_file = cell_frames(cell_path)
-        if in_file != n_frames:
-            raise ValueError(f"{sim_name}: {in_file} frame(s) in {cell_path} but n_frames {n_frames} in the store index")
-        seed = read_seed(load_json(input_path), input_path)
+        if (condition, simulation_id, replicate) in to_open:
+            in_file = cell_frames(cell_path)
+            if in_file != n_frames:
+                raise ValueError(f"{sim_name}: {in_file} frame(s) in {cell_path} but n_frames {n_frames} in the store index")
+            input_parameters = load_json(input_path)
+            check_stimulation_fields(input_parameters, input_path)
+            seed = read_seed(input_parameters, input_path)
+        else:
+            seed = expected_seed(replicate)
         if seed != expected_seed(replicate):
             raise ValueError(
                 f"{sim_name}: seed {seed} in {input_path} differs from "
@@ -231,6 +274,9 @@ def build_manifest(
     manifest_dir: Optional[Path] = None,
     times_dir: Optional[Path] = None,
     workers: int = 1,
+    work_root: Optional[Path] = None,
+    verify_sample: Optional[int] = None,
+    sample_seed: int = 0,
 ) -> List[Dict[str, Any]]:
     """One entry per simulation of the released dataset, with fourteen fields.
 
@@ -255,8 +301,10 @@ def build_manifest(
         raise FileNotFoundError(f"Mount root does not exist: {mnt_root}")
     if manifest_dir is None:
         manifest_dir = mnt_root
+    if work_root is None:
+        work_root = mnt_root
     if times_dir is None:
-        times_dir = mnt_root / "times"
+        times_dir = work_root / "times"
 
 
     selected = {model_dir_name(*m): m for m in selected_models}
@@ -282,7 +330,8 @@ def build_manifest(
                 for r in range(1, n_replicates + 1)}
     manifest: List[Dict[str, Any]] = []
 
-    jobs = [(model_key, selected[model_key], mnt_root, manifest_dir, times_dir, sorted(expected))
+    jobs = [(model_key, selected[model_key], mnt_root, work_root, manifest_dir, times_dir, sorted(expected),
+             verify_sample, sample_seed)
             for model_key in sorted(selected)]
     if workers > 1:
         with Pool(workers) as pool:
@@ -309,6 +358,9 @@ def main() -> int:
         manifest_dir=output_path.parent,
         times_dir=None if args.times_dir is None else Path(args.times_dir).resolve(),
         workers=args.workers,
+        work_root=None if args.work_dir is None else Path(args.work_dir).resolve(),
+        verify_sample=args.verify_sample,
+        sample_seed=args.sample_seed,
     )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)

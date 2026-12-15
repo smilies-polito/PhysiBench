@@ -1,29 +1,21 @@
 # PhysiBench: A benchmark suite of intracellular Boolean model variants and multiscale simulations for computational biology
 
-* PhysiBench open resource: https://drive.cloud.polito.it/index.php/s/pefzfJpnZZiRMWY
+* PhysiBench open resource (benchmark suite and trajectory dataset, Zenodo): https://doi.org/10.5281/zenodo.25215429
 
 * PhysiBench preprint: Masera, M., Smeriglio, R., Bardini, R., Savino, A., & Di Carlo, S. (2026). A benchmark suite of intracellular Boolean model variants and multiscale simulations for computational biology. [arXiv:2606.18215v1 \[cs.DB\] 16 Jun 2026](https://arxiv.org/abs/2606.18215)
 
 
 
-The development of computational methodologies for analyzing biological dynamics is constrained by the limited availability and complexity of time-resolved datasets. Acquiring longitudinal data is costly, and its downstream use is often complicated by missing observations or irregular sampling. While large-scale simulation benchmark datasets exist for physical systems, they do not capture the emergent, stochastic, and hybrid multiscale nature of biological biology. 
+The development of computational methodologies for analyzing biological dynamics is constrained by the limited availability and complexity of time-resolved datasets. Acquiring longitudinal data is costly, and its downstream use is often complicated by missing observations or irregular sampling. While large-scale simulation benchmark datasets exist for physical systems, they do not capture the emergent, stochastic, and hybrid multiscale nature of biological systems.
 
 **PhysiBench (A benchmark suite of intracellular Boolean model variants and multiscale simulations for computational biology)** addresses this gap by providing a curated dataset of simulation-ready intracellular models embedded in a uniform multiscale framework. Designed to accelerate data-driven method development, surrogate modeling, and comparative benchmarking, this resource allows researchers to generate, compare, and analyze multiscale biological simulations under consistent conditions.
 
 Derived from seven open biological reference models, the dataset features:
-* **612 variant MaBoSS Boolean regulatory networks:** Filtered from the output of 2,122 candidate networks from a mutation-based pipeline, to maximize structural and dynamical diversity. All models are provided with the code required for direct execution within the shared PhysiBoSS/PhysiCell framework.
-* **120,000 precomputed time-resolved trajectories:** Generated from 60 representative models under multiple stimulation parameterizations and environmental conditions, dramatically lowering the computational barrier to immediate reuse.
-
-> **Branch `development_rebuttal`.** This branch implements the revised construction pipeline
-> (two-phase, budget-driven selection of the most diverse behavioural signatures, described below).
-> The figures above (612 variants out of 2,122 candidates, 60 representative models, 120,000
-> trajectories) describe the resource released with the preprint; the revised pipeline produces a
-> new pool of 1,995 candidate models (57 parent interfaces × 35 mutants), which then goes through
-> offline filtering and extraction.
+* **A benchmark suite of 1,995 MaBoSS regulatory networks** (57 common interfaces × 35 mutants), selected for behavioural diversity from a mutation-based pipeline; 944 of them are recommended by the offline sensitivity screening. All models are provided with the files required for direct execution within the shared PhysiBoSS/PhysiCell framework.
+* **1,800,000 precomputed time-resolved multiscale simulations:** 60 selected models × 2,000 simulation contexts × 5 initial cell configurations × 3 replicates, lowering the computational barrier to immediate reuse.
 
 By coupling diverse intracellular Boolean networks with a consistent agent-based multicellular environment, PhysiBench retains key biological features—such as nonlinearity, stochasticity, feedback, and multiscale coupling—enabling robust, large-scale studies across a broad spectrum of bio-inspired systems.
 
-![Overview of PhysiBench generation](.img/Pipeline.png)
 
 <br>
 <br>
@@ -36,6 +28,7 @@ By coupling diverse intracellular Boolean networks with a consistent agent-based
   - [Environment Setup](#environment-setup)
   - [Running the Workflow](#running-the-workflow)
   - [Remote Execution (HPC)](#remote-execution-hpc)
+- [Examples](#examples)
 - [Pipeline Steps](#pipeline-steps)
   - [1–2. Budget-driven selection of diverse models (`rule selected_pool`)](#12-budget-driven-selection-of-diverse-models-rule-selected_pool)
   - [3. Sensitivity Analysis & Sampling (`rule sampling`)](#3-sensitivity-analysis--sampling-rule_sampling)
@@ -47,6 +40,10 @@ By coupling diverse intracellular Boolean networks with a consistent agent-based
 <br>
 
 # Overview
+
+![PhysiBench pipeline: construction of the benchmark suite (source models, common interface, mutation, online selection, offline screening) and generation of the trajectory dataset (model selection, multiscale simulation)](docs/figures/Pipeline.png)
+
+*Figure 2 of the paper: the PhysiBench pipeline.*
 
 The workflow consists of several key stages designed to generate and validate a structurally diverse dataset of Boolean models and their multiscale simulations:
 
@@ -90,13 +87,16 @@ The repository is organized as follows:
 
 ```text
 .
+├── examples/                   # Usage examples for the released suite and dataset
 ├── data/
 │   ├── reference_models/       # Initial reference models to mutate
 │   ├── boolean_models/
 │   │   ├── online_protocols.json  # Released set of the 48 evaluation protocols (input)
 │   │   ├── selected_pool/      # Pool produced by the selection (V0, V1, ... per family)
-│   │   └── filtered/           # Pool after offline filtering
-│   └── multiscale_simulations/ # Results of the multi-scale simulations
+│   │   ├── benchmark_suite/    # RELEASED: the 1,995 models, manifest and screening files
+│   │   └── filtered/           # The same models, one folder per family (input of the extraction)
+│   ├── simulation_dataset/     # RELEASED: trajectory dataset (manifest, contexts, configurations, per-simulation files)
+│   └── simulation_work/        # Working files of the extraction (stores, times), not released
 ├── output/
 │   ├── interface/              # Selection, interface phase (per reference model)
 │   ├── mutation/               # Selection, mutation phase (per interface): candidates,
@@ -124,7 +124,7 @@ The repository is organized as follows:
         │   └── config.yaml     # All configurable hyperparameters and remote settings
         └── workflow/
             ├── env/
-            │   └── env.yaml    # Conda environment definition
+            │   └── env.yml     # Conda environment definition
             ├── rules/          # Directory containing all Snakemake rules (.smk)
             ├── scripts/        # Python scripts called by the rules
             └── Snakefile       # Main Snakemake orchestration file
@@ -208,6 +208,7 @@ Individual steps of the pipeline can be run using specific rule names:
 * `snakemake -j<n> filtering`: use the output of the sampling step to run the sensitivity analysis and filter the models pool.
 * `snakemake -j<n> static_distances`: compute the structural distances between the released models (`structural_distance_test` runs the test on small networks).
 * `snakemake -j<n> data_extraction_generate_manifest`: extract the multi-scale simulation dataset.
+* `snakemake -j1 ../../output/simulations_run/by_id/<model_ID>` (rule `run_physiboss_by_id`) and `snakemake -j1 ../../output/simulations_run/by_name/<family>/<variant_ID>` (rule `run_physiboss_by_name`): run one local PhysiBoSS simulation of one released model, chosen by its `model_ID` in `variant_models_manifest.json` or by family and variant, with the protocol and initial population of the `protocol_*` and `ip_*` keys of `config.yaml`; the PhysiBoSS output is copied to the target folder. The model files are read from `data/boolean_models/filtered` (rule `filtered_flattened`).
 
 
 ## Remote Execution (HPC)
@@ -339,6 +340,29 @@ extraction_remote_results: "/home/your-user/.../results" # Directory for extract
 extraction_remote_script: "/home/your-user/.../run_job.sh" # Remote script for this specific task
 ```
 
+# Examples
+
+Two short scripts in `examples/` show how to use the released files. Both read only released files, with paths relative to the released folders.
+
+- **Benchmark suite** (`examples/suite_models.py`): loads `variant_models_manifest.json` and `final_pool.csv` of the benchmark-suite folder, selects models by reference family (optionally only the recommended ones), and launches one PhysiBoSS simulation of a chosen model.
+  ```
+  # list the recommended EGF/TNF models (Python standard library only)
+  python examples/suite_models.py --suite data/boolean_models/benchmark_suite --family EGFTNF --recommended
+  # run model_ID 79: inside the container opened by `make launch_container` (it binds the PhysiCell
+  # config and output folders the simulation writes to), from src/tasks
+  cd src/tasks
+  python ../../examples/suite_models.py --suite ../../data/boolean_models/benchmark_suite \
+      --run 79 --out ../../output/examples/model_79 [--context 1000]
+  ```
+  The simulation uses the `protocol_*` and `ip_*` keys of `config.yaml`, as the rule `run_physiboss_by_id`; with `--context N` the stimulation of context `N` of the trajectory dataset (`extraction_contexts.json`) is used instead.
+- **Trajectory dataset** (`examples/dataset_trajectories.py`, Python standard library only): reads `multiscale_simulations_manifest.json` and `extraction_contexts.json` of the dataset folder, filters simulations by model, initial configuration and stimulation period, loads the paired input-parameter and cell-data files, and writes the number of live and apoptotic cells at every saved time, with a summary per context (final live cells over initial cells, mean over the replicates).
+  ```
+  python examples/dataset_trajectories.py --dataset data/simulation_dataset \
+      --model-id 79 --initial-condition 1 --min-period 300 --max-period 500 \
+      --max-simulations 30 --out trajectories.csv
+  ```
+  Loading the manifest (1,800,000 records) takes a few seconds and about 3.5 GB of memory.
+
 # Pipeline Steps
 
 ## 1–2. Budget-driven selection of diverse models (`rule selected_pool`)
@@ -456,14 +480,14 @@ The previous code (level-1 and level-2 campaigns, phase-1 replay, pilot and its 
 **Outputs**: `output/sampling`
 **Config Hyperparameters**:
 - `sampling_number_of_contexts`: 215
-- `sampling_number_of_subjects`: 2,122
+- the subjects are all the models of the pool (1,995); their number is not a configuration key
 - `max_jobs_stop`: 480
 - `max_jobs_resume`: 210
 - `sampling_subject_start` / `sampling_subject_end`: `null` -- see below
 
 #### Splitting the filtering run across two clusters
 
-Filtering is the expensive stage (2,122 x 215 x 3 = 1,368,690 simulations), so it can
+Filtering is the expensive stage (1,995 x 215 x 3 = 1,286,775 simulations), so it can
 be divided between two HPC sites. **Do not divide the pool directory between them.** A
 subject's index is its position in the sorted listing of the pool, so each half would
 number its models from zero: job names and per-subject output files would collide when
@@ -471,31 +495,33 @@ the results are merged. Both sites keep the whole pool, enumerate all of it, and
 only their own range of subjects. Numbering stays global, so nothing collides and the
 merge is a plain union.
 
-A model's initial position is derived from its identity -- `(SAMPLING_SEED, family,
-model_name)` -- and not from its position in the enumeration, so it is the same on both
-sites and unaffected by what else the pool contains.
+A model's initial cell configuration (one of the 5 shared configurations of
+`initial_conditions.json`) is assigned per interface: the 35 mutants of an interface, in
+`V` order, receive the labels 1 to 5 seven times each, shuffled with a stream seeded by
+`(SAMPLING_SEED, interface)`. It depends only on the interface and the mutant, not on the
+position in the enumeration, so it is the same on both sites.
 
 1. **Each site** runs with its own range, and computes no scores:
 
    ```
    # site A
-   python3 workflow/scripts/offline_sampling.py 215 2122 <pool> <work> \
-       --subject-start 0 --subject-end 1061 ...
+   python3 workflow/scripts/offline_sampling.py 215 <pool> <work> \
+       --subject-start 0 --subject-end 998 ...
    # site B
-   python3 workflow/scripts/offline_sampling.py 215 2122 <pool> <work> \
-       --subject-start 1061 --subject-end 2122 ...
+   python3 workflow/scripts/offline_sampling.py 215 <pool> <work> \
+       --subject-start 998 --subject-end 1995 ...
    ```
 
-   Ranges are half-open, so `[0, 1061)` and `[1061, 2122)` are complementary.
+   Ranges are half-open, so `[0, 998)` and `[998, 1995)` are complementary.
 
-2. **Before merging**, compare the derived initial positions. Two sites running
-   different code or a different `--sampling-seed` produce different positions for the
+2. **Before merging**, compare the assigned initial configurations. Two sites running
+   different code or a different `--sampling-seed` produce different assignments for the
    same models, and once the results are merged the difference is invisible:
 
    ```
-   python3 workflow/scripts/offline_sampling.py 215 2122 <pool> <work> \
+   python3 workflow/scripts/offline_sampling.py 215 <pool> <work> \
        --initial-positions-digest siteA.json          # on each site
-   python3 workflow/scripts/offline_sampling.py 215 2122 <pool> <work> \
+   python3 workflow/scripts/offline_sampling.py 215 <pool> <work> \
        --compare-digests siteA.json siteB.json        # exits non-zero if they differ
    ```
 
@@ -503,14 +529,14 @@ sites and unaffected by what else the pool contains.
    then check that nothing was lost between the ranges:
 
    ```
-   python3 workflow/scripts/offline_sampling.py 215 2122 <pool> <work> --check-merged
+   python3 workflow/scripts/offline_sampling.py 215 <pool> <work> --check-merged
    ```
 
 4. **Compute the scores once**, over the merged results. A partial run deliberately
    does not write them:
 
    ```
-   python3 workflow/scripts/offline_sampling.py 215 2122 <pool> <work> --scores-only
+   python3 workflow/scripts/offline_sampling.py 215 <pool> <work> --scores-only
    ```
 
 Trajectory extraction needs none of this: it is split by handing each site a trimmed
@@ -532,6 +558,8 @@ For each context the replicates are averaged; σ is the standard deviation acros
 
 `recommended` marks the models that pass at least one metric (944). `passes_all_metrics` marks those that pass all four (63) and is information only.
 
+`filtered_flattened` (rule) copies the released suite into `data/boolean_models/filtered`, one folder per family with `<variant_ID>.bnd` and `<variant_ID>.cfg` (`workflow/scripts/make_benchmark_suite_flat.py`): the layout read by the dataset extraction and by the single-simulation rules.
+
 **Dataset models**: 60 recommended models, 15 per metric: 8 with the largest σ and 7 with the largest outlier strength, among the models that pass that metric. A model already selected is skipped. So is a model with |r| above 0.85, on that metric, with one already selected for it; models with fewer than 30 contexts in common are not compared.
 
 **Inputs**: `output/sampling` (plus the selected pool)
@@ -539,7 +567,7 @@ For each context the replicates are averaged; σ is the standard deviation acros
 - `output/offline_metrics`: `per_simulation.csv.gz` (one row per simulation) and `parameters.json`
 - `output/filtering`: `final_pool.csv` (one row per model), `recommended_models.csv`, `all_metrics_models.csv`, `offline_filter_report.json`
 - `output/filtering/model_selection.json`: for each dataset model, `reference_model`, `variant_ID`, `model_ID`, `selection_metric`, `selection_criterion` (`standard_deviation` or `outlier_strength`) and `selection_score`; `model_selection_report.json` says how each list was filled
-- `output/filtering_figures` (`rule screening_threshold_figure`, supplementary figure S2): `supp_thresholds.pdf|png`, the distribution of each of the four metrics with its threshold (values above the 99th percentile left out of the range), and `supp_thresholds_table.csv` (panel, rule, unit, evaluable, pass, shown, above the 99th percentile, the percentile). Made only from `final_pool.csv` and `offline_filter_report.json`: thresholds and counts are read from the report, and the step stops if the pass counts recomputed from `final_pool.csv` differ. It does not rerun `filtering`. Command, from `src/tasks`: `python workflow/scripts/screening_threshold_figure.py --final-pool "../../output/filtering/final_pool.csv" --report "../../output/filtering/offline_filter_report.json" --out "../../output/filtering_figures"`
+- `output/filtering_figures` (`rule screening_threshold_figure`, supplementary Figure S1): `supp_thresholds.pdf|png`, the distribution of each of the four metrics with its threshold (values above the 99th percentile left out of the range), and `supp_thresholds_table.csv` (panel, rule, unit, evaluable, pass, shown, above the 99th percentile, the percentile). Made only from `final_pool.csv` and `offline_filter_report.json`: thresholds and counts are read from the report, and the step stops if the pass counts recomputed from `final_pool.csv` differ. It does not rerun `filtering`. Command, from `src/tasks`: `python workflow/scripts/screening_threshold_figure.py --final-pool "../../output/filtering/final_pool.csv" --report "../../output/filtering/offline_filter_report.json" --out "../../output/filtering_figures"`
 - `data/boolean_models/benchmark_suite`: the model files and their manifest
 
 **Config Hyperparameters**: the `offline_filter` block (thresholds and measurement) and the `dataset_selection` block. Every key is required. No step uses random numbers.
@@ -580,7 +608,7 @@ The rule `structural_distance_test` runs the test on small networks with known s
 ## 6. Multiscale Simulation Extraction (`rule data_extraction_hpc`)
 **Description**: Generates the dataset on the HPC for the 60 selected models: the first `extraction_number_of_contexts` contexts × 5 initial conditions × 3 replicates, i.e. 1,800,000 time-resolved trajectories with all 2,000 contexts. The chain is `reuse_test` (14 offline runs re-simulated through the extraction path, which must be identical) → `convert_sampling_to_dataset` (offline runs of the selected models, under their assigned condition, copied into the dataset) → `data_extraction_hpc` (simulates only what is missing) → `data_extraction_generate_manifest` (fails on missing or extra simulations).
 **Inputs**: `model_selection.json` (from `rule filtering`), `initial_conditions.json` (`rule initial_conditions`), `extraction_contexts.json` (`rule extraction_contexts`)
-**Outputs**: `data/simulation_dataset`: per model one compact store per chunk attempt in `data/store/` (store file and index, simulations named `<condition>_<context>_<replicate>`); per-simulation compute times in `times/` (one row per simulation, reused offline runs included; the manifest checks it). The per-simulation files and the manifest of the release are written by the steps of section 10.
+**Outputs**: `data/simulation_work` (working files, not released, config `extraction_work_dir`): per model one compact store per chunk attempt in `<model>/data/store/` (store file and index, simulations named `<condition>_<context>_<replicate>`); per-simulation compute times in `times/` (one row per simulation, reused offline runs included; the manifest checks it). The model files go to the released folder `data/simulation_dataset/<reference_model>/`; the per-simulation files and the manifest of the release are written by the steps of section 10.
 **Config Hyperparameters**:
 - `extraction_number_of_contexts`: 2000 (allowed: 500, 1000, 1500, 2000; raising it simulates only the new contexts; to stop earlier, lower it and restart the client)
 - `local_pool_extraction_time_limit`, `local_pool_extraction_time_limit_slow`, `local_pool_extraction_slow_families`, `local_pool_extraction_signal_margin`: Slurm time limit of a chunk by family and walltime notice
@@ -598,7 +626,7 @@ These rules apply to offline filtering (`rule sampling`) and to the extraction (
 - **Retrying an abandoned simulation.** Failures are counted from the chunk records kept on the client, `chunk_logs/<chunk>/markers/<simulation>.err`. To retry, move the records that hold its `.err` marker out of `chunk_logs/` and run the rule again. Keep `chunk_logs/chunk_attempts.json`: it numbers the chunks (`_a<n>`), so a new chunk never reuses an old name.
 - **Cell cap.** Offline and extraction stop a simulation above `OFFLINE_EXTRACTION_MAX_LIVE_CELLS` (20,000) live cells. A stopped simulation is kept. Its row in the store index (and `stop` and `n_frames` in the manifest) records `stop: cell_cap` and the number of frames written, which is fewer than 37; missing frames are not padded. In offline its scores are NaN, and `output/sampling/cell_cap_report.csv` counts, per model, completed and stopped simulations.
 - **HPC directories of a chunk.** They are deleted once the HPC holds no cell file that is missing locally. With the chunk archive fetched, this needs no extra request; without it (job killed before its harvest), one request per chunk lists what is left. Otherwise they are kept and the client logs it.
-- **Completion files.** The two rules declare only `output/sampling.done` and `data/simulation_dataset/extraction.done` as outputs; the result directories are parameters. Snakemake therefore never removes results, after a failed rule or with `--rerun-incomplete`. A completion file is written last, only when nothing is missing or abandoned.
+- **Completion files.** The two rules declare only `output/sampling.done` and `data/simulation_work/extraction.done` as outputs; the result directories are parameters. Snakemake therefore never removes results, after a failed rule or with `--rerun-incomplete`. A completion file is written last, only when nothing is missing or abandoned.
 
 ## 7. Resource Characterization (`rule resource_characterization`)
 **Description**: Descriptive statistics of the 1,995 released models, with no statistical test and no randomness.
@@ -646,7 +674,7 @@ Run: `snakemake interface_effect` (part of `rule all`). The same command, from `
 - **Design.** Balanced, fully crossed random-effects design: model × context × initial configuration, with the replicates as residual. Only models with all their simulations are used (60 models × 2,000 contexts × 5 initial configurations × 3 replicates when complete). Incomplete models are listed and left out.
 - **Outputs measured** on the live cells of the final frame, with the functions of `offline_metrics.py`: live cells over initial cells, live cells in each of the 9 sectors, number of aggregates (same contact distance and minimum size as the screening). The centroid is decomposed only if it is defined in every simulation. Elongation is not decomposed: it is undefined without aggregates, so the design would not be balanced. Both are stated in `components.csv`.
 - **Method.** Classical ANOVA method of moments (NIST/SEMATECH e-Handbook, section 7.4.4): sums of squares from the group means, observed mean squares set equal to their expected values. Each component is reported as a share of the sum of the components. A negative estimate is flagged and counted as 0 in the shares, as in the default of the R package VCA (`NegVC = FALSE`). The sums of squares must add up to the total sum of squares.
-- **Data.** The per-model stores `data/simulation_dataset/<model>/data/store/*_extract_c*_a*.jsonl.gz` and `offline_reuse.jsonl.gz` (the simulations reused from the screening). Each record is checked against its index row (`live_last`, `s0`…`s8`).
+- **Data.** The per-model stores `data/simulation_work/<model>/data/store/*_extract_c*_a*.jsonl.gz` and `offline_reuse.jsonl.gz` (the simulations reused from the screening). Each record is checked against its index row (`live_last`, `s0`…`s8`).
 
 **Inputs**: the dataset stores, `output/filtering/model_selection.json`, `data/simulation_dataset/initial_conditions.json`.
 **Outputs**: `output/variance_decomposition`:
@@ -659,7 +687,7 @@ Run: `snakemake interface_effect` (part of `rule all`). The same command, from `
 - `VARIANCE_DECOMPOSITION_NUM_PROCESSES`: 16
 
 Run: `snakemake variance_decomposition` (part of `rule all`). The same command, from `src/tasks`, without Snakemake:
-`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/variance_decomposition.py --dataset-dir "../../data/simulation_dataset" --model-selection "../../output/filtering/model_selection.json" --initial-conditions "../../data/simulation_dataset/initial_conditions.json" --n-contexts 2000 --replicates 3 --contact-um 16.82 --min-cells 6 --workers 16 --out "../../output/variance_decomposition"`
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/variance_decomposition.py --work-dir "../../data/simulation_work" --model-selection "../../output/filtering/model_selection.json" --initial-conditions "../../data/simulation_dataset/initial_conditions.json" --n-contexts 2000 --replicates 3 --contact-um 16.82 --min-cells 6 --workers 16 --out "../../output/variance_decomposition"`
 
 ## 10. Release (`rule release_suite_files`, `rule export_dataset_files`, `rule data_extraction_generate_manifest`)
 **Description**: Writes the two released folders, unzipped, with the directory organization declared in the paper (Data Records). Zip archives and the upload to a data repository are not part of the pipeline: the folders below are the release, and can be packed and deposited with any tool.
@@ -685,7 +713,11 @@ data/simulation_dataset/
 - **Suite files** (`rule release_suite_files`). Copies `final_pool.csv` and `model_selection.json` (`output/filtering`) and `per_simulation.csv.gz` (`output/offline_metrics`, the measurements of every offline-screening simulation) into the suite folder. Each copy is checked against the sha256 of its source; the sources stay in `output/`. Record: `output/release/benchmark_suite_files.json`.
 - **Per-simulation export** (`rule export_dataset_files`). Writes, from the stores, two files per simulation: the cell data (positions at 0.01 µm, as stored) and the input-parameter file (the stored text). Run records are not released: `stop` and `n_frames` are in the manifest. Only models with all their simulations are exported; incomplete models are skipped and listed. Files already present with the same content are skipped, so the export can be stopped and restarted. Summary: `output/release/dataset_export.json`.
 - **Manifest** (`rule data_extraction_generate_manifest`). One entry per simulation with the fourteen fields of the paper. `stop` and `n_frames` are read from the store index, and `n_frames` is checked against the exported cell file.
-- **Working files.** The stores (`data/store/`), `converted.json` and `times/` are not part of the release.
+- **Working files.** The stores, `converted.json`, `times/` and `extraction.done` are not part of the release. They are kept in `data/simulation_work` (config `extraction_work_dir`), with the same layout per model (`<model>/data/store/`, `<model>/converted.json`), and every reader takes them from there. A dataset produced before this layout is converted once with `workflow/scripts/move_working_files.py` (renames on the same file system, index rows counted before and after):
+  ```
+  python workflow/scripts/move_working_files.py --dataset-root "../../data/simulation_dataset" \
+      --work-dir "../../data/simulation_work" --model-selection "../../output/filtering/model_selection.json"
+  ```
 
 **Config Hyperparameters**:
 - `release_dir`: `../../output/release` (records of the release steps, not released)
@@ -697,12 +729,12 @@ python workflow/scripts/release_suite_files.py --suite-dir "../../data/boolean_m
     --final-pool "../../output/filtering/final_pool.csv" --per-simulation "../../output/offline_metrics/per_simulation.csv.gz" \
     --model-selection "../../output/filtering/model_selection.json" --record "../../output/release/benchmark_suite_files.json"
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/export_dataset_files.py \
-    --dataset-root "../../data/simulation_dataset" --model-selection "../../output/filtering/model_selection.json" \
-    --initial-conditions "../../data/simulation_dataset/initial_conditions.json" --n-contexts 2000 \
+    --dataset-root "../../data/simulation_dataset" --work-dir "../../data/simulation_work" \
+    --model-selection "../../output/filtering/model_selection.json" --initial-conditions "../../data/simulation_dataset/initial_conditions.json" --n-contexts 2000 \
     --replicates 3 --workers 16 --done-file "../../output/release/dataset_export.json"
 python workflow/scripts/data_extraction_generate_manifest.py --mnt-root "../../data/simulation_dataset" \
-    --output "../../data/simulation_dataset/multiscale_simulations_manifest.json" \
-    --times-dir "../../data/simulation_dataset/times" --selected-models "../../output/filtering/model_selection.json" \
+    --work-dir "../../data/simulation_work" --output "../../data/simulation_dataset/multiscale_simulations_manifest.json" \
+    --times-dir "../../data/simulation_work/times" --selected-models "../../output/filtering/model_selection.json" \
     --number-of-contexts 2000 --replicates 3 --workers 16
 ```
 

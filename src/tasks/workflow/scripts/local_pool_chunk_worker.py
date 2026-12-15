@@ -1,28 +1,27 @@
 """
 local_pool_chunk_worker.py
 ----------------------------
-Entry point eseguito DENTRO il job SLURM di un chunk (backend local-pool),
-sul nodo HPC assegnato -- invocato da sampling_pool_job.sh/
-extraction_pool_job.sh, non dall'utente direttamente. Legge tasks.pickle
-(preparato client-side da offline_sampling.py/data_extraction_hpc.py con
-`--backend local-pool`), esegue le simulazioni assegnate a questo chunk con
-un pool di worker locali (local_pool_backend.run_pool) e scrive i risultati
-nella stessa struttura che il client si aspetta di ritrovare dopo lo scp di
-ritorno.
+Entry point run INSIDE the SLURM job of a chunk (local-pool backend),
+on the assigned HPC node -- invoked by sampling_pool_job.sh/
+extraction_pool_job.sh, not by the user directly. It reads tasks.pickle
+(prepared client-side by offline_sampling.py/data_extraction_hpc.py with
+`--backend local-pool`), runs the simulations assigned to this chunk with
+a pool of local workers (local_pool_backend.run_pool) and writes the results
+in the same structure that the client expects to find after the scp back.
 
-Dipende SOLO da moduli che non richiedono numpy/scipy (physiboss.py,
+It depends ONLY on modules that do not require numpy/scipy (physiboss.py,
 data_extraction_physiboss.py, initial_positions.py, local_pool_backend.py,
-stdlib) -- offline_sampling.py/data_extraction_hpc.py stessi importano
-numpy a livello di modulo (per Context.get_random_vector / la griglia),
-quindi non vengono importati qui: il container PhysiBench (vedi
-hpc_setup_helper/remote_container.def) installa python3 via apt ma non
-garantisce numpy, e non e' comunque necessario per eseguire le simulazioni
-di un chunk gia' pianificato dal client.
+stdlib) -- offline_sampling.py/data_extraction_hpc.py themselves import
+numpy at module level (for Context.get_random_vector / the grid),
+so they are not imported here: the PhysiBench container (see
+hpc_setup_helper/remote_container.def) installs python3 via apt but does not
+guarantee numpy, and it is not needed anyway to run the simulations
+of a chunk already planned by the client.
 
-Deploy: va copiato sull'HPC insieme a physiboss.py, data_extraction_physiboss.py,
-initial_positions.py, local_pool_backend.py, nello stesso percorso
-(--python-tools-path), sullo stesso modello gia' usato per
-postprocess.py/postprocess_time.py (vedi README, sezione "Python tools on
+Deploy: it must be copied to the HPC together with physiboss.py, data_extraction_physiboss.py,
+initial_positions.py, local_pool_backend.py, in the same path
+(--python-tools-path), on the same model already used for
+postprocess.py/postprocess_time.py (see README, section "Python tools on
 the HPC").
 """
 
@@ -45,9 +44,9 @@ FAILED_LOGS = ("container_stdout.log", "container_stderr.log",
 
 
 def keep_failed_logs(chunk_dir: str, job_dir: str, job_name: str) -> None:
-    """Gli ultimi 64 KB dei log di una simulazione fallita in chunk_dir/failed_logs/,
-    prima che la sua cartella sul disco del nodo venga cancellata (come
-    selection_chunk_worker.keep_failed_logs nella selezione online)."""
+    """The last 64 KB of the logs of a failed simulation in chunk_dir/failed_logs/,
+    before its folder on the node disk is deleted (like
+    selection_chunk_worker.keep_failed_logs in the online selection)."""
     out_dir = os.path.join(chunk_dir, "failed_logs")
     os.makedirs(out_dir, exist_ok=True)
     for src in FAILED_LOGS:
@@ -62,19 +61,19 @@ def keep_failed_logs(chunk_dir: str, job_dir: str, job_name: str) -> None:
             f.write(data)
 
 
-# Messaggio che main.cpp scrive quando ferma la simulazione al tetto di cellule
-# (lo stesso di replicate_rule.CELL_CAP_MARKER, ripetuto qui perche' il worker
-# importa solo moduli della libreria standard).
+# Message that main.cpp writes when it stops the simulation at the cell cap
+# (the same as replicate_rule.CELL_CAP_MARKER, repeated here because the worker
+# imports only standard library modules).
 CELL_CAP_MARKER = "The number of live cells exceeds the maximum allowed"
 
 
 def write_run_info(job_dir: str, job_name: str) -> None:
-    """post_json/run_info_<job>.json: come si e' fermata la simulazione e quanti frame
-    ha il suo cell_data (change offline-dataset-failures-cell-cap, D4).
-      stop      "cell_cap" se il simulatore ha scritto il messaggio del tetto, se no "end"
-      n_frames  frame nel cell_data, che contiene solo i frame scritti (niente padding)
-    Il numero di frame da solo non basta: allo stop il simulatore scrive un frame in
-    piu', quindi una simulazione fermata puo' averne 37 o 38."""
+    """post_json/run_info_<job>.json: how the simulation stopped and how many frames
+    its cell_data has (change offline-dataset-failures-cell-cap, D4).
+      stop      "cell_cap" if the simulator wrote the cap message, otherwise "end"
+      n_frames  frames in the cell_data, which contains only the written frames (no padding)
+    The number of frames alone is not enough: at the stop the simulator writes one more
+    frame, so a stopped simulation can have 37 or 38."""
     stop = "end"
     try:
         with open(os.path.join(job_dir, "container_stdout.log"), errors="replace") as f:
@@ -90,14 +89,14 @@ def write_run_info(job_dir: str, job_name: str) -> None:
 
 
 def run_on_node(chunk_dir: str, jobs_root: str, job_name: str, prepare, run) -> bool:
-    """Una simulazione sul disco locale del nodo, come la selezione online
+    """One simulation on the local disk of the node, like the online selection
     (change offline-dataset-simulations, design D7).
 
-    La simulazione e il postprocess girano in jobs_root/<job>; sul disco
-    condiviso, in chunk_dir/jobs/<job>/, si copiano solo post_json/ (file per
-    simulazione e tempi) e, per ultimo, finished.ok. Una simulazione fallita
-    lascia solo la coda dei suoi log. La cartella sul nodo, con l'output grezzo,
-    si cancella subito, riuscita o no."""
+    The simulation and the postprocess run in jobs_root/<job>; on the shared
+    disk, in chunk_dir/jobs/<job>/, only post_json/ (per-simulation files and
+    times) and, last, finished.ok are copied. A failed simulation leaves only
+    the tail of its logs. The folder on the node, with the raw output, is
+    deleted at once, whether it succeeded or not."""
     local = os.path.join(jobs_root, job_name)
     shutil.rmtree(local, ignore_errors=True)
     try:
@@ -107,8 +106,8 @@ def run_on_node(chunk_dir: str, jobs_root: str, job_name: str, prepare, run) -> 
             if ok:
                 write_run_info(local, job_name)
         except Exception:
-            # Un'eccezione (es. nella preparazione) e' una simulazione fallita, non
-            # la caduta del worker: il traceback finisce fra i log trattenuti.
+            # An exception (e.g. in the preparation) is a failed simulation, not
+            # a crash of the worker: the traceback ends up among the kept logs.
             import traceback
             os.makedirs(local, exist_ok=True)
             with open(os.path.join(local, "finished.err"), "a") as f:
@@ -129,8 +128,8 @@ def run_on_node(chunk_dir: str, jobs_root: str, job_name: str, prepare, run) -> 
 
 def _run_sampling_task(chunk_dir: str, pool_path: str, container_sif: str,
                         python_tools_path: str, jobs_root: str):
-    """Simula E post-processa, come il ramo di estrazione: gli score del
-    filtraggio e il dataset leggono entrambi il cell_data del post_json."""
+    """Simulate AND post-process, like the extraction branch: the filtering scores
+    and the dataset both read the cell_data of the post_json."""
     import physiboss
 
     def run_one(task: "lpb.PoolTask") -> bool:
@@ -163,23 +162,23 @@ def _run_extraction_task(chunk_dir: str, pool_path: str, container_sif: str, pyt
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Local-pool chunk worker (eseguito dentro un job SLURM)")
-    parser.add_argument("--chunk-dir", required=True, help="Cartella del chunk (tasks.pickle + model_pool/ gia' presenti)")
+    parser = argparse.ArgumentParser(description="Local-pool chunk worker (run inside a SLURM job)")
+    parser.add_argument("--chunk-dir", required=True, help="Chunk folder (tasks.pickle + model_pool/ already present)")
     parser.add_argument("--pipeline", required=True, choices=["sampling", "extraction"])
     parser.add_argument("--container-sif", required=True)
     parser.add_argument("--python-tools-path", default=None,
-                         help="Richiesto da entrambe le pipeline: postprocess.py gira sul nodo, "
-                              "sia per l'estrazione sia per il sampling (le run riusate come "
-                              "simulazioni 1-215 del dataset)")
+                         help="Required by both pipelines: postprocess.py runs on the node, "
+                              "both for the extraction and for the sampling (the runs reused as "
+                              "simulations 1-215 of the dataset)")
     parser.add_argument("--jobs-root", required=True,
-                        help="Cartella sul disco LOCALE del nodo dove girano le simulazioni "
-                             "(design D7); il pool script la cancella a fine chunk")
-    parser.add_argument("--workers", type=int, default=None, help="Override esplicito; default: calcolato da SLURM_CPUS_PER_TASK")
+                        help="Folder on the LOCAL disk of the node where the simulations run "
+                             "(design D7); the pool script deletes it at the end of the chunk")
+    parser.add_argument("--workers", type=int, default=None, help="Explicit override; default: computed from SLURM_CPUS_PER_TASK")
     parser.add_argument("--max-retries", type=int, default=1)
     args = parser.parse_args()
 
     if not args.python_tools_path:
-        parser.error("--python-tools-path e' richiesto (postprocess.py, entrambe le pipeline)")
+        parser.error("--python-tools-path is required (postprocess.py, both pipelines)")
 
     with open(os.path.join(args.chunk_dir, "tasks.pickle"), "rb") as f:
         raw_tasks = pickle.load(f)
@@ -195,9 +194,9 @@ def main():
                                         args.jobs_root)
     os.makedirs(args.jobs_root, exist_ok=True)
 
-    # Forza omp_num_threads=1 per simulazione (i sim_params gia' pickled dal
-    # client dovrebbero averlo, ma non ci si affida solo a quello): il
-    # calcolo dei worker qui sotto assume 1 thread/simulazione.
+    # Force omp_num_threads=1 per simulation (the sim_params already pickled by the
+    # client should have it, but we do not rely only on that): the
+    # worker computation below assumes 1 thread/simulation.
     workers = lpb.compute_workers(omp_threads=1, workers_arg=args.workers)
     print(f"[chunk_worker] pipeline={args.pipeline} chunk_dir={args.chunk_dir} "
           f"n_tasks={len(tasks)} workers={workers}")
@@ -213,11 +212,11 @@ def main():
     with open(summary_path, "w") as f:
         json.dump({"completed": result.completed, "failed": result.failed}, f)
 
-    print(f"[chunk_worker] done: {len(result.completed)} completati, {len(result.failed)} falliti")
-    # Il chunk e' considerato "eseguito" anche con qualche fallimento
-    # permanente per-task (gia' ritentati max_retries volte): e' il client,
-    # confrontando i marker con il totale atteso, a decidere se
-    # risottomettere l'intero chunk oppure accettare i fallimenti residui.
+    print(f"[chunk_worker] done: {len(result.completed)} completed, {len(result.failed)} failed")
+    # The chunk is considered "executed" even with some permanent per-task
+    # failure (already retried max_retries times): it is the client,
+    # comparing the markers with the expected total, that decides whether
+    # to resubmit the whole chunk or to accept the remaining failures.
     return 0
 
 

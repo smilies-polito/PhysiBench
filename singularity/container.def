@@ -1,21 +1,21 @@
-# Build riproducibile (2026-11-14), come hpc_setup_helper/remote_container.def:
-#  1. immagine base fissata per DIGEST: ubuntu:22.04 = jammy-20261020, il tag in
-#     vigore dal 29/10 al 12/11/2026, quindi alla build del 06/11/2026;
-#  2. archivio Ubuntu congelato con snapshot.ubuntu.com all'istante
-#     20261106T150000Z (la build del 06/11 e' delle 16:09 UTC);
-#  3. ambiente conda esatto (lock/conda-explicit.txt, URL e build di ogni
-#     pacchetto) e pacchetti pip con versioni esatte (lock/pip.txt).
-# I lock sono letti dal container.sif del 06/11/2026. A fine build pacchetti di
-# sistema, conda, pip e libMaBoSS vengono confrontati con i lock: se differiscono
-# la build fallisce.
+# Reproducible build (2026-11-14), like hpc_setup_helper/remote_container.def:
+#  1. base image pinned by DIGEST: ubuntu:22.04 = jammy-20261020, the tag in
+#     force from 29/10 to 12/11/2026, hence at the build of 06/11/2026;
+#  2. Ubuntu archive frozen with snapshot.ubuntu.com at the instant
+#     20261106T150000Z (the build of 06/11 is from 16:09 UTC);
+#  3. exact conda environment (lock/conda-explicit.txt, URL and build of each
+#     package) and pip packages with exact versions (lock/pip.txt).
+# The locks are read from the container.sif of 06/11/2026. At the end of the build, system
+# packages, conda, pip and libMaBoSS are compared with the locks: if they differ
+# the build fails.
 Bootstrap: docker
 From: ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11
 
 %setup
-    # Lo snapshot si raggiunge solo in https, ma l'immagine base non ha i
-    # certificati. Sull'host (che li ha) si scaricano dallo snapshot i 3
-    # pacchetti TLS alle versioni del lock, controllati con sha256; %post li
-    # installa prima di usare apt.
+    # The snapshot can be reached only over https, but the base image has no
+    # certificates. On the host (which has them) the 3 TLS packages are downloaded
+    # from the snapshot at the lock versions, checked with sha256; %post installs them
+    # before using apt.
     mkdir -p "${SINGULARITY_ROOTFS}/opt/bootstrap-debs"
     while read -r h p; do
         f="${SINGULARITY_ROOTFS}/opt/bootstrap-debs/$(basename "$p")"
@@ -46,17 +46,17 @@ From: ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb
 
 %environment
 	export PROMPT_COMMAND='source /opt/mamba/init.bash; unset PROMPT_COMMAND'
-	# Usa la libstdc++ dell'env conda (ha CXXABI_1.3.15 richiesto da scipy/torch);
-	# quella di sistema (ubuntu 22.04) e' troppo vecchia.
+	# Use the libstdc++ of the conda env (it has CXXABI_1.3.15 required by scipy/torch);
+	# the system one (ubuntu 22.04) is too old.
 	export LD_LIBRARY_PATH=/opt/mamba/envs/PhysiBench/lib:$LD_LIBRARY_PATH
 
 %post
     export TZ=America/Los_Angeles
-    # Certificati (vedi %setup), poi archivio Ubuntu congelato (vedi l'intestazione).
-    # (in %post /tmp e' quella dell'host, quindi i .deb stanno in /opt)
+    # Certificates (see %setup), then the frozen Ubuntu archive (see the header).
+    # (in %post /tmp is the host one, so the .deb files are in /opt)
     dpkg -i /opt/bootstrap-debs/*.deb && rm -rf /opt/bootstrap-debs
-    # sources.list riscritto per intero: SOLO lo snapshot, nessun archivio vivo.
-    # (L'opzione [snapshot=...] di apt 2.4 interroga anche l'archivio vivo.)
+    # sources.list rewritten entirely: ONLY the snapshot, no live archive.
+    # (The [snapshot=...] option of apt 2.4 also queries the live archive.)
     SNAP=https://snapshot.ubuntu.com/ubuntu/20261106T150000Z
     printf 'deb %s %s main restricted universe multiverse\n' $SNAP jammy $SNAP jammy-updates $SNAP jammy-backports $SNAP jammy-security > /etc/apt/sources.list
     apt update
@@ -74,20 +74,20 @@ From: ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb
     apt install -y graphviz
 
     # Build physicell
-    # "make PhysiBench" e' il passo che CONFIGURA il progetto: copia
-    # custom_modules, main.cpp, il Makefile del progetto (che imposta
-    # PROGRAM_NAME) e i suoi config nella root di PhysiCell. Senza, "make"
-    # compila il sample project di default (heterogeneity) e il container
-    # non contiene affatto PhysiBench.
+    # "make PhysiBench" is the step that CONFIGURES the project: it copies
+    # custom_modules, main.cpp, the project Makefile (which sets
+    # PROGRAM_NAME) and its configs into the PhysiCell root. Without it, "make"
+    # compiles the default sample project (heterogeneity) and the container
+    # does not contain PhysiBench at all.
     cd /bin/PhysiCell && make PhysiBench && make clean && make
-    # Verifica che sia stato compilato il progetto giusto. Il Makefile di
-    # PhysiBench imposta PROGRAM_NAME := project, che e' il binario che la
-    # pipeline invoca (BIN_NAME in physiboss.py, ./project negli script HPC).
-    # Senza "make PhysiBench" il build produce invece ./heterogeneity, e la
-    # differenza si scoprirebbe solo a simulazioni gia' lanciate.
+    # Check that the right project was compiled. The PhysiBench Makefile
+    # sets PROGRAM_NAME := project, which is the binary that the pipeline invokes
+    # (BIN_NAME in physiboss.py, ./project in the HPC scripts).
+    # Without "make PhysiBench" the build produces ./heterogeneity instead, and the
+    # difference would be found only when the simulations are already launched.
     cd /bin/PhysiCell && test -x ./project || { echo "FATAL: PhysiBench not configured -- './project' missing (built the wrong sample project?)"; exit 1; }
-    # Verifica dei pacchetti di sistema e di libMaBoSS (conda e pip si verificano
-    # in post.bash, dopo la creazione dell'ambiente).
+    # Check of the system packages and of libMaBoSS (conda and pip are checked
+    # in post.bash, after the environment is created).
     dpkg-query -W -f='${Package} ${Version}\n' | LC_ALL=C sort > /tmp/dpkg.now
     diff /opt/physibench_lock/dpkg.txt /tmp/dpkg.now || { echo "FATAL: system packages differ from lock/dpkg.txt"; exit 1; }
     cd /bin/PhysiCell && sha256sum -c /opt/physibench_lock/libmaboss.sha256 || { echo "FATAL: libMaBoSS differs from lock/libmaboss.sha256"; exit 1; }

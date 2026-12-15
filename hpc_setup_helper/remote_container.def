@@ -1,29 +1,29 @@
-# ubuntu:22.04 come singularity/container.def, NON 20.04: setup_libmaboss.py
-# scarica libMaBoSS gia' compilato (v2.5.6 linux64), costruito con GCC >= 11.
-# Su 20.04 (GCC 9) il link fallisce con "undefined reference to
-# std::__throw_bad_array_new_length", simbolo introdotto in libstdc++ 11.
-# Le due immagini devono stare sulla stessa base, altrimenti compilano -- o non
-# compilano -- in modo diverso.
+# ubuntu:22.04 like singularity/container.def, NOT 20.04: setup_libmaboss.py
+# downloads the precompiled libMaBoSS (v2.5.6 linux64), built with GCC >= 11.
+# On 20.04 (GCC 9) the link fails with "undefined reference to
+# std::__throw_bad_array_new_length", a symbol introduced in libstdc++ 11.
+# The two images must use the same base, otherwise they compile -- or fail to
+# compile -- in different ways.
 #
-# Build riproducibile (2026-11-14). Tre blocchi, tutti verificati a fine %post:
-#  1. immagine base fissata per DIGEST: e' ubuntu:22.04 = jammy-20261020, il tag
-#     in vigore dal 29/10 al 12/11/2026, quindi alla build del 10/11/2026 usata
-#     per la campagna di livello 1;
-#  2. archivio Ubuntu congelato: sources.list punta solo a snapshot.ubuntu.com
-#     all'istante 20261110T120000Z: apt installa le stesse versioni
-#     di allora, gcc-11 11.4.0-1ubuntu1~22.04.3, libc6 2.35-0ubuntu3.15, ecc.;
-#  3. pip con versioni esatte (lock/pip.txt).
-# lock/dpkg.txt e lock/pip.txt sono gli elenchi letti dal container del 10/11
-# (sha256 container.sif ea0babc707a1c964...), lock/libmaboss.sha256 gli hash di
-# libMaBoSS v2.5.6. Se la build produce anche un solo pacchetto diverso, fallisce.
+# Reproducible build (2026-11-14). Three blocks, all verified at the end of %post:
+#  1. base image pinned by DIGEST: it is ubuntu:22.04 = jammy-20261020, the tag
+#     in force from 29/10 to 12/11/2026, hence the one used at the build of 10/11/2026
+#     for the level 1 campaign;
+#  2. frozen Ubuntu archive: sources.list points only to snapshot.ubuntu.com
+#     at the instant 20261110T120000Z: apt installs the same versions
+#     as at that time, gcc-11 11.4.0-1ubuntu1~22.04.3, libc6 2.35-0ubuntu3.15, etc.;
+#  3. pip with exact versions (lock/pip.txt).
+# lock/dpkg.txt and lock/pip.txt are the lists read from the container of 10/11
+# (sha256 container.sif ea0babc707a1c964...), lock/libmaboss.sha256 the hashes of
+# libMaBoSS v2.5.6. If the build produces even a single different package, it fails.
 Bootstrap: docker
 From: ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11
 
 %setup
-    # Lo snapshot si raggiunge solo in https, ma l'immagine base non ha i
-    # certificati. Sull'host (che li ha) si scaricano dallo snapshot i 3
-    # pacchetti TLS alle versioni del lock, controllati con sha256; %post li
-    # installa prima di usare apt.
+    # The snapshot can be reached only over https, but the base image has no
+    # certificates. On the host (which has them) the 3 TLS packages are downloaded
+    # from the snapshot at the lock versions, checked with sha256; %post installs them
+    # before using apt.
     mkdir -p "${SINGULARITY_ROOTFS}/opt/bootstrap-debs"
     while read -r h p; do
         f="${SINGULARITY_ROOTFS}/opt/bootstrap-debs/$(basename "$p")"
@@ -41,11 +41,11 @@ From: ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb
 
 %post
     export TZ=America/Los_Angeles
-    # Certificati (vedi %setup), poi archivio Ubuntu congelato (vedi l'intestazione).
-    # (in %post /tmp e' quella dell'host, quindi i .deb stanno in /opt)
+    # Certificates (see %setup), then the frozen Ubuntu archive (see the header).
+    # (in %post /tmp is the host one, so the .deb files are in /opt)
     dpkg -i /opt/bootstrap-debs/*.deb && rm -rf /opt/bootstrap-debs
-    # sources.list riscritto per intero: SOLO lo snapshot, nessun archivio vivo.
-    # (L'opzione [snapshot=...] di apt 2.4 interroga anche l'archivio vivo.)
+    # sources.list rewritten entirely: ONLY the snapshot, no live archive.
+    # (The [snapshot=...] option of apt 2.4 also queries the live archive.)
     SNAP=https://snapshot.ubuntu.com/ubuntu/20261110T120000Z
     printf 'deb %s %s main restricted universe multiverse\n' $SNAP jammy $SNAP jammy-updates $SNAP jammy-backports $SNAP jammy-security > /etc/apt/sources.list
     apt update
@@ -62,38 +62,38 @@ From: ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb
     apt install -y graphviz
     apt install -y apt 
     apt install -y time
-    # postprocess.py (fase di estrazione) importa pctk, e viene lanciato con il
-    # python3 DI SISTEMA dentro questo container -- non con un env conda, che
-    # qui non esiste. Senza, ogni simulazione verrebbe calcolata e poi persa
-    # nel post-processing. numpy/pandas arrivano come dipendenze di pctk.
+    # postprocess.py (extraction phase) imports pctk, and it is launched with the
+    # SYSTEM python3 inside this container -- not with a conda env, which does not
+    # exist here. Without it, every simulation would be computed and then lost
+    # in post-processing. numpy/pandas come as dependencies of pctk.
     pip3 install --no-cache-dir -r /opt/physibench_lock/pip.txt
-    # "make PhysiBench" e' il passo che CONFIGURA il progetto: copia
-    # custom_modules, main.cpp e il Makefile del progetto (che imposta
-    # PROGRAM_NAME := project) nella root di PhysiCell. Senza, "make" compila
-    # il sample project di default e produce ./heterogeneity, mentre tutto --
-    # il %runscript qui sopra, local_pool_backend.run_isolated_simulation,
-    # gli script sbatch -- invoca ./project. Stesso fix gia' applicato a
-    # singularity/container.def: le due immagini devono compilare lo stesso
-    # binario, altrimenti l'HPC simula un modello diverso dal locale.
+    # "make PhysiBench" is the step that CONFIGURES the project: it copies
+    # custom_modules, main.cpp and the project Makefile (which sets
+    # PROGRAM_NAME := project) into the PhysiCell root. Without it, "make" compiles
+    # the default sample project and produces ./heterogeneity, while everything --
+    # the %runscript above, local_pool_backend.run_isolated_simulation,
+    # the sbatch scripts -- invokes ./project. Same fix already applied to
+    # singularity/container.def: the two images must compile the same
+    # binary, otherwise the HPC simulates a different model from the local one.
     cd /opt/PhysiCell && make PhysiBench && make clean && make
-    # Verifica esplicita: la differenza si scoprirebbe altrimenti solo a
-    # simulazioni gia' lanciate, e su un container gia' distribuito.
+    # Explicit check: otherwise the difference would be found only when the
+    # simulations are already launched, and on a container already distributed.
     cd /opt/PhysiCell && test -x ./project || { echo "FATAL: PhysiBench not configured -- './project' missing (built the wrong sample project?)"; exit 1; }
-    # Verifica della build riproducibile: pacchetti di sistema, pacchetti pip e
-    # libMaBoSS devono essere identici ai lock, altrimenti la build fallisce.
+    # Check of the reproducible build: system packages, pip packages and
+    # libMaBoSS must be identical to the locks, otherwise the build fails.
     dpkg-query -W -f='${Package} ${Version}\n' | LC_ALL=C sort > /tmp/dpkg.now
     diff /opt/physibench_lock/dpkg.txt /tmp/dpkg.now || { echo "FATAL: system packages differ from lock/dpkg.txt"; exit 1; }
     pip3 freeze | LC_ALL=C sort > /tmp/pip.now
     diff /opt/physibench_lock/pip.txt /tmp/pip.now || { echo "FATAL: pip packages differ from lock/pip.txt"; exit 1; }
     cd /opt/PhysiCell && sha256sum -c /opt/physibench_lock/libmaboss.sha256 || { echo "FATAL: libMaBoSS differs from lock/libmaboss.sha256"; exit 1; }
     rm -f /tmp/dpkg.now /tmp/pip.now
-    # I symlink servono al RUN: la job dir viene bind-montata su /mounted, e
-    # PhysiCell ci trova dentro il proprio config/output. Ma cancellano anche
-    # la sorgente da cui prepare_isolated_job COSTRUISCE ogni job dir: al
-    # momento della preparazione /mounted non e' montato e il symlink e' rotto.
-    # Il template va quindi conservato altrove nell'immagine.
-    # physiboss.py lo cerca qui (o dove indica PHYSIBENCH_CONFIG_TEMPLATE), e
-    # la sua presenza e' cio' che distingue questo container da quello locale.
+    # The symlinks are needed at RUN time: the job dir is bind-mounted on /mounted, and
+    # PhysiCell finds its own config/output there. But they also delete
+    # the source from which prepare_isolated_job BUILDS each job dir: at
+    # preparation time /mounted is not mounted and the symlink is broken.
+    # The template must therefore be kept elsewhere in the image.
+    # physiboss.py looks for it here (or where PHYSIBENCH_CONFIG_TEMPLATE points), and
+    # its presence is what distinguishes this container from the local one.
     cp -r /opt/PhysiCell/config /opt/physibench_config_template
     rm -rf /opt/PhysiCell/config
     rm -rf /opt/PhysiCell/output

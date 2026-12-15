@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Regola `initial_conditions`: estrae le cinque condizioni iniziali condivise da
-INITIAL_CONDITIONS_SEED e le scrive in initial_conditions.json (change
-offline-dataset-simulations, design D1). Il seed arriva dalla regola, che lo legge
-dal config senza default."""
+"""Rule `initial_conditions`: draws the five shared initial conditions from
+INITIAL_CONDITIONS_SEED and writes them to initial_conditions.json (change
+offline-dataset-simulations, design D1). The seed comes from the rule, which reads it
+from the config without a default."""
 import argparse
 
 from initial_positions import draw_initial_conditions, save_initial_conditions

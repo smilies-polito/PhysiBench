@@ -37,9 +37,9 @@ import variance_decomposition as vd
 
 def export_file(job):
     """(model, store file, simulations, files written) of one store file."""
-    model, model_dir, name = job
+    model, model_dir, work_model_dir, name = job
     data_dir = os.path.join(model_dir, "data")
-    path = os.path.join(ostore.dataset_store_dir(model_dir), name + ostore.STORE_SUFFIX)
+    path = os.path.join(ostore.dataset_store_dir(work_model_dir), name + ostore.STORE_SUFFIX)
     n_sims = n_files = 0
     with gzip.open(path, "rt", encoding="utf-8") as f:
         for line in f:
@@ -51,6 +51,9 @@ def export_file(job):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset-root", required=True, help="Dataset release folder (one folder per model)")
+    ap.add_argument("--work-dir", default=None,
+                    help="Working folder of the extraction (config extraction_work_dir), holding "
+                         "<work>/<model>/data/store; default: the dataset release folder")
     ap.add_argument("--model-selection", required=True, help="model_selection.json: the dataset models")
     ap.add_argument("--initial-conditions", required=True, help="initial_conditions.json (n_conditions)")
     ap.add_argument("--n-contexts", type=int, required=True)
@@ -75,12 +78,13 @@ def main(argv=None):
     jobs, skipped = [], {}
     for m in models:
         model_dir = os.path.join(args.dataset_root, m)
-        complete, n, names = vd.completeness(m, ostore.dataset_store_dir(model_dir), grid)
+        work_model_dir = os.path.join(args.work_dir or args.dataset_root, m)
+        complete, n, names = vd.completeness(m, ostore.dataset_store_dir(work_model_dir), grid)
         if not complete:
             skipped[m] = n
             print(f"[export] SKIP {m}: incomplete, {n:,} of {len(grid):,} simulations", flush=True)
             continue
-        jobs += [(m, model_dir, name) for name in names]
+        jobs += [(m, model_dir, work_model_dir, name) for name in names]
     print(f"[export] {len(models) - len(skipped)} complete models, {len(jobs)} store files, "
           f"{args.workers} workers", flush=True)
 

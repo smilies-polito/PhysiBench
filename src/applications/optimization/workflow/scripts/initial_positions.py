@@ -15,9 +15,9 @@ import sys
 #            type="circle" or "square",
 #            center=(x, y),
 #            density=0.1,
-#            cell_type=0, # Sempre 0, non abbiamo mai implementato multipli booleani
-#            mode="sparse" or "contour" # dense non usato
-#            length=50.0 # raggio del cerchio o lato del quadrato
+#            cell_type=0, # Always 0, we never implemented multiple booleans
+#            mode="sparse" or "contour" # dense not used
+#            length=50.0 # radius of the circle or side of the square
 #        )
 #############################################################
 
@@ -35,11 +35,11 @@ Y_MIN = -100
 @dataclass
 class InitialPosition:
     type: str #circle or square
-    center: Tuple[float, float] #Diagonale superiore sinistra
+    center: Tuple[float, float] #Upper left corner
     density: float = 0.1
-    cell_type: int = 0 #Se vogliamo usare + booleani 
+    cell_type: int = 0 #If we want to use more than one boolean 
     mode: str = "sparse" #dense, sparse, contour
-    length: float = 0.0 #Lato del quadrato o raggio del cerchio
+    length: float = 0.0 #Side of the square or radius of the circle
     seed: Optional[int] = None
 
     def stick_to_limits(self):
@@ -198,7 +198,7 @@ def fill_square(
 
     possible_cells: List[Cell] = []
 
-    # --- Costruzione della griglia regolare (possible_cells) ---
+    # --- Construction of the regular grid (possible_cells) ---
     x = x_min
     while x <= x_max:
         y = y_min
@@ -211,7 +211,7 @@ def fill_square(
 
     cells: List[Cell] = []
 
-    # --- Riempimento in base al mode ---
+    # --- Filling according to the mode ---
 
     if mode == "sparse" or mode == "dense":
         if density == 1:
@@ -229,7 +229,7 @@ def fill_square(
         y_max = max(cell[1] for cell in possible_cells)
         for cell in possible_cells:
             x, y, _, _ = cell
-            # Se il punto è vicino a uno dei 4 bordi
+            # If the point is close to one of the 4 borders
             if x == x_min or x == x_max or y == y_min or y == y_max:
                 cells.append(cell)
 

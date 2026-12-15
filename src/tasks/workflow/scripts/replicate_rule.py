@@ -1,26 +1,26 @@
 """
 replicate_rule.py
 -----------------
-Ripetizioni dei candidati del clustering di livello 1 (change
-level1-campaign-hoad-capped, spec replicate-count). SOLO libreria standard: gira
-sul nodo HPC con il python3 di sistema, dove numpy non e' garantito.
+Replicates of the level 1 clustering candidates (change
+level1-campaign-hoad-capped, spec replicate-count). Standard library ONLY: it runs
+on the HPC node with the system python3, where numpy is not guaranteed.
 
-Notazione (spec):
-  N_{r,p,t}  cellule vive, ripetizione r, protocollo p = 1..48, frame t = 0..36
+Notation (spec):
+  N_{r,p,t}  live cells, replicate r, protocol p = 1..48, frame t = 0..36
   z_{r,p,t}  = ln((N_{r,p,t} + 1) / (N_{p,0} + 1)),  t = 1..36  -> 1728 valori
   S2_n       = (1/1728) sum_{p,t} (1/(n-1)) sum_r (z_{r,p,t} - zbar_{p,t})^2
   SE_n^2     = ((n-1)/n) sum_i (S2_(-i) - mean_i S2_(-i))^2      (jackknife)
-  d_n        = z * SE_n / S2_n,  d_n = 0 se S2_n = 0
-Regola di Hoad, Robinson e Davies (2007) con l'errore jackknife, a BLOCCHI di 2
-ripetizioni (decisione dell'utente del 2026-11-10): primo controllo a 4 (con 2
-il jackknife non esiste: ogni stima leave-one-out poggerebbe su una sola
-ripetizione); alla prima n con d_n <= e si segna N = n; conferma con un blocco
-(look-ahead 2): se d_{N+2} <= e ci si ferma, altrimenti si torna a cercare;
-tetto a 15 ripetizioni (ultimo blocco di 1): chi ci arriva si ferma con il flag
-cap_reached e resta nel clustering. Prima di 54698d3 la regola era n0 = 10,
-L = 5, nessun tetto (change 2026-11-09-two-level-signature-clustering).
-Filtro zeri: dopo il primo blocco, se la media delle 2 ripetizioni ha 0 cellule
-vive in almeno il 70% delle 1728 celle, il candidato esce (zero_signature).
+  d_n        = z * SE_n / S2_n,  d_n = 0 if S2_n = 0
+Rule of Hoad, Robinson and Davies (2007) with the jackknife error, in BLOCKS of 2
+replicates (user decision of 2026-11-10): first check at 4 (with 2
+the jackknife does not exist: each leave-one-out estimate would rest on a single
+replicate); at the first n with d_n <= e, N = n is marked; confirmation with one block
+(look-ahead 2): if d_{N+2} <= e it stops, otherwise it goes back to searching;
+cap at 15 replicates (last block of 1): a candidate that reaches it stops with the flag
+cap_reached and stays in the clustering. Before 54698d3 the rule was n0 = 10,
+L = 5, no cap (change 2026-11-09-two-level-signature-clustering).
+Zero filter: after the first block, if the mean of the 2 replicates has 0 live cells
+in at least 70% of the 1728 cells, the candidate leaves (zero_signature).
 """
 
 import hashlib
@@ -29,25 +29,25 @@ import math
 N_PROTOCOLS = 48
 N_FRAMES = 37                 # t = 0..36 (max_time 2160, save_interval 60)
 
-# PhysiCell legge <random_seed type="int"> con pugixml as_int(), che oltre INT_MAX
-# satura a 2147483647 (BioFVM/pugixml.cpp:4411): con seed fino a 2^32 - 1 circa
-# meta' delle ripetizioni della run del 2026-11-07 aveva lo stesso seed. Il seed
-# deve stare in [0, SEED_MAX].
+# PhysiCell reads <random_seed type="int"> with pugixml as_int(), which above INT_MAX
+# saturates at 2147483647 (BioFVM/pugixml.cpp:4411): with seeds up to 2^32 - 1 about
+# half of the replicates of the 2026-11-07 run had the same seed. The seed
+# must be in [0, SEED_MAX].
 SEED_MAX = 2 ** 31 - 1
 
 
 def replicate_seed(replicate_seed_base, candidate_id, r):
-    """Seed della ripetizione r (1-based) del candidato: funzione fissa, non dipende dall'ordine.
+    """Seed of replicate r (1-based) of the candidate: fixed function, independent of the order.
 
-    sha256 troncato a 32 bit e poi a 31 (maschera del bit alto): i seed che erano gia'
-    <= SEED_MAX non cambiano.
+    sha256 truncated to 32 bits and then to 31 (mask of the high bit): seeds that were already
+    <= SEED_MAX do not change.
     """
     text = f"{replicate_seed_base}:{candidate_id}:{r}"
     return int(hashlib.sha256(text.encode()).hexdigest()[:8], 16) & SEED_MAX
 
 
 def candidate_seeds(replicate_seed_base, candidate_id, n_replicates):
-    """Seed delle ripetizioni 1..n_replicates (il tetto) del candidato; errore se due coincidono (probabilita' ~1e-9 per candidato)."""
+    """Seeds of replicates 1..n_replicates (the cap) of the candidate; error if two coincide (probability ~1e-9 per candidate)."""
     seeds = [replicate_seed(replicate_seed_base, candidate_id, r) for r in range(1, n_replicates + 1)]
     if len(set(seeds)) != len(seeds):
         raise ValueError(f"{candidate_id}: replicate seeds not distinct: {seeds}")
@@ -55,14 +55,14 @@ def candidate_seeds(replicate_seed_base, candidate_id, n_replicates):
 
 
 def check_seed(seed):
-    """Errore se il seed non sta in [0, SEED_MAX] (il simulatore lo saturerebbe senza avvisare)."""
+    """Error if the seed is not in [0, SEED_MAX] (the simulator would saturate it without warning)."""
     if isinstance(seed, bool) or int(seed) != seed or not 0 <= int(seed) <= SEED_MAX:
         raise ValueError(f"random_seed {seed!r} outside [0, {SEED_MAX}]")
     return int(seed)
 
 
 def signature(counts):
-    """counts[p][t] cellule vive (48 x 37) -> z (1728 valori), N_{p,0} = counts[p][0]."""
+    """counts[p][t] live cells (48 x 37) -> z (1728 values), N_{p,0} = counts[p][0]."""
     if len(counts) != N_PROTOCOLS:
         raise ValueError(f"expected {N_PROTOCOLS} protocols, got {len(counts)}")
     z = []
@@ -75,7 +75,7 @@ def signature(counts):
 
 
 def noise_and_se(rows):
-    """(S2_n, SE_n) per le righe z (n >= 3: il leave-one-out ha bisogno di n - 1 >= 2)."""
+    """(S2_n, SE_n) for the z rows (n >= 3: the leave-one-out needs n - 1 >= 2)."""
     n = len(rows)
     if n < 3:
         raise ValueError("jackknife needs at least 3 replicates")
@@ -101,11 +101,11 @@ def noise_and_se(rows):
 
 
 class HoadRule:
-    """Regola a blocchi con tetto. Persistibile con to_dict/from_dict.
+    """Block rule with a cap. Can be persisted with to_dict/from_dict.
 
-    Va chiamata con update(rows) solo quando le ripetizioni 1..next_n() sono tutte
-    complete. phase: "search" (si cerca la prima n con d_n <= e), "lookahead" (N
-    segnato, si attende il blocco di conferma), "done".
+    It must be called with update(rows) only when replicates 1..next_n() are all
+    complete. phase: "search" (looking for the first n with d_n <= e), "lookahead" (N
+    marked, waiting for the confirmation block), "done".
     """
 
     def __init__(self, e=0.10, z=1.96, first_check=4, block=2, lookahead=2, cap=15):
@@ -119,7 +119,7 @@ class HoadRule:
         self.phase = "search"
         self.N = None
         self.cap_reached = False
-        self.d = {}            # n -> d_n (solo a fine blocco, n >= first_check)
+        self.d = {}            # n -> d_n (only at the end of a block, n >= first_check)
         self.s2 = {}           # n -> S2_n
 
     def params(self):
@@ -127,11 +127,11 @@ class HoadRule:
                 "lookahead": self.lookahead, "cap": self.cap}
 
     def next_n(self):
-        """Numero di ripetizioni a cui arriva il prossimo blocco (0 se la regola e' ferma)."""
+        """Number of replicates the next block reaches (0 if the rule has stopped)."""
         return 0 if self.phase == "done" else min(self.n + self.block, self.cap)
 
     def update(self, rows):
-        """Chiamata a fine blocco (len(rows) == next_n()). Ritorna True se serve un altro blocco."""
+        """Called at the end of a block (len(rows) == next_n()). Returns True if another block is needed."""
         if self.phase == "done":
             raise RuntimeError("rule already stopped")
         n = len(rows)
@@ -145,12 +145,12 @@ class HoadRule:
             if self.phase == "search":
                 if dn <= self.e:
                     self.N, self.phase = n, "lookahead"
-            elif dn > self.e:                                  # conferma fallita
+            elif dn > self.e:                                  # confirmation failed
                 self.N, self.phase = None, "search"
-            elif n - self.N >= self.lookahead:                 # conferma riuscita
+            elif n - self.N >= self.lookahead:                 # confirmation succeeded
                 self.phase = "done"
                 return False
-        if n >= self.cap:                                      # tetto senza conferma
+        if n >= self.cap:                                      # cap reached without confirmation
             self.phase, self.N, self.cap_reached = "done", None, True
             return False
         return True
@@ -169,8 +169,8 @@ class HoadRule:
 
 
 def run_rule(rows, **params):
-    """Rigioca la regola su ripetizioni gia' note (pilota). Ritorna la regola ferma, o None se le
-    righe non bastano ad arrivare a una decisione."""
+    """Replays the rule on already known replicates (pilot). Returns the stopped rule, or None if the
+    rows are not enough to reach a decision."""
     rule = HoadRule(**params)
     while rule.phase != "done":
         n = rule.next_n()
@@ -184,8 +184,8 @@ ZERO_FRACTION = 0.70
 
 
 def zero_fraction(replicate_counts):
-    """Frazione delle 1728 celle (p, t = 1..36) con 0 cellule vive in TUTTE le ripetizioni date
-    (cioe' media 0). replicate_counts: lista di matrici counts[p][t] (48 x 37)."""
+    """Fraction of the 1728 cells (p, t = 1..36) with 0 live cells in ALL the given replicates
+    (that is, mean 0). replicate_counts: list of counts[p][t] matrices (48 x 37)."""
     zeros = 0
     for p in range(N_PROTOCOLS):
         for t in range(1, N_FRAMES):
@@ -195,24 +195,24 @@ def zero_fraction(replicate_counts):
 
 
 # ---------------------------------------------------------------------------
-# Esito di una simulazione (spec replicate-count, "A candidate with any failed
-# simulation is discarded"). Si guarda l'output GREZZO e il file dei conteggi
-# scritto da PhysiCell (output/live_counts.txt, interruttore write_live_counts),
-# senza postprocess.py: postprocess riempie i frame mancanti ripetendo l'ultimo,
-# quindi dal post_json una simulazione fermata prima sembrerebbe completa.
+# Outcome of a simulation (spec replicate-count, "A candidate with any failed
+# simulation is discarded"). We look at the RAW output and at the counts file
+# written by PhysiCell (output/live_counts.txt, switch write_live_counts),
+# without postprocess.py: postprocess fills the missing frames by repeating the last one,
+# so from the post_json a simulation stopped early would look complete.
 #
-#   environment  il binario non e' partito (nessun "Using config file", la
-#                prima riga che PhysiCell stampa: PhysiCell_settings.cpp:86),
-#                o il post-processing non ha prodotto il file: si rilancia,
-#                non conta come fallimento del modello
-#   failed       cell_cap (main.cpp: oltre MAX_ALIVE_CELLS esce dal ciclo e
-#                stampa l'avviso), error (codice d'uscita != 0),
-#                early_termination (meno frame del previsto, senza il marker
-#                di estinzione o con un file dei conteggi incoerente)
-#   ok           37 frame, oppure fermata dal marker di estinzione
-#                (interruttore stop_on_extinction, change
-#                clustering-live-counts-early-stop) con l'ultimo frame a 0 vive:
-#                i frame mancanti valgono 0, esattamente (da 0 vive non si torna)
+#   environment  the binary did not start (no "Using config file", the
+#                first line PhysiCell prints: PhysiCell_settings.cpp:86),
+#                or the post-processing did not produce the file: it is rerun,
+#                it does not count as a failure of the model
+#   failed       cell_cap (main.cpp: above MAX_ALIVE_CELLS it leaves the loop and
+#                prints the warning), error (exit code != 0),
+#                early_termination (fewer frames than expected, without the extinction
+#                marker or with an inconsistent counts file)
+#   ok           37 frames, or stopped by the extinction marker
+#                (switch stop_on_extinction, change
+#                clustering-live-counts-early-stop) with the last frame at 0 live:
+#                the missing frames are 0, exactly (from 0 live there is no return)
 # ---------------------------------------------------------------------------
 
 import os as _os
@@ -246,10 +246,10 @@ def _stdout(job_dir):
 
 
 def read_live_counts(output_dir):
-    """Conteggi delle vive per frame da output/live_counts.txt ("indice tempo vive" per riga).
+    """Live counts per frame from output/live_counts.txt ("index time live" per line).
 
-    Solleva ValueError se il file manca, se una riga non e' leggibile o se gli
-    indici non vanno da 0 senza buchi."""
+    Raises ValueError if the file is missing, if a line is not readable or if the
+    indices do not run from 0 without gaps."""
     path = _os.path.join(output_dir, LIVE_COUNTS_FILE)
     try:
         with open(path) as f:
@@ -270,10 +270,10 @@ def read_live_counts(output_dir):
 
 
 def live_counts(job_dir, expected_frames=N_FRAMES):
-    """Cellule vive per frame (expected_frames valori) di una simulazione classificata ok.
+    """Live cells per frame (expected_frames values) of a simulation classified ok.
 
-    Completa con 0 i frame dopo l'estinzione: solo se c'e' il marker e l'ultimo
-    frame salvato ha 0 vive. Il file deve avere una riga per ogni frame su disco."""
+    Fills the frames after extinction with 0: only if the marker is present and the last
+    saved frame has 0 live. The file must have one line for every frame on disk."""
     output_dir = _os.path.join(job_dir, "output")
     counts = read_live_counts(output_dir)
     frames = count_raw_frames(output_dir)
@@ -287,7 +287,7 @@ def live_counts(job_dir, expected_frames=N_FRAMES):
 
 
 def classify_simulation(job_dir, exit_code, expected_frames=N_FRAMES):
-    """(esito, motivo) di una simulazione appena eseguita in job_dir."""
+    """(outcome, reason) of a simulation just run in job_dir."""
     stdout = _stdout(job_dir)
     if STARTED_MARKER not in stdout:
         return "environment", "simulator_not_started"
@@ -308,7 +308,7 @@ def classify_simulation(job_dir, exit_code, expected_frames=N_FRAMES):
 
 
 def alive_counts_from_post_json(post_json_dir, expected_frames=N_FRAMES):
-    """Cellule 'alive' per frame dal cell_data_*.json.gz di postprocess.py (stdlib: gzip + json)."""
+    """'alive' cells per frame from the cell_data_*.json.gz of postprocess.py (stdlib: gzip + json)."""
     import gzip
     import json
     files = [f for f in _os.listdir(post_json_dir) if f.startswith("cell_data_") and f.endswith(".json.gz")]

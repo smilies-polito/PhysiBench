@@ -94,7 +94,7 @@ for data_dir_n in models_list:
             for v in j.values():
                 cp = v["current_phase"]
 
-                # normalizza a lista di stringhe
+                # normalize to a list of strings
                 if isinstance(cp, str):
                     phases = [cp.lower()]
                 elif isinstance(cp, list):
@@ -102,7 +102,7 @@ for data_dir_n in models_list:
                 else:
                     phases = []
 
-                # conta match, ma se non ce n’è → 0
+                # count matches, but if there are none → 0
                 alive.append(phases.count("alive") if "alive" in phases else 0)
                 apoptotic.append(phases.count("apoptotic") if "apoptotic" in phases else 0)
                 necrotic.append(phases.count("necrotic") if "necrotic" in phases else 0)
@@ -130,17 +130,17 @@ for data_dir_n in models_list:
 
     CELL_DATA_DIR = os.path.join(DATA_DIR, "cell_data")
 
-    # prepara contenitori
+    # prepare containers
     unique_phases = set()
     phase_counts = Counter()
 
-    # prendi tutti i file .json.gz ordinati per step
+    # take all the .json.gz files sorted by step
     files = [f for f in os.listdir(CELL_DATA_DIR) if f.endswith(".json.gz")]
     files = sorted(files, key=lambda x: int(x.split('.')[0].split('_')[-1]))
 
-    print(f"Trovati {len(files)} file.")
+    print(f"Found {len(files)} files.")
 
-    # loop su tutti i file
+    # loop over all the files
     for file in files:
         with gzip.open(os.path.join(CELL_DATA_DIR, file), "rb") as f_unzipped:
             j = json.loads(f_unzipped.read().decode("utf-8"))
@@ -153,12 +153,12 @@ for data_dir_n in models_list:
                     unique_phases.add(cp)
                     phase_counts[cp] += 1
 
-    # stampa risultati
-    print("\n=== Valori unici di current_phase ===")
+    # print results
+    print("\n=== Unique values of current_phase ===")
     for p in sorted(unique_phases):
         print(p)
 
-    print("\n=== Conteggi totali ===")
+    print("\n=== Total counts ===")
     for p, c in phase_counts.most_common():
         print(f"{p}: {c}")
 

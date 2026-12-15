@@ -43,6 +43,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import physibench_palette as pal
 import numpy as np
 import pandas as pd
 
@@ -249,15 +250,15 @@ def figure(summary, pairs, out_dir):
         sel = pairs[pairs["family"] == fam]
         if len(sel) == 0:
             ax.text(x, 0.02, "one interface", rotation=90, ha="center", va="bottom",
-                    fontsize=8, color="#5f6b76", transform=ax.get_xaxis_transform())
+                    fontsize=8, color=pal.GREY_DARK, transform=ax.get_xaxis_transform())
             continue
         ax.boxplot([sel["distance"].to_numpy()], positions=[x], widths=0.55, showfliers=False,
-                   medianprops={"color": "#9aa3ad"}, boxprops={"color": "#5f6b76"},
-                   whiskerprops={"color": "#5f6b76"}, capprops={"color": "#5f6b76"})
+                   medianprops={"color": pal.GREY}, boxprops={"color": pal.GREY_DARK},
+                   whiskerprops={"color": pal.GREY_DARK}, capprops={"color": pal.GREY_DARK})
         k = np.sort(sel.loc[sel["both_kept"], "distance"].to_numpy())
         if len(k):
             off = np.linspace(-0.18, 0.18, len(k)) if len(k) > 1 else np.zeros(1)
-            ax.scatter(x + off, k, s=6, color="#257de0", zorder=3,
+            ax.scatter(x + off, k, s=6, color=pal.ACCENT, zorder=3,
                        label="pairs of kept interfaces" if x == 1 else None)
     ax.set_xticks(range(1, len(fams) + 1), [FAMILY_LABEL.get(f, f) for f in fams], rotation=35, ha="right")
     ax.set_ylabel("Distance between interfaces\n(48 phase-1 protocols)")

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Regola `extraction_contexts`: scrive extraction_contexts.json, la numerazione
-unica dei contesti (change offline-dataset-simulations, design D3).
+"""Rule `extraction_contexts`: writes extraction_contexts.json, the single numbering
+of the contexts (change offline-dataset-simulations, design D3).
 
-Il file dice max_time una volta in testa e, per ogni numero: riga del pool,
-frazioni (come le gestiamo noi), minuti (come li riceve PhysiCell) e bordi. I
-minuti vengono da stimulation_minutes con il max_time di get_defaults(), lo
-stesso da cui lo prendono offline ed estrazione."""
+The file states max_time once at the top and, for each number: pool row,
+fractions (as we handle them), minutes (as PhysiCell receives them) and borders. The
+minutes come from stimulation_minutes with the max_time of get_defaults(), the
+same one that offline and extraction use."""
 import argparse
 import json
 import os

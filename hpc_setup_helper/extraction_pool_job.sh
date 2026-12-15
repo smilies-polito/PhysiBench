@@ -1,27 +1,27 @@
 #!/bin/bash
-# Script di sottomissione per il backend "local-pool" della pipeline di
-# estrazione a griglia (data_extraction_hpc.py --backend local-pool).
+# Submission script for the "local-pool" backend of the pipeline of
+# grid extraction (data_extraction_hpc.py --backend local-pool).
 #
-# Stesso principio di sampling_pool_job.sh: un job = un CHUNK di
-# simulazioni (non una sola come in run_job_data_extraction.sh). Per ogni
-# simulazione il worker esegue lo stesso ciclo in due passi di
-# run_job_data_extraction.sh (simulazione, poi postprocess.py che produce
+# Same principle as sampling_pool_job.sh: one job = one CHUNK of
+# simulations (not a single one as in run_job_data_extraction.sh). For each
+# simulation the worker runs the same two-step cycle as
+# run_job_data_extraction.sh (simulation, then postprocess.py which produces
 # post_json/), via local_pool_backend.run_isolated_simulation_with_postprocess
-# -- serve quindi lo stesso PYTHON_TOOLS_PATH gia' configurato per
-# run_job_data_extraction.sh (deve contenere postprocess.py).
+# -- so the same PYTHON_TOOLS_PATH already configured for
+# run_job_data_extraction.sh is needed (it must contain postprocess.py).
 #
-# --cpus-per-task va scelto in base al tipo di nodo/partizione target: il
-# numero di worker si adatta comunque a runtime a quanto SLURM alloca
-# davvero (SLURM_CPUS_PER_TASK, vedi local_pool_backend.compute_workers).
+# --cpus-per-task must be chosen according to the target node/partition type: the
+# number of workers adapts at runtime to what SLURM actually allocates
+# (SLURM_CPUS_PER_TASK, see local_pool_backend.compute_workers).
 #
-# DA PERSONALIZZARE (come run_job_data_extraction.sh):
-#   - le #SBATCH sotto (partizione, cpus-per-task, mem, time)
-#   - "base", "container_sif", "python_tools_path" qui sotto
-#   - python_tools_path deve contenere SIA postprocess.py/postprocess_time.py
-#     (gia' richiesti da run_job_data_extraction.sh) SIA
+# TO CUSTOMISE (as in run_job_data_extraction.sh):
+#   - the #SBATCH lines below (partition, cpus-per-task, mem, time)
+#   - "base", "container_sif", "python_tools_path" below
+#   - python_tools_path must contain BOTH postprocess.py/postprocess_time.py
+#     (already required by run_job_data_extraction.sh) AND
 #     local_pool_backend.py/local_pool_chunk_worker.py/
-#     data_extraction_physiboss.py/initial_positions.py (nuovi, nessuno
-#     richiede numpy/scipy -- vedi local_pool_chunk_worker.py)
+#     data_extraction_physiboss.py/initial_positions.py (new, none of them
+#     needs numpy/scipy -- see local_pool_chunk_worker.py)
 
 #SBATCH --job-name=PhysiBench_extraction_pool
 #SBATCH --ntasks=1
@@ -34,42 +34,42 @@
 
 set -euo pipefail
 
-base="/home/CHANGE_ME/masera/meta_model_rick"       # come in run_job_data_extraction.sh
-# Container: la SANDBOX (cartella) se c'e', altrimenti il .sif. Sui nodi manca
-# squashfuse, e con il .sif apptainer converte TUTTA l'immagine in una sandbox
-# temporanea a ogni "apptainer exec" (due per simulazione): misurato il
-# 2026-11-07, ~5 s di simulazione contro ~25 min di attesa per simulazione.
-# La sandbox si costruisce una volta sola dal .sif:
+base="/home/CHANGE_ME/masera/meta_model_rick"       # as in run_job_data_extraction.sh
+# Container: the SANDBOX (folder) if present, otherwise the .sif. The nodes lack
+# squashfuse, and with the .sif apptainer converts the WHOLE image into a temporary
+# sandbox at every "apptainer exec" (two per simulation): measured on
+# 2026-11-07, ~5 s of simulation against ~25 min of waiting per simulation.
+# The sandbox is built only once from the .sif:
 #   apptainer build --sandbox ${base}/container_sandbox ${base}/container.sif
-# (stessa soluzione usata per il filtraggio offline, ~/repo/PhysyBench).
+# (same solution used for the offline filtering, ~/repo/PhysyBench).
 if [ -d "${base}/container_sandbox" ]; then
     container_sif="${base}/container_sandbox"
 else
     container_sif="${base}/container.sif"
 fi
-# Log del worker subito nel .out (senza buffer).
+# Worker log straight into the .out (unbuffered).
 export PYTHONUNBUFFERED=1
-# Solo i pacchetti Python del container, mai quelli di ~/.local (change interface-mutation-selection, D10).
+# Only the Python packages of the container, never those in ~/.local (change interface-mutation-selection, D10).
 export PYTHONNOUSERSITE=1
-# Se container.sif cambia, la sandbox va ricostruita (rm -rf container_sandbox e
-# di nuovo apptainer build): altrimenti girerebbe il simulatore vecchio. Il log
-# del job stampa quale container e' stato usato.
-python_tools_path="${base}/tools"                    # stesso path di PYTHON_TOOLS_PATH in run_job_data_extraction.sh
-# Template di config da cui prepare_isolated_job costruisce ogni job dir.
-# Nel container /opt/PhysiCell/config e' un symlink a /mounted/config, che
-# esiste solo DURANTE la simulazione: non puo' fare da sorgente. Le immagini
-# costruite dopo il fix lo hanno anche in /opt/physibench_config_template;
-# questa variabile permette di aggiornarlo senza ricostruire il container.
+# If container.sif changes, the sandbox must be rebuilt (rm -rf container_sandbox and
+# apptainer build again): otherwise the old simulator would run. The log
+# of the job prints which container was used.
+python_tools_path="${base}/tools"                    # same path as PYTHON_TOOLS_PATH in run_job_data_extraction.sh
+# Config template from which prepare_isolated_job builds each job dir.
+# In the container /opt/PhysiCell/config is a symlink to /mounted/config, which
+# exists only DURING the simulation: it cannot be the source. Images
+# built after the fix also have it in /opt/physibench_config_template;
+# this variable allows updating it without rebuilding the container.
 export PHYSIBENCH_CONFIG_TEMPLATE="${base}/config_template"
 
 chunk_name="${1:?Usage: extraction_pool_job.sh <chunk_name>}"
 job_path="${base}/jobs/${chunk_name}"
 result_path="${base}/results/${chunk_name}"
-# Le simulazioni girano sul disco LOCALE del nodo, come nella selezione online
-# (selection_pool_job.sh; change offline-dataset-simulations, design D7): sul
-# disco condiviso tornano solo post_json/ (file per simulazione e tempi) e
-# finished.ok di ogni simulazione, piu' i log delle fallite. L'output grezzo
-# non lascia mai il nodo. PHYSIBENCH_NODE_TMP serve solo ai test (HPC finto).
+# The simulations run on the LOCAL disk of the node, as in the online selection
+# (selection_pool_job.sh; change offline-dataset-simulations, design D7): on the
+# shared disk only post_json/ (per-simulation files and times) and the
+# finished.ok of each simulation come back, plus the logs of the failed ones. The raw output
+# never leaves the node. PHYSIBENCH_NODE_TMP is only for tests (fake HPC).
 local_jobs="${PHYSIBENCH_NODE_TMP:-/tmp}/physibench_${SLURM_JOB_ID}"
 start_epoch=$(date +%s)
 
@@ -84,35 +84,35 @@ mkdir -p "$result_path"
 rm -f "$result_path"/finished.ok "$result_path"/finished.err
 
 cleanup_local() {
-    # Qualche tentativo: un processo appena ucciso puo' ancora chiudere file.
+    # A few attempts: a process just killed can still close files.
     for _ in 1 2 3 4 5; do
         rm -rf "$local_jobs" 2>/dev/null && break
         sleep 2
     done
     if [ -e "$local_jobs" ]; then
-        echo "cleanup: ATTENZIONE, $local_jobs non rimossa" >&2
+        echo "cleanup: WARNING, $local_jobs not removed" >&2
     else
-        echo "cleanup: $local_jobs rimossa"
+        echo "cleanup: $local_jobs removed"
     fi
 }
 
 # --------------------------------------------------------------------------
-# Sopravvivenza al walltime (SLURM uccide il job a tempo scaduto).
+# Surviving the walltime (SLURM kills the job when time runs out).
 #
-# --signal=B:TERM@300 fa arrivare un SIGTERM alla shell di batch 300 s prima
-# del limite. Il worker gira in background con `wait`, cosi' il trap parte
-# subito; on_term ferma il worker prima di raccogliere.
+# --signal=B:TERM@300 delivers a SIGTERM to the batch shell 300 s before
+# the limit. The worker runs in the background with `wait`, so the trap fires
+# at once; on_term stops the worker before harvesting.
 #
-# harvest() sposta sotto result_path i job completati (ognuno ha il suo
-# finished.ok), scrive run.json (nodo, inizio, fine, esito), impacchetta in UN
-# tar post_json, marker, log delle fallite, marker .err delle fallite dopo i retry
-# (il client li conta: change offline-dataset-failures-cell-cap, D1) e run.json,
-# e cancella la cartella
-# locale del nodo. La invoca ogni via d'uscita ed e' idempotente.
+# harvest() moves the completed jobs under result_path (each has its own
+# finished.ok), writes run.json (node, start, end, outcome), packs into ONE
+# tar the post_json, markers, logs of the failed ones, .err markers of those failed after the retries
+# (the client counts them: change offline-dataset-failures-cell-cap, D1) and run.json,
+# and deletes the
+# local folder of the node. Every exit path calls it and it is idempotent.
 #
-# Resta il caso senza rimedio locale: SIGKILL secco, crash del nodo, OOM. Li'
-# non gira nessun trap; il client rileva il chunk morto via squeue e recupera
-# da job_path/jobs, dove ci sono gia' solo i file da trattenere.
+# The case with no local remedy remains: plain SIGKILL, node crash, OOM.
+# No trap runs there; the client detects the dead chunk via squeue and recovers
+# from job_path/jobs, where only the files to keep are already present.
 # --------------------------------------------------------------------------
 harvested=0
 harvest() {
@@ -122,20 +122,20 @@ harvest() {
     harvested=1
     printf '{"job": "%s", "node": "%s", "start": %s, "end": %s, "reason": "%s", "exit_code": %s}\n' \
         "${SLURM_JOB_ID:-}" "${SLURMD_NODENAME:-$(hostname)}" "$start_epoch" "$(date +%s)" "$reason" "$code" \
-        > "$job_path/run.json" || echo "harvest: ATTENZIONE, run.json non scritto" >&2
+        > "$job_path/run.json" || echo "harvest: WARNING, run.json not written" >&2
     mkdir -p "$result_path/jobs"
     mv "$job_path"/jobs/* "$result_path/jobs/" 2>/dev/null || true
-    # UN file invece di migliaia: con lo scp per-file il trasferimento costava
-    # 18 volte il calcolo, perche' ogni file paga un round-trip SSH. Niente
-    # 2>/dev/null: se il tar fallisce il client ricade sullo scp per-file, e
-    # senza messaggio non si capirebbe perche'.
+    # ONE file instead of thousands: with per-file scp the transfer cost
+    # 18 times the computation, because every file pays an SSH round trip. No
+    # 2>/dev/null: if the tar fails the client falls back to per-file scp, and
+    # without a message it would not be clear why.
     if ( done_jobs=$(cd "$result_path/jobs" && ls -d */post_json */finished.ok 2>/dev/null || true)
          extra=$(cd "$job_path" && ls -d failed_logs run.json markers/*.err 2>/dev/null || true)
          tar -cf "$result_path/post_json.tar.tmp" -C "$result_path/jobs" $done_jobs -C "$job_path" $extra ) \
         && mv "$result_path/post_json.tar.tmp" "$result_path/post_json.tar"; then
-        echo "harvest: post_json.tar creato ($(du -h "$result_path/post_json.tar" | cut -f1))"
+        echo "harvest: post_json.tar created ($(du -h "$result_path/post_json.tar" | cut -f1))"
     else
-        echo "harvest: ATTENZIONE, tar fallito (exit $?) -- il client scarichera' file per file" >&2
+        echo "harvest: WARNING, tar failed (exit $?) -- the client will download file by file" >&2
     fi
     if [ "$code" -eq 0 ]; then
         touch "$result_path/finished.ok"
@@ -148,20 +148,20 @@ harvest() {
 
 worker_pid=""
 on_term() {
-    # Raccolta finale gia' in corso (harvested=1 lo mette harvest all'inizio): bash
-    # ha eseguito il trap fra due suoi comandi. Si torna senza fermare niente e senza
-    # uscire, e bash riprende la raccolta fino a marker e pulizia. Uscire qui la
-    # lasciava a meta': niente marker, tar incompleto, cartella del nodo rimasta
-    # (change pre-offline-fixes, D1). Se nemmeno 300 s bastano, SLURM uccide il job.
+    # Final harvest already in progress (harvest sets harvested=1 at the start): bash
+    # ran the trap between two of its commands. We return without stopping anything and without
+    # exiting, and bash resumes the harvest through marker and cleanup. Exiting here
+    # left it half done: no marker, incomplete tar, node folder left behind
+    # (change pre-offline-fixes, D1). If even 300 s are not enough, SLURM kills the job.
     if [ "$harvested" -eq 1 ]; then
-        echo "SIGTERM ricevuto durante la raccolta finale: la lascio finire." >&2
+        echo "SIGTERM received during the final harvest: letting it finish." >&2
         return 0
     fi
-    echo "SIGTERM ricevuto (walltime imminente): fermo il worker, raccolgo i job completati ed esco." >&2
+    echo "SIGTERM received (walltime imminent): stopping the worker, harvesting the completed jobs and exiting." >&2
     if [ -n "$worker_pid" ]; then
-        # Tutto il gruppo di processi del worker (setsid sotto), non solo il
-        # worker: altrimenti le simulazioni in corso gli sopravvivono e
-        # continuano a scrivere nella cartella locale mentre la si cancella.
+        # The whole process group of the worker (setsid below), not just the
+        # worker: otherwise the running simulations outlive it and
+        # keep writing into the local folder while it is deleted.
         kill -TERM -- "-$worker_pid" 2>/dev/null || kill -TERM "$worker_pid" 2>/dev/null || true
         wait "$worker_pid" 2>/dev/null || true
         sleep 2
@@ -182,13 +182,13 @@ else
     exit 127
 fi
 
-# `set -e` e' disattivato attorno al wait: un worker fallito deve passare da
-# harvest(), non far uscire la shell saltando il trap.
-# Il worker gira SUL NODO, non dentro il container: dentro l'immagine non
-# esiste nessun runtime container, e il worker ne lancia uno per ogni
-# simulazione. Dipende solo dalla stdlib, per girare con il python3 del nodo.
-# setsid: il worker e le simulazioni che lancia stanno in un gruppo di processi
-# proprio (pgid = worker_pid), che on_term ferma per intero.
+# `set -e` is disabled around the wait: a failed worker must go through
+# harvest(), not make the shell exit skipping the trap.
+# The worker runs ON THE NODE, not inside the container: inside the image there is
+# no container runtime, and the worker launches one for each
+# simulation. It depends only on the stdlib, to run with the python3 of the node.
+# setsid: the worker and the simulations it launches are in their own process
+# group (pgid = worker_pid), which on_term stops as a whole.
 setsid python3 "${python_tools_path}/local_pool_chunk_worker.py" \
         --chunk-dir "$job_path" \
         --pipeline extraction \

@@ -1,4 +1,4 @@
-# parte da questo https://github.com/amondal2/mondal_et_al_2025/blob/main/emulator/multisite/mlp.py
+# starts from this https://github.com/amondal2/mondal_et_al_2025/blob/main/emulator/multisite/mlp.py
 """
 Four-head, multi-layer perceptron for emulator analysis.
 """

@@ -65,9 +65,9 @@
 ###############################################################################
 */
 
-// Tetto di cellule: valore usato se il config non da' user_parameters/max_live_cells
-// (change offline-dataset-failures-cell-cap): selezione e protocolli restano a 3500,
-// offline ed estrazione lo alzano (20000 vive) dal config.
+// Cell cap: value used if the config does not give user_parameters/max_live_cells
+// (change offline-dataset-failures-cell-cap): selection and protocols stay at 3500,
+// offline and extraction raise it (20000 live) from the config.
 #define MAX_ALIVE_CELLS 3500
 
 #include <cstdio>
@@ -87,24 +87,24 @@
 using namespace BioFVM;
 using namespace PhysiCell;
 
-// Interruttori di PhysiBench letti da <user_parameters> (change
-// clustering-live-counts-early-stop). Spenti nel template: li accende solo il
-// clustering. Un interruttore assente dall'XML vale spento, come per
+// PhysiBench switches read from <user_parameters> (change
+// clustering-live-counts-early-stop). Off in the template: only the
+// clustering turns them on. A switch missing from the XML counts as off, as for
 // "treatment" in custom.cpp.
 static bool physibench_switch( const std::string& name )
 {
 	return parameters.bools.find_index( name ) != -1 && parameters.bools( name );
 }
 
-// Tetto di cellule dal config (user_parameters/max_live_cells), MAX_ALIVE_CELLS se assente.
+// Cell cap from the config (user_parameters/max_live_cells), MAX_ALIVE_CELLS if absent.
 static int physibench_cell_cap( void )
 {
 	return parameters.ints.find_index( "max_live_cells" ) != -1 ? parameters.ints( "max_live_cells" ) : MAX_ALIVE_CELLS;
 }
 
-// Cellule vive = fase del ciclo con codice PhysiCell_constants::live (14), la
-// stessa regola con cui postprocess.py conta "alive". Le morte (100, 101, 102)
-// hanno il modello di morte come ciclo e non contano.
+// Live cells = cycle phase with code PhysiCell_constants::live (14), the
+// same rule with which postprocess.py counts "alive". Dead cells (100, 101, 102)
+// have the death model as cycle and do not count.
 static int count_live_cells( void )
 {
 	int n = 0;
@@ -216,7 +216,7 @@ int main( int argc, char* argv[] )
 		report_file<<"simulated time\tnum cells\tnum division\tnum death\twall time"<<std::endl;
 	}
 	
-	// interruttori del clustering (vedi physibench_switch)
+	// clustering switches (see physibench_switch)
 	const bool write_live_counts = physibench_switch( "write_live_counts" );
 	const bool stop_on_extinction = physibench_switch( "stop_on_extinction" );
 	const bool cell_cap_live_only = physibench_switch( "cell_cap_live_only" );
@@ -253,7 +253,7 @@ int main( int argc, char* argv[] )
 					
 					save_PhysiCell_to_MultiCellDS_v2( filename , microenvironment , PhysiCell_globals.current_time ); 
 
-					// una riga per frame salvato: indice, tempo, cellule vive
+					// one row per saved frame: index, time, live cells
 					if( write_live_counts )
 					{ live_counts_file << PhysiCell_globals.full_output_index << " " << PhysiCell_globals.current_time << " " << live << std::endl; }
 				}
@@ -261,9 +261,9 @@ int main( int argc, char* argv[] )
 				PhysiCell_globals.full_output_index++; 
 				PhysiCell_globals.next_full_save_time += PhysiCell_settings.full_save_interval;
 
-				// Estinzione: con 0 cellule vive nessuna puo' tornare (le morte non
-				// tornano vive, nessun processo aggiunge cellule), quindi tutti i frame
-				// successivi avrebbero 0 vive. Il clustering completa i frame con 0.
+				// Extinction: with 0 live cells none can come back (dead cells do not
+				// come back alive, no process adds cells), so all the following
+				// frames would have 0 live. The clustering completes the frames with 0.
 				if( stop_on_extinction && live == 0 )
 				{
 					std::cout << "PhysiBench: no live cells at t=" << PhysiCell_globals.current_time << ", stopping (extinction)" << std::endl;
@@ -300,9 +300,9 @@ int main( int argc, char* argv[] )
 			PhysiCell_globals.current_time += diffusion_dt;
 
 
-			// Tetto: tutti gli agenti (morte comprese, come prima) oppure, con
-			// cell_cap_live_only, solo le cellule vive. Il messaggio resta lo stesso:
-			// e' il marker che il worker riconosce (replicate_rule.CELL_CAP_MARKER).
+			// Cap: all agents (dead included, as before) or, with
+			// cell_cap_live_only, only the live cells. The message stays the same:
+			// it is the marker that the worker recognises (replicate_rule.CELL_CAP_MARKER).
 			int cap_count = cell_cap_live_only ? count_live_cells() : get_number_agents();
 			if (cap_count > cell_cap)
 			{

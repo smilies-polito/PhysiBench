@@ -1,22 +1,22 @@
 """
 dataset_selection.py
 --------------------
-Scelta dei modelli del dataset di traiettorie fra i consigliati del filtro offline
-(change dataset-model-selection, regola dell'utente del 2026-12-10).
+Choice of the models of the trajectory dataset among those recommended by the offline filter
+(change dataset-model-selection, user rule of 2026-12-10).
 
-Per ognuna delle quattro metriche del filtro: models_by_sigma modelli con la sigma piu'
-alta e models_by_outliers con la forza degli outlier piu' alta (D3).
-  - Un modello entra per una metrica solo se la passa e ha punteggio > 0.
-  - Chi e' gia' scelto si salta, e tocca al successivo.
-  - Si salta anche chi, su quella metrica, ha |r| > max_correlation con un modello gia'
-    scelto per la stessa metrica. Con meno di min_common_contexts contesti in comune, o
-    con un profilo costante, r non e' definita e il modello non e' ridondante.
+For each of the four filter metrics: models_by_sigma models with the highest sigma
+and models_by_outliers with the highest outlier strength (D3).
+  - A model enters for a metric only if it passes it and has a score > 0.
+  - A model that is already chosen is skipped, and the next one is taken.
+  - A model is also skipped if, on that metric, it has |r| > max_correlation with a model
+    already chosen for the same metric. With fewer than min_common_contexts contexts in common, or
+    with a constant profile, r is not defined and the model is not redundant.
 
-Tutto parte dai profili di offline_metrics.summarize, un valore per contesto (D1).
-Forza degli outlier (D2): z = 0.6745 |x - mediana| / MAD, somma di z - outlier_z sui
-contesti con z > outlier_z; 0 se MAD = 0.
+Everything starts from the profiles of offline_metrics.summarize, one value per context (D1).
+Outlier strength (D2): z = 0.6745 |x - median| / MAD, sum of z - outlier_z over the
+contexts with z > outlier_z; 0 if MAD = 0.
 
-Nessuna operazione casuale: a pari punteggio viene prima il model_ID piu' basso.
+No random operation: with equal scores the lower model_ID comes first.
 """
 
 import json
@@ -39,19 +39,19 @@ class SelectionError(RuntimeError):
 
 
 def parse_selection_params(params):
-    """Le chiavi sono tutte obbligatorie: mancante, None o vuota -> errore che la nomina."""
+    """All keys are mandatory: missing, None or empty -> an error that names it."""
     out = {}
     for k in SELECTION_KEYS:
         v = params.get(k) if params is not None else None
         if v is None or (isinstance(v, str) and v.strip() in ("", "None", "null")):
-            raise ValueError(f"dataset_selection.{k} non impostato: e' obbligatorio")
+            raise ValueError(f"dataset_selection.{k} not set: it is mandatory")
         try:
             x = float(v)
         except (TypeError, ValueError):
-            raise ValueError(f"dataset_selection.{k} = {v!r}: serve un numero")
+            raise ValueError(f"dataset_selection.{k} = {v!r}: a number is needed")
         if not x >= 0 or (k in INTEGER_KEYS and x != int(x)):
-            raise ValueError(f"dataset_selection.{k} = {v!r}: serve un "
-                             f"{'intero' if k in INTEGER_KEYS else 'numero'} >= 0")
+            raise ValueError(f"dataset_selection.{k} = {v!r}: an "
+                             f"{'integer' if k in INTEGER_KEYS else 'number'} >= 0 is needed")
         out[k] = int(x) if k in INTEGER_KEYS else x
     return out
 
@@ -68,7 +68,7 @@ def outlier_strength(x, outlier_z):
 
 
 def abs_correlation(profile, i, j, min_common):
-    """|r| di Pearson fra i modelli i e j sui contesti usati da entrambi; NaN se non definita."""
+    """Pearson |r| between models i and j over the contexts used by both; NaN if not defined."""
     values, used = profile
     both = used[i] & used[j]
     if both.sum() < max(2, min_common):
@@ -81,7 +81,7 @@ def abs_correlation(profile, i, j, min_common):
 
 
 def scores(summary, p):
-    """{criterio: {metrica: punteggio per modello}}; NaN dove la metrica non e' valutabile."""
+    """{criterion: {metric: score per model}}; NaN where the metric cannot be evaluated."""
     prof = summary["profiles"]
     sigma = {"population": prof["population"][0].std(1), "position": summary["position_sd_um"],
              "fragmentation": summary["fragmentation_sigma"], "shape": summary["shape_sigma"]}
@@ -90,15 +90,15 @@ def scores(summary, p):
 
 
 def select(summary, params):
-    """-> (scelti, report). scelti: lista di (modello, metrica, criterio, punteggio)
-    nell'ordine in cui entrano: le quattro liste per sigma, poi le quattro per outlier."""
+    """-> (chosen, report). chosen: list of (model, metric, criterion, score)
+    in the order in which they enter: the four lists by sigma, then the four by outlier."""
     p = parse_selection_params(params)
     sc = scores(summary, p)
     chosen, taken, by_metric, lists = [], set(), {m: [] for m in METRICS}, []
     for criterion, size_key in CRITERIA:
         for m in METRICS:
             s = sc[criterion][m]
-            # Chi passa una metrica e' consigliato per definizione (recommended = OR).
+            # A model that passes a metric is recommended by definition (recommended = OR).
             ok = summary["recommended"] & summary["pass"][m] & (np.nan_to_num(s, nan=0.0) > 0)
             ranking = sorted((int(i) for i in np.flatnonzero(ok)), key=lambda i: (-s[i], i))
             n, n_taken, n_redundant, last = 0, 0, 0, 0
@@ -117,8 +117,8 @@ def select(summary, params):
                 by_metric[m].append(i)
                 n, last = n + 1, rank
             if n < p[size_key]:
-                raise SelectionError(f"selezione del dataset: {m}, {criterion}: {n} modelli su {p[size_key]} "
-                                     f"({len(ranking)} candidati, {n_taken} gia' scelti, {n_redundant} ridondanti)")
+                raise SelectionError(f"dataset selection: {m}, {criterion}: {n} models out of {p[size_key]} "
+                                     f"({len(ranking)} candidates, {n_taken} already chosen, {n_redundant} redundant)")
             lists.append({"metric": m, "criterion": criterion, "selected": n, "candidates": len(ranking),
                           "skipped_already_selected": n_taken, "skipped_redundant": n_redundant,
                           "rank_of_last_selected": last})
@@ -132,8 +132,8 @@ def select(summary, params):
 
 
 def write_selection(summary, subjects, params, out_dir):
-    """model_selection.json e model_selection_report.json in out_dir (D4). model_ID =
-    posizione in subjects.csv, come in final_pool.csv e nel manifest della suite."""
+    """model_selection.json and model_selection_report.json in out_dir (D4). model_ID =
+    position in subjects.csv, as in final_pool.csv and in the suite manifest."""
     chosen, rep = select(summary, params)
     records = [{"reference_model": subjects[i]["family"], "variant_ID": subjects[i]["model"], "model_ID": i,
                 "selection_metric": m, "selection_criterion": c, "selection_score": round(s, 6)}

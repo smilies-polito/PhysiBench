@@ -7,13 +7,13 @@ import argparse
 import xml.etree.ElementTree as ET
 from typing import Dict, Any, Optional, Tuple
 
-# opzionale ma utile per robustezza
+# optional but useful for robustness
 try:
     import pandas as pd  # noqa: F401
 except Exception:
     pass
 
-# pctk per leggere MultiCellDS
+# pctk to read MultiCellDS
 from pctk import multicellds
 
 
@@ -25,10 +25,10 @@ def _format_time_key(t: float) -> str:
 
 def _parse_settings(settings_xml: str) -> Tuple[Optional[float], Optional[float], Dict[str, Any]]:
     """
-    Estrae da PhysiCell_settings.xml:
+    Extracts from PhysiCell_settings.xml:
       - max_time (float)
       - save interval (float)
-      - dizionario input_parameters con i path reali
+      - input_parameters dictionary with the real paths
     """
     if not os.path.isfile(settings_xml):
         return None, None, {}
@@ -56,7 +56,7 @@ def _parse_settings(settings_xml: str) -> Tuple[Optional[float], Optional[float]
             except Exception:
                 continue
 
-    # parametri che salviamo (assoluti)
+    # parameters we save (absolute)
     def _get_text(p: str) -> Optional[str]:
         n = root.find(p)
         return n.text.strip() if (n is not None and n.text is not None) else None
@@ -70,10 +70,10 @@ def _parse_settings(settings_xml: str) -> Tuple[Optional[float], Optional[float]
         "TNF_dirichlet_xmax": {"value": as_float(_get_text(".//Dirichlet_options/boundary_value[@ID='xmax']")), "path": "user_parameters/TNF_dirichlet_xmax"},
         "TNF_dirichlet_ymin": {"value": as_float(_get_text(".//Dirichlet_options/boundary_value[@ID='ymin']")), "path": "user_parameters/TNF_dirichlet_ymin"},
         "TNF_dirichlet_ymax": {"value": as_float(_get_text(".//Dirichlet_options/boundary_value[@ID='ymax']")), "path": "user_parameters/TNF_dirichlet_ymax"},
-        # R3.5.a rebuttal (reviewer 3): random_seed identifica la replica stocastica
-        # (stesso contesto, seed diverso) -- serve per distinguere le r repliche di
-        # una stessa combinazione (treatment_period/duration/xmin.../ymax uguali)
-        # negli input_parameters_<sim_id>.json prodotti a valle.
+        # R3.5.a rebuttal (reviewer 3): random_seed identifies the stochastic replicate
+        # (same context, different seed) -- it is needed to tell apart the r replicates of
+        # the same combination (same treatment_period/duration/xmin.../ymax)
+        # in the input_parameters_<sim_id>.json produced downstream.
         "random_seed": {"value": as_float(_get_text(".//random_seed")), "path": "random_seed"},
     }
     if interval is not None:
@@ -85,9 +85,9 @@ def _parse_settings(settings_xml: str) -> Tuple[Optional[float], Optional[float]
 def _cell_data_to_json_gz(out_basename_no_ext: str, sim_output_folder: str,
                           max_time: Optional[float], interval: Optional[float]) -> bool:
     """
-    Converte l'output MultiCellDS in JSON compresso, un frame per ogni frame scritto
-    dal simulatore (max_time e interval non servono piu': niente padding, D4b).
-    Scrive <out_basename_no_ext>.json.gz
+    Converts the MultiCellDS output into compressed JSON, one frame for each frame written
+    by the simulator (max_time and interval are no longer needed: no padding, D4b).
+    Writes <out_basename_no_ext>.json.gz
     """
     if not os.path.isdir(sim_output_folder):
         return False
@@ -97,46 +97,46 @@ def _cell_data_to_json_gz(out_basename_no_ext: str, sim_output_folder: str,
 
     data_dict: Dict[str, Dict[str, list]] = {}
     for (t, df) in df_iter:
-        # colonne minime
+        # minimal columns
         for col in ("x_position", "y_position", "z_position", "current_phase"):
             if col not in df.columns:
                 df[col] = None
 
-        # Mappatura delle fasi PhysiCell (PhysiCell_constants.cpp):
+        # Mapping of the PhysiCell phases (PhysiCell_constants.cpp):
         #   14  live               -> alive
         #   100 apoptotic          -> apoptotic
         #   101 necrotic_swelling  -> necrotic
         #   102 necrotic_lysed     -> necrotic
         #
-        # Il 102 era mappato ad "alive". E' il secondo stadio della morte
-        # necrotica, non una cellula viva. In questa configurazione non e' un
-        # caso di bordo: la transizione 101->102 ha rate 9e9/min (istantanea) e
-        # la fase lisata dura ~86400 min contro una simulazione di 2160, quindi
-        # una cellula uccisa via NonACD entra in 102 subito e ci resta per tutta
-        # la simulazione. Con la vecchia mappatura ogni morte necrotica veniva
-        # contata fra le vive, e il conteggio cresceva proprio nei modelli che
-        # uccidevano di piu'. Nota: 14 e 102 collassavano nella stessa stringa,
-        # quindi un dataset generato con la vecchia mappatura non e'
-        # recuperabile a posteriori.
+        # 102 used to be mapped to "alive". It is the second stage of necrotic
+        # death, not a live cell. In this configuration it is not an
+        # edge case: the 101->102 transition has rate 9e9/min (instantaneous) and
+        # the lysed phase lasts ~86400 min against a simulation of 2160, so
+        # a cell killed via NonACD enters 102 at once and stays there for the whole
+        # simulation. With the old mapping every necrotic death was
+        # counted among the live cells, and the count grew exactly in the models that
+        # killed the most. Note: 14 and 102 collapsed into the same string,
+        # so a dataset generated with the old mapping cannot be
+        # recovered afterwards.
         df = df.copy()
         df["current_phase"] = df["current_phase"].astype(str)
         known = {"14.0": "alive", "100.0": "apoptotic",
                  "101.0": "necrotic", "102.0": "necrotic"}
         unmapped = sorted(set(df["current_phase"].unique()) - set(known))
         if unmapped:
-            # Un codice fuori mappa non deve finire grezzo nel dataset
-            # rilasciato: PhysiCell definisce anche 103 (necrotic) e 104
-            # (debris), non raggiunti con i modelli di morte configurati qui.
+            # An unmapped code must not end up raw in the released
+            # dataset: PhysiCell also defines 103 (necrotic) and 104
+            # (debris), not reached with the death models configured here.
             print(f"WARNING: unmapped PhysiCell phase code(s) {unmapped} at t={t}; "
                   f"left as-is in the released data", flush=True)
         for code, label in known.items():
             df.loc[df.current_phase == code, "current_phase"] = label
 
-        # ID della cellula del simulatore (change offline-dataset-simulations,
-        # design D6): permette di seguire una cellula da un frame all'altro. Il
-        # .mat lo salva come float, qui e' un intero. pctk lo espone come
-        # INDICE del DataFrame (index.name == "ID"), non come colonna. Senza ID
-        # ci si ferma: un dataset senza ID non e' quello promesso.
+        # Cell ID from the simulator (change offline-dataset-simulations,
+        # design D6): it allows following a cell from one frame to the next. The
+        # .mat saves it as a float, here it is an integer. pctk exposes it as the
+        # DataFrame INDEX (index.name == "ID"), not as a column. Without ID
+        # we stop: a dataset without ID is not the promised one.
         if df.index.name == "ID":
             ids = df.index.tolist()
         elif "ID" in df.columns:
@@ -152,15 +152,15 @@ def _cell_data_to_json_gz(out_basename_no_ext: str, sim_output_folder: str,
             "current_phase": df["current_phase"].tolist(),
         }
 
-    # ordina per tempo
+    # sort by time
     ordered_keys = sorted(data_dict.keys(), key=lambda s: float(s))
     ordered = {k: data_dict[k] for k in ordered_keys}
 
-    # Niente padding (change offline-dataset-failures-cell-cap, D4b): prima i frame
-    # mancanti dopo uno stop anticipato (tetto di cellule) venivano riempiti con
-    # copie dell'ultimo fino a max_time, e la simulazione sembrava completa. Ora il
-    # file contiene solo i frame scritti dal simulatore; come si e' fermata la
-    # simulazione lo dice run_info_<job>.json (local_pool_chunk_worker.py).
+    # No padding (change offline-dataset-failures-cell-cap, D4b): before, the frames
+    # missing after an early stop (cell cap) were filled with
+    # copies of the last one up to max_time, and the simulation looked complete. Now the
+    # file contains only the frames written by the simulator; how the
+    # simulation stopped is told by run_info_<job>.json (local_pool_chunk_worker.py).
     gz_path = out_basename_no_ext + ".json.gz"
     with gzip.open(gz_path, "wt", encoding="utf-8") as f:
         json.dump(ordered, f, separators=(",", ":"))
@@ -192,7 +192,7 @@ def main():
     # parse settings
     max_time, interval, params = _parse_settings(cfg)
 
-    # salva input_parameters_<suffix>.json
+    # save input_parameters_<suffix>.json
     ok_params = _write_json(
         os.path.join(pj_dir, f"input_parameters_{args.suffix}.json"),
         params if params else {}
@@ -206,10 +206,10 @@ def main():
         interval=interval
     )
 
-    # exit code sensato
+    # sensible exit code
     if ok_cells and ok_params:
         return 0
-    # se una delle due mancante, ma l'altra OK, considera comunque successo parziale
+    # if one of the two is missing but the other is OK, still count it as partial success
     return 0 if (ok_cells or ok_params) else 2
 
 

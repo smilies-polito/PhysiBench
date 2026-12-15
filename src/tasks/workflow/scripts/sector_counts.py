@@ -1,20 +1,20 @@
 """
 sector_counts.py
 ----------------
-Cellule vive per settore a ogni frame salvato (change budget-batch-maxmin-selection,
+Live cells per sector at every saved frame (change budget-batch-maxmin-selection,
 spec adaptive-replicate-chunks "Chunks survive walltime and crashes without changing
-results"). Gira SUL NODO dentro il worker, solo libreria standard.
+results"). Runs ON THE NODE inside the worker, standard library only.
 
-Griglia: SECTOR_GRID x SECTOR_GRID settori quadrati sul dominio
-[-SECTOR_DOMAIN_HALF, +SECTOR_DOMAIN_HALF]^2, indice = riga * GRID + colonna con le
-righe dal basso, una cellula sul bordo esterno nell'ultimo settore: le stesse costanti
-e la stessa regola di initial_positions.sector_counts.
-Viva = current_phase == 14 (PhysiCell_constants::live), la regola di count_live_cells()
-in main.cpp. Si leggono output/outputNNNNNNNN.xml (indici delle etichette) e
-outputNNNNNNNN_cells.mat (MATLAB livello 4, double, etichette x cellule per colonne).
+Grid: SECTOR_GRID x SECTOR_GRID square sectors on the domain
+[-SECTOR_DOMAIN_HALF, +SECTOR_DOMAIN_HALF]^2, index = row * GRID + column with rows
+counted from the bottom, a cell on the outer border goes in the last sector: the same
+constants and the same rule as initial_positions.sector_counts.
+Live = current_phase == 14 (PhysiCell_constants::live), the rule of count_live_cells()
+in main.cpp. The script reads output/outputNNNNNNNN.xml (label indices) and
+outputNNNNNNNN_cells.mat (MATLAB level 4, double, labels x cells by columns).
 
-Misura sull'HPC del 2026-11-13 (job 2100666): 0.02-0.05 s per 37 frame, circa lo 0.4 %
-del tempo di simulazione; somma dei settori uguale a live_counts.txt a ogni frame.
+Measured on the HPC on 2026-11-13 (job 2100666): 0.02-0.05 s for 37 frames, about 0.4 %
+of the simulation time; the sum of the sectors equals live_counts.txt at every frame.
 """
 
 import array
@@ -60,15 +60,15 @@ def _read_mat4(path):
 
 
 def frame_files(output_dir):
-    """I file outputNNNNNNNN.xml dei frame salvati, in ordine."""
+    """The outputNNNNNNNN.xml files of the saved frames, in order."""
     return sorted(p for p in glob.glob(os.path.join(output_dir, "output*.xml"))
                   if os.path.basename(p)[6:14].isdigit() and len(os.path.basename(p)) == 18)
 
 
 def sector_rows(output_dir, expected_frames=None):
-    """Lista di righe (una per frame salvato) di GRID*GRID interi: le vive per settore.
-    Con expected_frames, completa con righe di zeri fino a quella lunghezza (frame
-    mancanti dopo uno stop per estinzione, come i conteggi)."""
+    """List of rows (one per saved frame) of GRID*GRID integers: live cells per sector.
+    With expected_frames, pad with rows of zeros up to that length (frames missing
+    after a stop for extinction, like the counts)."""
     half, grid = float(SECTOR_DOMAIN_HALF), int(SECTOR_GRID)
     side = 2.0 * half / grid
     frames = frame_files(output_dir)
@@ -100,7 +100,7 @@ def sector_rows(output_dir, expected_frames=None):
 
 
 def check_against_counts(rows, counts):
-    """Errore se a qualche frame la somma dei settori non e' il numero di vive."""
+    """Error if at some frame the sum of the sectors is not the number of live cells."""
     if len(rows) != len(counts):
         raise ValueError(f"{len(rows)} sector rows for {len(counts)} live counts")
     for t, (row, live) in enumerate(zip(rows, counts)):
