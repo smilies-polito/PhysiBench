@@ -468,17 +468,22 @@ def main(argv=None):
     t2 = []
     for cs, sl in sets.items():
         for m in om.METRICS:
+            # per_conf rows: source, contexts, n_contexts, metric, variability, models, outlier
+            # strength, models, mean |r|, pairs defined, pairs
             row = [cs, sl.stop - sl.start, m]
-            for j, name in ((3, "variability"), (5, "outlier_strength"), (7, "mean_abs_correlation")):
-                vals = [r[j] for r in per_conf if r[1] == cs and r[3] == m and r[0] in confs]
-                scr = [r[j] for r in per_conf if r[1] == cs and r[3] == m and r[0] == "screening_configuration"][0]
+            sub = [r for r in per_conf if r[1] == cs and r[3] == m]
+            for j in (4, 6, 8):
+                vals = [r[j] for r in sub if r[0] in confs]
+                scr = [r[j] for r in sub if r[0] == "screening_configuration"][0]
                 row += [min(vals), max(vals), scr]
+            row += [min(r[5] for r in sub), max(r[5] for r in sub)]
             row.append(OUTLIER_NOTE)
             t2.append(row)
     write_csv(os.path.join(a.out, "dataset_levels.csv"),
               ["contexts", "n_contexts", "metric", "variability_min", "variability_max", "variability_screening_configuration",
                "outlier_strength_min", "outlier_strength_max", "outlier_strength_screening_configuration",
-               "correlation_min", "correlation_max", "correlation_screening_configuration", "note"],
+               "correlation_min", "correlation_max", "correlation_screening_configuration",
+               "models_min", "models_max", "note"],
               ([fmt(v) for v in r] for r in t2))
     t3 = []
     for m in om.METRICS:
