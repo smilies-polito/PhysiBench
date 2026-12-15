@@ -10,9 +10,13 @@ rule all:
         static_distance_subsets = config["static_distance_subsets_dir"] + "/within_between_subsets.csv",
         resource_characterization = config["resource_characterization_dir"] + "/summary.csv",
         interface_effect = config["interface_effect_dir"] + "/interface_distances.csv",
-        # Fino all'estrazione (change extraction-compact-storage): export e manifest
-        # solo alla release, con `snakemake data_extraction_generate_manifest`.
-        extraction = config["extraction_done_file"]
+        variance_decomposition = config["variance_decomposition_dir"] + "/components.csv",
+        behavioral_levels = config["behavioral_levels_dir"] + "/rank_comparison.csv",
+        extraction = config["extraction_done_file"],
+        # Release non zippata con il layout del paper (change dataset-release-export):
+        # file dello screening nella suite, export per simulazione e manifest.
+        release_suite = config["release_dir"] + "/benchmark_suite_files.json",
+        release_manifest = config["extraction_results_dir"] + "/multiscale_simulations_manifest.json"
 
 
 

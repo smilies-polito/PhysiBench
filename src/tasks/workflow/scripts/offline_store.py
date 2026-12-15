@@ -133,7 +133,7 @@ def write_post_json(record, post_dir):
             f.write(text)
 
 
-DATASET_FOLDERS = ("cell_data", "input_parameters", "run_info")
+DATASET_FOLDERS = ("cell_data", "input_parameters")
 
 
 def dataset_store_dir(model_dir):
@@ -144,13 +144,13 @@ def dataset_store_dir(model_dir):
 def dataset_file_contents(record):
     """{(cartella, nome file): bytes} dei file per simulazione del dataset di una riga
     con sim_id (change extraction-compact-storage, D8): nomi per sim_id come nel
-    layout attuale, cell_data con lo stesso scrittore dello store, gli altri due il
-    testo originale."""
+    layout attuale, cell_data con lo stesso scrittore dello store, input_parameters il
+    testo originale. run_info non si rilascia (change dataset-release-export, D2):
+    stop e n_frames sono nell'indice dello store e nel manifest."""
     sim_id, job, files = record["sim_id"], record["job"], record["files"]
     return {
         ("cell_data", f"cell_data_{sim_id}.json.gz"): cell_data_gz_bytes(decode_cell_data(record)),
         ("input_parameters", f"input_parameters_{sim_id}.json"): files[f"input_parameters_{job}.json"].encode("utf-8"),
-        ("run_info", f"run_info_{sim_id}.json"): files[f"run_info_{job}.json"].encode("utf-8"),
     }
 
 

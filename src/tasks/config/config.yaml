@@ -448,6 +448,19 @@ RESOURCE_CHARACTERIZATION_NUM_PROCESSES: 4
 # R3.3.a rebuttal (change interface-effect-quantification): archi tolti al nodo di input dalle
 # 57 interfacce e distanze fra interfacce della stessa famiglia sui 48 protocolli della fase 1.
 interface_effect_dir: "../../output/interface_effect"
+# R3.5.a rebuttal (change dataset-variance-decomposition): scomposizione ANOVA della varianza
+# del dataset in modello, contesto, configurazione iniziale, interazioni e repliche.
+variance_decomposition_dir: "../../output/variance_decomposition"
+VARIANCE_DECOMPOSITION_NUM_PROCESSES: 16
+# R3.6.a / R1.2.b (change behavioral-heterogeneity-levels): statistiche comportamentali a quattro
+# livelli con le definizioni della selezione (offline_filter, dataset_selection); il dataset
+# viene rimisurato con l'allungamento (parti per file di store, riprendibile).
+behavioral_levels_dir: "../../output/behavioral_levels"
+BEHAVIORAL_LEVELS_NUM_PROCESSES: 16
+# Release (change dataset-release-export): la pipeline scrive il layout del paper
+# (Data Records, "Directory organization") non zippato. Qui solo i registri della release.
+release_dir: "../../output/release"
+EXPORT_NUM_PROCESSES: 16
 
 
 #--------------------------------------------------#

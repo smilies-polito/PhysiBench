@@ -189,21 +189,119 @@ rule data_extraction_hpc:
             --done-file '{output.done}' {params.test}
         """
 
+# R3.5.a (change dataset-variance-decomposition): scomposizione ANOVA della varianza delle
+# uscite per simulazione (frame finale) in modello, contesto, configurazione iniziale,
+# interazioni e repliche, sui modelli completi. Legge gli store dei modelli.
+rule variance_decomposition:
+    input:
+        extraction_done = rules.data_extraction_hpc.output.done,
+        filtering = config["filtering_output_dir"],
+        initial_conditions = config["initial_conditions_file"],
+        script = "workflow/scripts/variance_decomposition.py",
+        metrics = "workflow/scripts/offline_metrics.py",
+    output:
+        per_simulation = config["variance_decomposition_dir"] + "/per_simulation.csv.gz",
+        components = config["variance_decomposition_dir"] + "/components.csv",
+        run_info = config["variance_decomposition_dir"] + "/run_info.json",
+    params:
+        dataset_dir = config["extraction_results_dir"],
+        selection = config["filtering_output_dir"] + "/model_selection.json",
+        n_contexts = config["extraction_number_of_contexts"],
+        replicates = config["REPLICATES"],
+        contact_um = config["offline_filter"]["fragmentation_contact_um"],
+        min_cells = config["offline_filter"]["fragmentation_min_cells"],
+        workers = config["VARIANCE_DECOMPOSITION_NUM_PROCESSES"],
+        out = config["variance_decomposition_dir"],
+    shell:
+        """
+        OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/variance_decomposition.py \\
+            --dataset-dir "{params.dataset_dir}" --model-selection "{params.selection}" \\
+            --initial-conditions "{input.initial_conditions}" --n-contexts {params.n_contexts} \\
+            --replicates {params.replicates} --contact-um {params.contact_um} --min-cells {params.min_cells} \\
+            --workers {params.workers} --out "{params.out}"
+        """
+
+# R3.6.a / R1.2.b (change behavioral-heterogeneity-levels): variabilita', forza degli
+# outlier e media dei |r| per metrica dello screening, sui 1995 / 944 / 1051 modelli
+# (dati dello screening) e sui 60 del dataset (215 contesti dello screening e 1785
+# held-out, per configurazione iniziale), piu' Spearman fra i due insiemi di contesti.
+rule behavioral_levels:
+    input:
+        extraction_done = rules.data_extraction_hpc.output.done,
+        filtering = config["filtering_output_dir"],
+        offline_per_simulation = config["offline_metrics_dir"] + "/per_simulation.csv.gz",
+        initial_conditions = config["initial_conditions_file"],
+        extraction_contexts = config["extraction_contexts_file"],
+        script = "workflow/scripts/behavioral_levels.py",
+        metrics = "workflow/scripts/offline_metrics.py",
+        selection_code = "workflow/scripts/dataset_selection.py",
+        decomposition_code = "workflow/scripts/variance_decomposition.py",
+    output:
+        suite = config["behavioral_levels_dir"] + "/suite_levels.csv",
+        dataset = config["behavioral_levels_dir"] + "/dataset_levels.csv",
+        ranks = config["behavioral_levels_dir"] + "/rank_comparison.csv",
+        run_info = config["behavioral_levels_dir"] + "/run_info.json",
+    params:
+        dataset_dir = config["extraction_results_dir"],
+        offline_filter = _json_extraction.dumps(config["offline_filter"]),
+        dataset_selection = _json_extraction.dumps(config["dataset_selection"]),
+        replicates = config["REPLICATES"],
+        workers = config["BEHAVIORAL_LEVELS_NUM_PROCESSES"],
+        out = config["behavioral_levels_dir"],
+    shell:
+        """
+        OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/behavioral_levels.py \\
+            --offline-per-simulation "{input.offline_per_simulation}" \\
+            --final-pool "{input.filtering}/final_pool.csv" --recommended "{input.filtering}/recommended_models.csv" \\
+            --model-selection "{input.filtering}/model_selection.json" --dataset-dir "{params.dataset_dir}" \\
+            --initial-conditions "{input.initial_conditions}" --extraction-contexts "{input.extraction_contexts}" \\
+            --replicates {params.replicates} --offline-filter '{params.offline_filter}' \\
+            --dataset-selection '{params.dataset_selection}' --workers {params.workers} --out "{params.out}"
+        """
+
+# Release della suite (change dataset-release-export, D1): i tre file dello
+# screening copiati nella cartella della suite (gli originali restano in output/).
+# La pipeline scrive la release non zippata; zip e caricamento si fanno fuori.
+rule release_suite_files:
+    input:
+        suite = config["filtered_output_dir"],
+        filtering = config["filtering_output_dir"],
+        per_simulation = config["offline_metrics_dir"] + "/per_simulation.csv.gz",
+        script = "workflow/scripts/release_suite_files.py",
+    output:
+        record = config["release_dir"] + "/benchmark_suite_files.json",
+    shell:
+        """
+        python workflow/scripts/release_suite_files.py --suite-dir "{input.suite}" \\
+            --final-pool "{input.filtering}/final_pool.csv" --per-simulation "{input.per_simulation}" \\
+            --model-selection "{input.filtering}/model_selection.json" --record "{output.record}"
+        """
+
 # Export del layout per simulazione dagli store dei modelli (change
 # extraction-compact-storage, D8): solo alla release, se si sceglie quel formato.
 # Il manifest si genera sui file esportati.
 rule export_dataset_files:
+    # Change dataset-release-export (D2): due file per simulazione, solo modelli completi,
+    # in parallelo sugli store; il riepilogo va in release_dir, fuori dalla release.
     input:
         extraction_done = rules.data_extraction_hpc.output.done,
+        filtering = config["filtering_output_dir"],
+        initial_conditions = config["initial_conditions_file"],
+        script = "workflow/scripts/export_dataset_files.py",
     output:
-        done = config["extraction_results_dir"] + "/export.done",
+        done = config["release_dir"] + "/dataset_export.json",
     params:
         dataset_root = config["extraction_results_dir"],
+        selection = config["filtering_output_dir"] + "/model_selection.json",
+        n_contexts = config["extraction_number_of_contexts"],
+        replicates = config["REPLICATES"],
+        workers = config["EXPORT_NUM_PROCESSES"],
     shell:
         """
-        python workflow/scripts/export_dataset_files.py \\
-            --dataset-root '{params.dataset_root}' \\
-            --done-file '{output.done}'
+        OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/export_dataset_files.py \\
+            --dataset-root "{params.dataset_root}" --model-selection "{params.selection}" \\
+            --initial-conditions "{input.initial_conditions}" --n-contexts {params.n_contexts} \\
+            --replicates {params.replicates} --workers {params.workers} --done-file "{output.done}"
         """
 
 rule data_extraction_generate_manifest:
@@ -222,6 +320,7 @@ rule data_extraction_generate_manifest:
         n_contexts = config["extraction_number_of_contexts"],
         replicates = config.get("REPLICATES", 3),
         test = TEST_EXTRACTION,
+        workers = config["EXPORT_NUM_PROCESSES"],
     shell:
         """
         python workflow/scripts/data_extraction_generate_manifest.py \\
@@ -230,5 +329,5 @@ rule data_extraction_generate_manifest:
             --times-dir '{params.times_dir}' \\
             --selected-models '{params.selected_models}' \\
             --number-of-contexts {params.n_contexts} \\
-            --replicates {params.replicates} {params.test}
+            --replicates {params.replicates} --workers {params.workers} {params.test}
         """

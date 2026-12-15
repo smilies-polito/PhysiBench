@@ -68,6 +68,12 @@ The workflow consists of several key stages designed to generate and validate a 
 
 8. **Interface Effect** (rule `interface_effect`): Measures what the interface assignment changes in each source model: the arcs removed at the input node, and the distances between interfaces of the same family on the 48 phase-1 protocols.
 
+9. **Variance Decomposition** (rule `variance_decomposition`): Splits the variance of the dataset outputs at the final frame into the parts due to the model, the context, the initial configuration, their interactions and the stochastic replicates, with a classical random-effects ANOVA on the complete, balanced design.
+
+10. **Release** (rules `release_suite_files`, `export_dataset_files`, `data_extraction_generate_manifest`): Writes the released benchmark suite and trajectory dataset, unzipped, with the directory organization declared in the paper.
+
+11. **Behavioral Levels** (rule `behavioral_levels`): Reports the variability, outlier strength and mean absolute correlation of the four offline-screening metrics at four levels (suite, recommended and not recommended models on the screening contexts; the dataset models on the screening and on the held-out contexts, per initial configuration), with the definitions of the dataset selection, and compares the order of the dataset models between the two context sets.
+
 <br>
 <br>
 <br>
@@ -103,7 +109,10 @@ The repository is organized as follows:
 │   ├── static_distances_partial/ # Row blocks of the distance matrices (resume)
 │   ├── static_distances_test/  # Test on small networks (table for the supplementary materials)
 │   ├── resource_characterization/ # Descriptive tables and figures of the released suite (R1.2.a)
-│   └── interface_effect/       # What the interface assignment changes (R3.3.a)
+│   ├── interface_effect/       # What the interface assignment changes (R3.3.a)
+│   ├── variance_decomposition/ # Variance components of the dataset outputs (R3.5.a)
+│   ├── release/                # Records of the release steps (copies, export summary)
+│   └── behavioral_levels/      # Behavioral statistics at four levels (R3.6.a, R1.2.b)
 ├── singularity/
 │   └── container.def           # Definition file to build the Singularity container
 └── src/
@@ -571,7 +580,7 @@ The rule `structural_distance_test` runs the test on small networks with known s
 ## 6. Multiscale Simulation Extraction (`rule data_extraction_hpc`)
 **Description**: Generates the dataset on the HPC for the 60 selected models: the first `extraction_number_of_contexts` contexts × 5 initial conditions × 3 replicates, i.e. 1,800,000 time-resolved trajectories with all 2,000 contexts. The chain is `reuse_test` (14 offline runs re-simulated through the extraction path, which must be identical) → `convert_sampling_to_dataset` (offline runs of the selected models, under their assigned condition, copied into the dataset) → `data_extraction_hpc` (simulates only what is missing) → `data_extraction_generate_manifest` (fails on missing or extra simulations).
 **Inputs**: `model_selection.json` (from `rule filtering`), `initial_conditions.json` (`rule initial_conditions`), `extraction_contexts.json` (`rule extraction_contexts`)
-**Outputs**: `data/simulation_dataset`: per model `data/cell_data`, `data/input_parameters` and `data/run_info`, named `<condition>_<context>_<replicate>`; per-simulation compute times in `times/` (one row per simulation, reused offline runs included; the manifest checks it); `multiscale_simulations_manifest.json`
+**Outputs**: `data/simulation_dataset`: per model one compact store per chunk attempt in `data/store/` (store file and index, simulations named `<condition>_<context>_<replicate>`); per-simulation compute times in `times/` (one row per simulation, reused offline runs included; the manifest checks it). The per-simulation files and the manifest of the release are written by the steps of section 10.
 **Config Hyperparameters**:
 - `extraction_number_of_contexts`: 2000 (allowed: 500, 1000, 1500, 2000; raising it simulates only the new contexts; to stop earlier, lower it and restart the client)
 - `local_pool_extraction_time_limit`, `local_pool_extraction_time_limit_slow`, `local_pool_extraction_slow_families`, `local_pool_extraction_signal_margin`: Slurm time limit of a chunk by family and walltime notice
@@ -587,7 +596,7 @@ These rules apply to offline filtering (`rule sampling`) and to the extraction (
 
 - **Failures.** A simulation fails in a chunk when its final `.err` marker is written, after the retries inside the chunk. A failed simulation is resubmitted in one more chunk; if it fails there too, it is abandoned. A chunk stopped at the walltime, or a simulation that never ran, is not a failure. The client finishes every other chunk and model, writes `abandoned_simulations.csv` (model, simulation, chunk attempts, reason) and exits 1. Offline then computes no scores, and neither stage writes its completion file. The csv is in the offline work directory or in `times/`.
 - **Retrying an abandoned simulation.** Failures are counted from the chunk records kept on the client, `chunk_logs/<chunk>/markers/<simulation>.err`. To retry, move the records that hold its `.err` marker out of `chunk_logs/` and run the rule again. Keep `chunk_logs/chunk_attempts.json`: it numbers the chunks (`_a<n>`), so a new chunk never reuses an old name.
-- **Cell cap.** Offline and extraction stop a simulation above `OFFLINE_EXTRACTION_MAX_LIVE_CELLS` (20,000) live cells. A stopped simulation is kept. Its `run_info` (`data/run_info/run_info_<condition>_<context>_<replicate>.json`, and `stop` and `n_frames` in the manifest) records `stop: cell_cap` and the number of frames written, which is fewer than 37; missing frames are not padded. In offline its scores are NaN, and `output/sampling/cell_cap_report.csv` counts, per model, completed and stopped simulations.
+- **Cell cap.** Offline and extraction stop a simulation above `OFFLINE_EXTRACTION_MAX_LIVE_CELLS` (20,000) live cells. A stopped simulation is kept. Its row in the store index (and `stop` and `n_frames` in the manifest) records `stop: cell_cap` and the number of frames written, which is fewer than 37; missing frames are not padded. In offline its scores are NaN, and `output/sampling/cell_cap_report.csv` counts, per model, completed and stopped simulations.
 - **HPC directories of a chunk.** They are deleted once the HPC holds no cell file that is missing locally. With the chunk archive fetched, this needs no extra request; without it (job killed before its harvest), one request per chunk lists what is left. Otherwise they are kept and the client logs it.
 - **Completion files.** The two rules declare only `output/sampling.done` and `data/simulation_dataset/extraction.done` as outputs; the result directories are parameters. Snakemake therefore never removes results, after a failed rule or with `--rerun-incomplete`. A completion file is written last, only when nothing is missing or abandoned.
 
@@ -631,3 +640,82 @@ Run: `snakemake resource_characterization` (part of `rule all`).
 
 Run: `snakemake interface_effect` (part of `rule all`). The same command, from `src/tasks`, without Snakemake:
 `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/interface_effect.py --interface-dir "../../output/interface" --reference-dir "../../data/reference_models" --out "../../output/interface_effect"`
+
+## 9. Variance Decomposition (`rule variance_decomposition`)
+**Description**: How much of the variance of the dataset outputs comes from the model, the context, the initial configuration and the stochastic replicates. No randomness.
+- **Design.** Balanced, fully crossed random-effects design: model × context × initial configuration, with the replicates as residual. Only models with all their simulations are used (60 models × 2,000 contexts × 5 initial configurations × 3 replicates when complete). Incomplete models are listed and left out.
+- **Outputs measured** on the live cells of the final frame, with the functions of `offline_metrics.py`: live cells over initial cells, live cells in each of the 9 sectors, number of aggregates (same contact distance and minimum size as the screening). The centroid is decomposed only if it is defined in every simulation. Elongation is not decomposed: it is undefined without aggregates, so the design would not be balanced. Both are stated in `components.csv`.
+- **Method.** Classical ANOVA method of moments (NIST/SEMATECH e-Handbook, section 7.4.4): sums of squares from the group means, observed mean squares set equal to their expected values. Each component is reported as a share of the sum of the components. A negative estimate is flagged and counted as 0 in the shares, as in the default of the R package VCA (`NegVC = FALSE`). The sums of squares must add up to the total sum of squares.
+- **Data.** The per-model stores `data/simulation_dataset/<model>/data/store/*_extract_c*_a*.jsonl.gz` and `offline_reuse.jsonl.gz` (the simulations reused from the screening). Each record is checked against its index row (`live_last`, `s0`…`s8`).
+
+**Inputs**: the dataset stores, `output/filtering/model_selection.json`, `data/simulation_dataset/initial_conditions.json`.
+**Outputs**: `output/variance_decomposition`:
+- `per_simulation.csv.gz`: one row per simulation (model, initial configuration, context, replicate, initial and live cells, live cells per sector, centroid, aggregates)
+- `components.csv`: one row per output and term (degrees of freedom, sum of squares, mean square, variance component, negative flag, share %, note)
+- `run_info.json`: models included and excluded, input files with sha256, parameters, library versions
+
+**Config Hyperparameters**:
+- `variance_decomposition_dir`: `../../output/variance_decomposition`
+- `VARIANCE_DECOMPOSITION_NUM_PROCESSES`: 16
+
+Run: `snakemake variance_decomposition` (part of `rule all`). The same command, from `src/tasks`, without Snakemake:
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/variance_decomposition.py --dataset-dir "../../data/simulation_dataset" --model-selection "../../output/filtering/model_selection.json" --initial-conditions "../../data/simulation_dataset/initial_conditions.json" --n-contexts 2000 --replicates 3 --contact-um 16.82 --min-cells 6 --workers 16 --out "../../output/variance_decomposition"`
+
+## 10. Release (`rule release_suite_files`, `rule export_dataset_files`, `rule data_extraction_generate_manifest`)
+**Description**: Writes the two released folders, unzipped, with the directory organization declared in the paper (Data Records). Zip archives and the upload to a data repository are not part of the pipeline: the folders below are the release, and can be packed and deposited with any tool.
+
+```
+data/boolean_models/benchmark_suite/
+|-- variant_models_manifest.json
+|-- final_pool.csv
+|-- per_simulation.csv.gz
+|-- model_selection.json
+`-- <reference_model>_<variant_ID>_<model_ID>/{model.bnd, model.cfg}
+
+data/simulation_dataset/
+|-- multiscale_simulations_manifest.json
+|-- initial_conditions.json
+|-- extraction_contexts.json
+|-- <reference_model>/{<variant_ID>.bnd, <variant_ID>.cfg}
+`-- <reference_model>_<variant_ID>_<model_ID>/data/
+    |-- input_parameters/input_parameters_<IC>_<context>_<replicate>.json
+    `-- cell_data/cell_data_<IC>_<context>_<replicate>.json.gz
+```
+
+- **Suite files** (`rule release_suite_files`). Copies `final_pool.csv` and `model_selection.json` (`output/filtering`) and `per_simulation.csv.gz` (`output/offline_metrics`, the measurements of every offline-screening simulation) into the suite folder. Each copy is checked against the sha256 of its source; the sources stay in `output/`. Record: `output/release/benchmark_suite_files.json`.
+- **Per-simulation export** (`rule export_dataset_files`). Writes, from the stores, two files per simulation: the cell data (positions at 0.01 µm, as stored) and the input-parameter file (the stored text). Run records are not released: `stop` and `n_frames` are in the manifest. Only models with all their simulations are exported; incomplete models are skipped and listed. Files already present with the same content are skipped, so the export can be stopped and restarted. Summary: `output/release/dataset_export.json`.
+- **Manifest** (`rule data_extraction_generate_manifest`). One entry per simulation with the fourteen fields of the paper. `stop` and `n_frames` are read from the store index, and `n_frames` is checked against the exported cell file.
+- **Working files.** The stores (`data/store/`), `converted.json` and `times/` are not part of the release.
+
+**Config Hyperparameters**:
+- `release_dir`: `../../output/release` (records of the release steps, not released)
+- `EXPORT_NUM_PROCESSES`: 16
+
+Run: `snakemake release_suite_files data_extraction_generate_manifest` (part of `rule all`; the manifest rule runs the export first, after `data_extraction_hpc`). The same commands, from `src/tasks`, without Snakemake:
+```
+python workflow/scripts/release_suite_files.py --suite-dir "../../data/boolean_models/benchmark_suite" \
+    --final-pool "../../output/filtering/final_pool.csv" --per-simulation "../../output/offline_metrics/per_simulation.csv.gz" \
+    --model-selection "../../output/filtering/model_selection.json" --record "../../output/release/benchmark_suite_files.json"
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python workflow/scripts/export_dataset_files.py \
+    --dataset-root "../../data/simulation_dataset" --model-selection "../../output/filtering/model_selection.json" \
+    --initial-conditions "../../data/simulation_dataset/initial_conditions.json" --n-contexts 2000 \
+    --replicates 3 --workers 16 --done-file "../../output/release/dataset_export.json"
+python workflow/scripts/data_extraction_generate_manifest.py --mnt-root "../../data/simulation_dataset" \
+    --output "../../data/simulation_dataset/multiscale_simulations_manifest.json" \
+    --times-dir "../../data/simulation_dataset/times" --selected-models "../../output/filtering/model_selection.json" \
+    --number-of-contexts 2000 --replicates 3 --workers 16
+```
+
+## 11. Behavioral Levels (`rule behavioral_levels`)
+**Description**: Behavioral statistics of the four offline-screening metrics (population, position, fragmentation, shape), with the definitions and parameters of the dataset selection (`offline_metrics.summarize`, `dataset_selection.scores` and `abs_correlation`): the variability (median over the models of the standard deviation across contexts, standard distance for position), the outlier strength (median over the models of the sum of modified-z excesses over `outlier_z`) and the correlation (mean absolute Pearson correlation between the per-context profiles of the model pairs). A model whose position or shape is not evaluable has no value for that metric, and pairs with fewer than `min_common_contexts` common contexts or a constant profile are left out; every value is written with the number of models or pairs it uses.
+- `suite_levels.csv`: from the screening data, each model on its screening configuration, 215 contexts: all 1,995 models, the 944 recommended and the 1,051 not recommended.
+- `dataset_levels.csv`: the 60 dataset models, from the dataset, on the 215 screening contexts (dataset contexts 1–215) and on the 1,785 held-out contexts (216–2,000). Every statistic is computed separately for each initial configuration (all models on that configuration) and reported as minimum–maximum over the five, plus the value with each model on its own screening configuration. All values per configuration: `dataset_levels_per_configuration.csv`; per model: `per_model.csv`.
+- Outlier strength is a sum over contexts: its absolute values on the 215 and on the 1,785 contexts are not comparable. `rank_comparison.csv` gives the Spearman rank correlation, over the 60 models, between the per-model values on the two context sets (variability and outlier strength, per metric), minimum–maximum over the configurations and value on the screening configuration: it says whether the order of the models holds on the held-out contexts.
+- Checks: the recommended flags equal `recommended_models.csv`; the selection scores of the 60 models are reproduced; with the screening configuration on the screening contexts, the per-model values equal those of the screening data.
+- The dataset is measured again at the final frame with the measure functions of `offline_metrics` (the variance decomposition does not keep the elongation): one part per store file in `parts/<parameter hash>/`, so an interrupted run resumes. Merged table: `dataset_per_simulation.csv.gz`. `tables.tex` has the three tables as LaTeX rows; `run_info.json` the inputs with sha256, parameters and library versions. No random operation.
+
+**Inputs**: `output/offline_metrics/per_simulation.csv.gz`, `output/filtering/` (`final_pool.csv`, `recommended_models.csv`, `model_selection.json`), the dataset stores, `initial_conditions.json`, `extraction_contexts.json`
+**Outputs**: `output/behavioral_levels/`
+**Config Hyperparameters**: the `offline_filter` and `dataset_selection` blocks (shared with the screening and the selection); `behavioral_levels_dir`; `BEHAVIORAL_LEVELS_NUM_PROCESSES`: 16
+
+Run: `snakemake behavioral_levels` (after `data_extraction_hpc`). The same command, from `src/tasks`, is printed by `snakemake -n -p behavioral_levels`.
