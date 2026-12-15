@@ -17,6 +17,22 @@ INTERFACE_DIR = config["interface_output_dir"]
 MUTATION_DIR = config["mutation_output_dir"]
 
 
+# Released online protocol set (change protocol-set-generator, rebuttal R3.4.a): regenerated from
+# PROTOCOL_SEED into the output folder and compared byte by byte with the released file, which
+# it never overwrites. Not in `all`: a check, not a pipeline step.
+rule protocol_set_check:
+    input:
+        released = config["online_protocols_file"],
+    output:
+        regenerated = "../../output/protocol_set/online_protocols.json",
+        check = "../../output/protocol_set/check.json",
+    params:
+        seed = config["PROTOCOL_SEED"],
+    shell:
+        "python workflow/scripts/generate_protocol_set.py --seed {params.seed} "
+        "--out {output.regenerated} --check {input.released} --report {output.check}"
+
+
 rule interface_selection:
     output:
         done = protected(f"{INTERFACE_DIR}/done.json"),

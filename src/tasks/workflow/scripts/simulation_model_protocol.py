@@ -205,14 +205,22 @@ def load_protocol_set(path: str, seed: int, n_expected: int) -> List["Protocols"
     comparison base of the signatures would change without anyone noticing.
     It aborts with a message that names the file and the mismatching field.
     """
+    regenerate = (f"python workflow/scripts/generate_protocol_set.py --seed {int(seed)} "
+                  f"--out {path}  (from src/tasks; rule protocol_set_check compares a "
+                  f"regenerated copy with the released file)")
+    if not os.path.isfile(path):
+        raise FileNotFoundError(
+            f"Protocol set file '{path}' is missing. Restore the released file, or regenerate "
+            f"it from PROTOCOL_SEED: {regenerate}"
+        )
     with open(path, "r") as f:
         payload = json.load(f)
 
     def _mismatch(field, found, expected):
         raise ValueError(
             f"Protocol set file '{path}' does not match this run: {field} is {found!r}, "
-            f"expected {expected!r}. Restore the expected value, or delete the file to "
-            f"regenerate the protocol set from PROTOCOL_SEED."
+            f"expected {expected!r}. Restore the expected value, or regenerate the "
+            f"protocol set from PROTOCOL_SEED: {regenerate}"
         )
 
     found_version = payload.get("format_version")
