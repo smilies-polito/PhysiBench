@@ -2,6 +2,8 @@
 
 * PhysiBench open resource (benchmark suite and trajectory dataset, Zenodo): https://doi.org/10.5281/zenodo.25215429
 
+* PhysiBench code (this repository, archived on Zenodo; DOI of all releases): https://doi.org/10.5281/zenodo.25300682
+
 * PhysiBench preprint: Masera, M., Smeriglio, R., Bardini, R., Savino, A., & Di Carlo, S. (2026). A benchmark suite of intracellular Boolean model variants and multiscale simulations for computational biology. [arXiv:2606.18215v1 \[cs.DB\] 16 Jun 2026](https://arxiv.org/abs/2606.18215)
 
 
