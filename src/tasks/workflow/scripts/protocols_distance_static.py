@@ -1,415 +1,393 @@
-import multiprocessing as mp
+"""Structural distances between the released models (change regulatory-graph-structural-distances).
 
-from boolean_model_mutation import *
+Each model becomes its regulatory graph (regulatory_graph.py): matrices P and N,
+rows = targets, columns = regulators. Three distances with default parameters (no own
+solver, no restarts); PD and NGW are the library functions as they are:
+
+  IpsenMikhailov      formula of netrd.distance.IpsenMikhailov (hwhm 0.08), undirected
+                      unsigned graph P|N, with each spectral density normalized by the
+                      node count of its own graph (netrd 0.3.0 uses the count of the
+                      first graph for both; change ipsen-mikhailov-size-normalization)
+  PortraitDivergence  netrd.distance.PortraitDivergence, directed unsigned graph P|N,
+                      arcs regulator -> target
+  NetworkGW           ot.batch.solve_gromov_batch, edge vector (P, N) for each ordered
+                      node pair, loss sqeuclidean, symmetric=False; value as returned
+
+All three are deterministic. Library warnings are not silenced.
+
+Outputs (out_dir):
+  regulatory_graphs.csv        model, regulator, target, sign (+/-), all released models
+  models.csv                   row order of the matrices: index, model, family, nodes, arcs, dual
+  distances_<measure>.npy      full symmetric matrix, zero diagonal
+  within_between.csv           per set and measure: mean within, mean between, ratio
+  control/                     the same for the reference models and their permuted copies,
+                               control_summary.csv
+  figures/                     heatmaps and within/between distributions, suite and control
+  run_info.json                library versions, seed, sizes
+Row blocks of the suite matrices are kept in partial_dir (not a Snakemake output), so
+an interrupted run resumes without recomputing finished blocks.
+"""
+import argparse
+import csv
+import json
+import os
+import platform
+import random
+import sys
+import time
+from importlib import metadata
+from multiprocessing import Pool
+
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")   # one BLAS thread per worker (design D3)
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import physibench_palette as pal
+# Figures are drawn at about the width they are printed (text width, ~6 in), so 9 pt
+# text stays about 7 pt or more on paper (change ipsen-mikhailov-size-normalization).
+plt.rcParams["font.size"] = 9
 import networkx as nx
 import numpy as np
 import netrd
-import matplotlib.pyplot as plt
-import argparse
-import os
-from tqdm import tqdm
+from ot.batch import solve_gromov_batch
+from scipy.integrate import quad
+from scipy.linalg import eigh
+from scipy.sparse.csgraph import laplacian
 
-NUM_PROCESSES = None
+from regulatory_graph import regulatory_graph, edge_rows
 
-def get_matrix_from_path(file_path):
-    with open(f"{file_path}.bnd", 'r') as bnd_file:
-        with open(f"{file_path}.cfg", 'r') as cfg_file:
-            protocol = BooleanModel()
-            protocol.import_from_bnd(bnd_file, cfg_file)
-            protocol.to_conjunctive_form()
-            m = protocol.to_graph_matrix()
-            return m
-        
-def matrix_to_graph(matrix, max_len):
-    # Create an empty graph
-    matrix = matrix + 1
-    DG = nx.DiGraph()
-    for i in range(max_len):
-        DG.add_node(i)
-    # Add edges based on the adjacency matrix
-    for i in range(len(matrix)):
-        for j in range(i + 1, len(matrix)):
-            if matrix[i][j] != 0:
-                DG.add_weighted_edges_from([(i, j, matrix[i][j])])
-    return DG
+MEASURES = ("IpsenMikhailov", "PortraitDivergence", "NetworkGW")
+BLOCK_ROWS = 50
+
+# ---- graphs as each measure receives them
+def im_graph(P, N):
+    """Undirected, unsigned: i and j connected if either regulates the other."""
+    A = (P | N)
+    G = nx.Graph()
+    G.add_nodes_from(range(len(A)))
+    t, r = np.nonzero(A)
+    G.add_edges_from(zip(r.tolist(), t.tolist()))
+    return G
 
 
-import warnings
-
-def _run_distance_pair(args):
-    """
-    args = (i, j, m1, m2, type, max_len, skip_len_adjust)
-    """
-    i, j, m1, m2, dist_type, max_len, skip_len_adjust = args
-    name = f"{i}-{j}"
-    print("Starting", name)
-
-    # Adjust lengths
-    if max_len is None:
-        max_len = max(m1.shape[0], m2.shape[0])
-    if skip_len_adjust:
-        max_len = m1.shape[0]
-    g1 = matrix_to_graph(m1, max_len)
-
-    if skip_len_adjust:
-        max_len = m2.shape[0]
-    g2 = matrix_to_graph(m2, max_len)
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        print("Running lambda", name)
-        lambda_ = get_lambda(dist_type)
-        x = lambda_(g1, g2)
-        return (i, j, x)
+def pd_graph(P, N):
+    """Directed, unsigned, arc regulator -> target."""
+    A = (P | N)
+    G = nx.DiGraph()
+    G.add_nodes_from(range(len(A)))
+    t, r = np.nonzero(A)
+    G.add_edges_from(zip(r.tolist(), t.tolist()))
+    return G
 
 
-def pairwise_distance(vector_of_matrices, dist_type, max_len_global, skip_len_adjust=False):
-    tasks = []
+def gw_tensor(P, N):
+    """Shape (1, n, n, 2): edge vector (P, N) for each ordered node pair."""
+    return np.stack([P, N], axis=-1)[None].astype(float)
 
-    # Build argument list sending *matrix copies* only for (i, j)
-    for i in range(len(vector_of_matrices)):
-        for j in range(i + 1, len(vector_of_matrices)):
-            m1 = vector_of_matrices[i]
-            m2 = vector_of_matrices[j]
 
-            tasks.append(
-                (i, j, m1, m2, dist_type, max_len_global, skip_len_adjust)
-            )
+def prepare(measure, P, N):
+    if measure == "IpsenMikhailov":
+        return im_graph(P, N)
+    if measure == "PortraitDivergence":
+        return pd_graph(P, N)
+    if measure == "NetworkGW":
+        return gw_tensor(P, N)
+    raise ValueError(measure)
 
-    print(f"Computing {len(tasks)} pairwise distances...")
 
-    ctx = mp.get_context("spawn")
-    with ctx.Pool(processes=NUM_PROCESSES) as pool:
-        results = list(tqdm(pool.imap(_run_distance_pair, tasks)))
+IM_HWHM = 0.08   # netrd default
+IM_NOTE = ("IpsenMikhailov: netrd formula, each spectral density normalized by the node count "
+           "of its own graph (netrd 0.3.0 uses the first graph's count for both)")
 
-    # Build distance matrix
-    n = len(vector_of_matrices)
-    distances = np.zeros((n, n))
 
-    for i, j, value in results:
-        distances[i][j] = value
-        distances[j][i] = value
+def ipsen_mikhailov(G1, G2, hwhm=IM_HWHM):
+    """Steps of netrd 0.3.0 _im_distance, with norm_k = (n_k - 1) pi/2 - sum arctan(-w_k/hwhm)
+    for each graph k, so that both densities integrate to 1. Equal to netrd for graphs of
+    equal size; symmetric in the argument order."""
+    dens = []
+    for G in (G1, G2):
+        A = nx.to_numpy_array(G)
+        w = np.sqrt(np.abs(eigh(laplacian(A, normed=False))[0][1:]))
+        norm = (len(A) - 1) * np.pi / 2 - np.sum(np.arctan(-w / hwhm))
+        dens.append((w, norm))
+    (w1, n1), (w2, n2) = dens
+    d1 = lambda x: np.sum(hwhm / ((x - w1) ** 2 + hwhm ** 2)) / n1
+    d2 = lambda x: np.sum(hwhm / ((x - w2) ** 2 + hwhm ** 2)) / n2
+    return np.sqrt(quad(lambda x: (d1(x) - d2(x)) ** 2, 0, np.inf, limit=100)[0])
 
-    print("Finished")
-    return distances
 
-def plot_heatmap(distances, path, family_boundaries=None, title="", size=None, family_names=None):
-    fig, ax = plt.subplots(figsize=(10, 8))
-    im = ax.imshow(distances, cmap='hot', interpolation='nearest')
-    plt.colorbar(im)
-    plt.title(f"Pairwise Distances Heatmap - {title}")
-    if (size is not None):
-        fig.set_size_inches(size[0], size[1])
-    if family_names is not None:
-        ax.set_xticks([(i+0.5)*(distances.shape[0]/len(family_names)) for i in range(len(family_names))])
-        ax.set_yticks([(i+0.5)*(distances.shape[0]/len(family_names)) for i in range(len(family_names))])
-        ax.set_xticklabels(family_names, rotation=90)
-        ax.set_yticklabels(family_names)
-    if family_boundaries is not None:
-        for boundary in family_boundaries:
-            # Add vertical lines
-            ax.axvline(x=boundary - 0.5, color='white', linestyle='-', linewidth=1.5)
-            # Add horizontal lines
-            ax.axhline(y=boundary - 0.5, color='white', linestyle='-', linewidth=1.5)
-    if (path is None):
-        plt.show()
-    else:
-        plt.savefig(path)
-        plt.close()
+def distance(measure, a, b):
+    if measure == "IpsenMikhailov":
+        return float(ipsen_mikhailov(a, b))
+    if measure == "PortraitDivergence":
+        return float(netrd.distance.PortraitDivergence().dist(a, b))
+    if measure == "NetworkGW":
+        return float(solve_gromov_batch(a, b, symmetric=False).value[0])
+    raise ValueError(measure)
 
-def plot_all_heatmaps(vector_of_distances, path, titles=[], N_ROWS=2, N_COLS=3, family_boundaries=None, family_names=None, title=""):
-    assert len(vector_of_distances) == len(titles), "Number of distance matrices must match number of titles"
-    assert N_ROWS * N_COLS >= len(vector_of_distances), "Not enough subplots for all distance matrices"
-    assert family_names is None or family_boundaries is not None, "family_boundaries must be provided when family_names is set"
 
-    def _family_segments(n_items, boundaries):
-        if boundaries is None:
-            return [(0, n_items)]
-        internal_boundaries = sorted(set(int(b) for b in boundaries if 0 < int(b) < n_items))
-        edges = [0] + internal_boundaries + [n_items]
-        return [(edges[k], edges[k + 1]) for k in range(len(edges) - 1)]
-    
-    fig, axes = plt.subplots(
-        N_ROWS,
-        N_COLS,
-        figsize=(N_COLS * 6, N_ROWS * 8),
-    )
-    axes = np.array(axes).flatten()
-    
-    for i, (distances, subplot_title) in enumerate(zip(vector_of_distances, titles)):
-        ax = axes[i]
-        im = ax.imshow(distances, cmap='hot', interpolation='nearest')
-        fig.colorbar(im, ax=ax, orientation='horizontal', fraction=0.05, pad=0.16)
-        ax.set_title(subplot_title, fontsize=18, pad=10)
+# ---- parallel pairs; the prepared objects are inherited by the forked workers
+_PREPARED = {}
 
-        if family_names is None:
-            # Remove numeric ticks when no semantic labels are provided.
-            ax.set_xticks([])
-            ax.set_yticks([])
-        else:
-            segments = _family_segments(distances.shape[0], family_boundaries)
-            assert len(family_names) == len(segments), f"Number of family names must match number of families defined by boundaries. For {len(segments)} segments, expected {len(segments)} family names but got {family_names}."
-            centers = [((start + end - 1) / 2.0) for start, end in segments]
-            ax.set_xticks(centers)
-            ax.set_yticks(centers)
-            ax.xaxis.tick_top()
-            ax.set_xticklabels(family_names, rotation=90)
-            ax.set_yticklabels(family_names)
-            ax.tick_params(axis='x', which='major', labeltop=True, labelbottom=False, labelsize=10, pad=2)
-            ax.tick_params(axis='y', which='major', labelsize=10)
-        
-        if family_boundaries is not None:
-            for boundary in family_boundaries:
-                # Add vertical lines
-                ax.axvline(x=boundary - 0.5, color='black', linestyle='-', linewidth=1.5)
-                # Add horizontal lines
-                ax.axhline(y=boundary - 0.5, color='black', linestyle='-', linewidth=1.5)
-    
-    # Remove empty subplots
-    for j in range(i + 1, len(axes)):
-        fig.delaxes(axes[j])
 
-    # Reserve a larger top band when family labels are shown on top of each heatmap.
-    top_limit = 0.78 if family_names is not None else 0.88
-    if title:
-        fig.suptitle(title, fontsize=22, y=0.995)
-        fig.tight_layout(rect=[0, 0, 1, top_limit])
-    else:
-        fig.tight_layout()
+def _pair(args):
+    measure, i, j = args
+    return i, j, distance(measure, _PREPARED[measure][i], _PREPARED[measure][j])
 
-    if path is None:
-        plt.show()
-    else:
-        plt.savefig(path)
-        plt.close()
 
-def get_lambda(type):
-    if type == "JaccardDistance":
-        return netrd.distance.JaccardDistance().dist
-    elif type == "IpsenMikhailov":
-        return netrd.distance.IpsenMikhailov().dist
-    elif type == "ResistancePerturbation":
-        return netrd.distance.ResistancePerturbation().dist
-    elif type == "LaplacianSpectral":
-        return netrd.distance.LaplacianSpectral().dist
-    elif type == "LaplacianSpectral_Normal":
-        return lambda g1, g2: netrd.distance.LaplacianSpectral().dist(g1, g2, kernel="normal")
-    elif type == "PolynomialDissimilarity":
-        return netrd.distance.PolynomialDissimilarity().dist
-    elif type == "DeltaCon":
-        return netrd.distance.DeltaCon().dist
-    elif type == "QuantumJSD":
-        return netrd.distance.QuantumJSD().dist
-    elif type == "CommunicabilityJSD":
-        return netrd.distance.CommunicabilityJSD().dist
-    elif type == "dkSeries":
-        return netrd.distance.dkSeries().dist
-    elif type == "DMeasure":
-        return netrd.distance.DMeasure().dist
-    else:
-        raise ValueError(f"Unknown distance type: {type}")
-    
+def _rows(measure, start, end, n, pool):
+    block = np.full((end - start, n), np.nan)
+    tasks = [(measure, i, j) for i in range(start, end) for j in range(i + 1, n)]
+    for i, j, d in pool.imap_unordered(_pair, tasks, chunksize=64):
+        block[i - start, j] = d
+    return block
 
-def test_shuffle(files, type, n_shuffles=8):
-    family = []
-    matrices = []
-    for index, f in enumerate(files):
-        for _ in range(n_shuffles):
-            with open(f"{f}.bnd", 'r') as bnd_file:
-                with open(f"{f}.cfg", 'r') as cfg_file:
-                    protocol = BooleanModel()
-                    protocol.import_from_bnd(bnd_file, cfg_file)
-                    protocol.to_conjunctive_form()
-                    m = protocol.to_graph_matrix(shuffle_nodes=True)
-                    matrices.append(m)
-        family.append(index*n_shuffles)
-    print(f"Running distances with {type} for {len(matrices)} shuffled matrices...")
-    distances = pairwise_distance(matrices, type, None)
-    return distances, family
 
-def plot_from_results(path, type):
-    distances = np.load(os.path.join(path, f"distances_{type}.npy"))
-    family = []
-    current_f = None; count=0
-    f_names = []
-    with open(os.path.join(path, f"distances_order_{type}.txt"), 'r') as f:
-        for line in f:
-            family_name = "/".join(line.split("/")[:-1])
-            if (current_f != family_name):
-                family.append(count)
-                current_f = family_name
-                f_names.append(current_f.split("/")[-1])
-            count += 1
-    f_names.append(current_f.split("/")[-1])
-    family = family[1:]
-    plot_heatmap(distances, None, family, type, (8, 6), f_names)
-    return distances, family, f_names
+def pairwise(measure, graphs, processes, partial_dir=None, label=""):
+    """Full symmetric matrix; with partial_dir, row blocks are saved and reused."""
+    _PREPARED[measure] = [prepare(measure, P, N) for P, N in graphs]
+    n = len(graphs)
+    D = np.zeros((n, n))
+    if partial_dir:
+        os.makedirs(partial_dir, exist_ok=True)
+    t0 = time.time()
+    with Pool(processes) as pool:
+        for start in range(0, n, BLOCK_ROWS):
+            end = min(n, start + BLOCK_ROWS)
+            path = os.path.join(partial_dir, f"rows_{start:05d}_{end:05d}.npy") if partial_dir else None
+            if path and os.path.exists(path):
+                block = np.load(path)
+            else:
+                block = _rows(measure, start, end, n, pool)
+                if path:
+                    np.save(path + ".tmp.npy", block)
+                    os.replace(path + ".tmp.npy", path)
+            for k, i in enumerate(range(start, end)):
+                D[i, i + 1:] = block[k, i + 1:]
+            print(f"  {label}{measure}: rows {end}/{n} ({time.time() - t0:.0f} s)", flush=True)
+    D = D + D.T
+    if np.isnan(D).any():
+        raise RuntimeError(f"{measure}: missing values in the matrix")
+    _PREPARED.pop(measure)
+    return D
 
-def test_metrics(mutated_models_path, out_dir):
-    import random
-    def get_one(dir):
-        all_files = [f for f in os.listdir(os.path.join(mutated_models_path, dir)) if f.endswith(".bnd")]
-        idx = random.randint(0, len(all_files)-1)
-        return all_files[idx][:-4]
-    list_of_dirs = os.listdir(mutated_models_path)
-    list_of_dirs = [d for d in list_of_dirs if os.path.isdir(os.path.join(mutated_models_path, d))]
-    models = [
-        os.path.join(mutated_models_path, d, get_one(os.path.join(mutated_models_path, d))) for d in list_of_dirs
-    ]
-    def run_with(measure):
-        with warnings.catch_warnings():
-            distances, families = test_shuffle(models, type=measure, n_shuffles=8)
-            return distances, families
-    distances, families = [], []
-    for measure in ["DeltaCon", "IpsenMikhailov", "QuantumJSD"]:
-        d, f = run_with(measure)
-        distances.append(d)
-        families.append(f)
-    plot_all_heatmaps(
-        distances, 
-        os.path.join(out_dir, f"test_distances.png"),
-        titles=[
-            f"Static Distances with {type}" for type in ["DeltaCon", "IpsenMikhailov", "QuantumJSD"]
-        ], 
-        N_ROWS=1, N_COLS=3,
-        family_boundaries=families[0],
-        family_names=[l.replace("_", " ") for l in list_of_dirs],
-        title="Distances between shuffled versions of one protocol by family"
-    )
-    
+
+# ---- models
+def list_models(suite_dir, max_per_family, seed):
+    """Released models (folders with model.bnd), family = name without _<variant>_<model_ID>."""
+    names = sorted(d for d in os.listdir(suite_dir) if os.path.isfile(os.path.join(suite_dir, d, "model.bnd")))
+    by_family = {}
+    for d in names:
+        by_family.setdefault(d.rsplit("_", 2)[0], []).append(d)
+    rng = random.Random(seed)
+    models = []
+    for fam in sorted(by_family):
+        ms = by_family[fam]
+        if max_per_family != -1 and len(ms) > max_per_family:
+            ms = sorted(rng.sample(ms, max_per_family))
+        models += [(d, fam, os.path.join(suite_dir, d, "model")) for d in ms]
+    return models
+
+
+def _graph_job(job):
+    model, family, stem = job
+    P, N, names = regulatory_graph(stem + ".bnd", stem + ".cfg")
+    return model, family, P, N, names
+
+
+def compute_graphs(jobs, processes):
+    with Pool(processes) as pool:
+        return pool.map(_graph_job, jobs, chunksize=4)
+
+
+def write_graph_files(out_dir, graphs):
+    with open(os.path.join(out_dir, "regulatory_graphs.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["model", "regulator", "target", "sign"])
+        for model, _, P, N, names in graphs:
+            w.writerows(edge_rows(model, P, N, names))
+    with open(os.path.join(out_dir, "models.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["index", "model", "family", "nodes", "arcs", "dual_regulations"])
+        for k, (model, family, P, N, names) in enumerate(graphs):
+            w.writerow([k, model, family, len(names), int((P | N).sum()), int((P & N).sum())])
+
+
+# ---- summaries and figures
+def within_between(D, families):
+    fam = np.asarray(families)
+    iu = np.triu_indices(len(fam), 1)
+    same = fam[iu[0]] == fam[iu[1]]
+    d = D[iu]
+    return d[same], d[~same]
+
+
+def family_segments(families):
+    seg, start = [], 0
+    for k in range(1, len(families) + 1):
+        if k == len(families) or families[k] != families[start]:
+            seg.append((families[start], start, k))
+            start = k
+    return seg
+
+
+def plot_heatmaps(mats, families, path, title):
+    seg = family_segments(families)
+    fig, axes = plt.subplots(1, len(mats), figsize=(2.6 * len(mats), 2.5))
+    for ax, (measure, D) in zip(np.atleast_1d(axes), mats.items()):
+        im = ax.imshow(D, cmap=pal.sequential_cmap(), interpolation="nearest")
+        fig.colorbar(im, ax=ax, fraction=0.046).ax.tick_params(labelsize=8)
+        for _, s, _e in seg[1:]:
+            ax.axvline(s - 0.5, color="white", lw=0.8)
+            ax.axhline(s - 0.5, color="white", lw=0.8)
+        ticks = [(s + e - 1) / 2 for _, s, e in seg]
+        # Small families (e.g. TNF cell fate) put two labels on top of each other:
+        # labels at least 11% of the axis apart, moved upwards from the last one.
+        gap = 0.11 * len(families)
+        for i in range(len(ticks) - 2, -1, -1):
+            ticks[i] = min(ticks[i], ticks[i + 1] - gap)
+        labels = [f.replace("_", " ") for f, _, _ in seg]
+        ax.set_xticks(ticks, labels, rotation=90, fontsize=8)
+        ax.set_yticks(ticks, labels, fontsize=8)
+        ax.tick_params(length=0)
+        ax.set_title(measure)
+    fig.suptitle(title)
+    fig.tight_layout()
+    fig.savefig(path, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_within_between(mats, families, path, title):
+    fig, axes = plt.subplots(1, len(mats), figsize=(2.5 * len(mats), 2.8))
+    for ax, (measure, D) in zip(np.atleast_1d(axes), mats.items()):
+        w, b = within_between(D, families)
+        vp = ax.violinplot([w, b], showmedians=True)
+        for body, c in zip(vp["bodies"], (pal.SUITE, pal.ACCENT)):
+            body.set_facecolor(c)
+            body.set_alpha(0.6)
+        for part in ("cbars", "cmins", "cmaxes", "cmedians"):
+            vp[part].set_color(pal.INK_SOFT)
+        ax.boxplot([w, b], widths=0.12, showfliers=False, medianprops={"color": pal.INK})
+        ax.set_xticks([1, 2], ["within\nfamily", "between\nfamilies"])
+        ax.set_ylabel("distance")
+        ax.set_title(f"{measure}\nratio of means = {w.mean() / b.mean():.3f}")
+    fig.suptitle(title)
+    fig.tight_layout()
+    fig.savefig(path, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+
+def save_matrices(dirpath, mats):
+    for measure, D in mats.items():
+        np.save(os.path.join(dirpath, f"distances_{measure}.npy"), D)
+
+
+def lib_versions():
+    out = {"python": platform.python_version()}
+    for pkg in ("netrd", "networkx", "POT", "numpy", "scipy"):
+        try:
+            out[pkg] = metadata.version(pkg)
+        except metadata.PackageNotFoundError:
+            out[pkg] = None
+    return out
+
+
+# ---- control set
+def control_graphs(ref_dir, copies, seed, processes):
+    """Reference model of each family plus `copies` copies with node order permuted."""
+    fams = sorted(d for d in os.listdir(ref_dir) if os.path.isfile(os.path.join(ref_dir, d, d + ".bnd")))
+    refs = compute_graphs([(f"reference_{f}", f, os.path.join(ref_dir, f, f)) for f in fams], processes)
+    rng = np.random.default_rng(seed)
+    out = []
+    for model, family, P, N, names in refs:
+        out.append((model, family, P, N, names))
+        for c in range(1, copies + 1):
+            p = rng.permutation(len(names))
+            out.append((f"{model}_perm{c}", family, P[np.ix_(p, p)], N[np.ix_(p, p)], [names[k] for k in p]))
+    return out
+
 
 def main():
-    import os
-    import random
-    global NUM_PROCESSES
-    
-    parser = argparse.ArgumentParser(
-        description='Calculate pairwise distances between protocol graph matrices'
-    )
-    parser.add_argument(
-        'path',
-        type=str,
-        help='Path to directory containing protocol subdirectories'
-    )
-    parser.add_argument(
-        'output_directory',
-        type=str,
-        help='Directory to save output distance matrices and heatmaps'
-    )
-    parser.add_argument(
-        'num_processes',
-        type=int,
-        help='Number of processes to use for parallel computation'
-    )
-    parser.add_argument(
-        'max_graphs',
-        type=int,
-        help='Maximum number of graphs per protocol type'
-    )
-    parser.add_argument(
-        'use_global',
-        type=int,
-        choices=[0, 1],
-        help='Use global maximum length (1) or individual lengths (0)'
-    )
-    parser.add_argument(
-        'distance_types',
-        nargs='+',
-        help='Distance metric types to calculate (e.g., JaccardDistance, IpsenMikhailov)'
-    )
-    
-    args = parser.parse_args()
-    
-    path = os.path.abspath(args.path)
-    NUM_PROCESSES = args.num_processes
-    MAX_GRAPHS_PER_TYPE = args.max_graphs
-    USE_GLOBAL = args.use_global != 0
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--suite", required=True, help="released models, one folder per model with model.bnd/.cfg")
+    ap.add_argument("--references", required=True, help="reference models, <family>/<family>.bnd/.cfg")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--partial", required=True, help="row blocks of the suite matrices (resume)")
+    ap.add_argument("--processes", type=int, required=True)
+    ap.add_argument("--seed", type=int, required=True, help="permutations of the control set, subsampling")
+    ap.add_argument("--copies", type=int, required=True, help="permuted copies per reference model")
+    ap.add_argument("--max-per-family", type=int, default=-1, help="-1 = all models (seeded subsample otherwise)")
+    ap.add_argument("--measures", nargs="+", default=list(MEASURES), choices=MEASURES)
+    args = ap.parse_args()
 
-    dirs_in_path = [
-        d for d in os.listdir(path) if os.path.isdir(os.path.join(path, d))
-    ]
-    files = []
-    family = []
+    out, figs, ctrl = args.out, os.path.join(args.out, "figures"), os.path.join(args.out, "control")
+    for d in (out, figs, ctrl):
+        os.makedirs(d, exist_ok=True)
+    t0 = time.time()
 
-    out_dir = args.output_directory
-    if not os.path.exists(out_dir):
-        os.makedirs(out_dir)
+    models = list_models(args.suite, args.max_per_family, args.seed)
+    print(f"{len(models)} models from {args.suite}", flush=True)
+    graphs = compute_graphs(models, args.processes)
+    write_graph_files(out, graphs)
+    families = [g[1] for g in graphs]
+    print(f"regulatory graphs: {time.time() - t0:.0f} s", flush=True)
 
-    print(
-        "Computing distances in path:", path,
-        "with", NUM_PROCESSES, "processes",
-        "max graphs per type:", MAX_GRAPHS_PER_TYPE,
-        "use global length:", USE_GLOBAL,
-        "\nFound directories:", dirs_in_path,
-        "\nWriting output in:", out_dir
-    )
-    for dir in dirs_in_path:
-        dir_path = os.path.join(path, dir)
-        files_ = [f for f in os.listdir(dir_path) if os.path.isfile(os.path.join(dir_path, f))]
-        files_ = [f for f in files_ if f.endswith(".bnd")]
-        files_ = [f[:-4] for f in files_]
-        files_ = [os.path.join(dir_path, f) for f in files_]
-        random.shuffle(files_)
-        if MAX_GRAPHS_PER_TYPE != -1:
-            files_ = files_[:MAX_GRAPHS_PER_TYPE]
-        files = files + files_
-        family.append(len(files))
+    suite = {}
+    for m in args.measures:
+        suite[m] = pairwise(m, [(g[2], g[3]) for g in graphs], args.processes,
+                            partial_dir=os.path.join(args.partial, m))
+    save_matrices(out, suite)
 
-    
-    test_metrics(path, out_dir)
+    cg = control_graphs(args.references, args.copies, args.seed, args.processes)
+    with open(os.path.join(ctrl, "models.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["index", "model", "family"])
+        w.writerows([k, g[0], g[1]] for k, g in enumerate(cg))
+    cfam = [g[1] for g in cg]
+    control = {m: pairwise(m, [(g[2], g[3]) for g in cg], args.processes, label="control ") for m in args.measures}
+    save_matrices(ctrl, control)
 
-    matrices = [
-        get_matrix_from_path(f) for f in files
-    ]
-    if (USE_GLOBAL):
-        max_len_global = max([
-            len(x[0]) for x in matrices
-        ])
-    else:
-        max_len_global = None
+    with open(os.path.join(out, "within_between.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["set", "measure", "pairs_within", "pairs_between", "mean_within", "mean_between", "ratio_of_means"])
+        for name, mats, fam in (("suite", suite, families), ("control", control, cfam)):
+            for m, D in mats.items():
+                a, b = within_between(D, fam)
+                w.writerow([name, m, len(a), len(b), a.mean(), b.mean(), a.mean() / b.mean()])
 
-    print(
-        "Running distances", "with", NUM_PROCESSES, "processes", "and max_len_global", max_len_global,
-        "for", len(matrices), "matrices"
-        )
+    with open(os.path.join(ctrl, "control_summary.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["family", "measure", "max_reference_to_copy", "suite_mean_within_family",
+                    "suite_median_within_family", "max_copy_over_mean_within"])
+        sfam = np.asarray(families)
+        for m in args.measures:
+            for fam in sorted(set(cfam)):
+                ref = cfam.index(fam)
+                copies = [k for k, g in enumerate(cg) if g[1] == fam and k != ref]
+                mx = float(control[m][ref, copies].max())
+                idx = np.where(sfam == fam)[0]
+                within = suite[m][np.ix_(idx, idx)][np.triu_indices(len(idx), 1)]
+                mean = float(within.mean()) if len(within) else float("nan")
+                med = float(np.median(within)) if len(within) else float("nan")
+                w.writerow([fam, m, mx, mean, med, mx / mean if mean else float("nan")])
 
-    for type in args.distance_types:
-        print(type)
-        try:
-            _ = get_lambda(type)
-        except ValueError:
-            print(f"Unknown distance type: {type}")
-            continue
-        print(f"Calculating {type} distance", "Skip len ajust", type=="IpsenMikhailov"and not max_len_global)
+    plot_heatmaps(suite, families, os.path.join(figs, "suite_heatmaps.png"),
+                  f"Pairwise structural distances, {len(families)} released models")
+    plot_within_between(suite, families, os.path.join(figs, "suite_within_between.png"),
+                        "Within-family vs between-family distances, released models")
+    plot_heatmaps(control, cfam, os.path.join(figs, "control_heatmaps.png"),
+                  f"Control set: reference models and {args.copies} node-permuted copies each")
+    plot_within_between(control, cfam, os.path.join(figs, "control_within_between.png"),
+                        "Control set: within-family vs between-family distances")
 
-        distances = pairwise_distance(matrices.copy(), type, max_len_global, type=="IpsenMikhailov"and not max_len_global) #1m18.673s
-        #distances = pairwise_distance_multiprocess(matrices.copy(), type, max_len_global)# 4 cpu: 5m27.186s
-        np.save(os.path.join(out_dir,f"distances_{type}.npy"), distances)
-        with open(os.path.join(out_dir, f"distances_order_{type}.txt"), 'w') as f:
-            for file in files:
-                f.write(f"{file}\n")
-        plot_heatmap(distances, os.path.join(out_dir, f"distances_{type}.png"), family)
+    with open(os.path.join(out, "run_info.json"), "w") as f:
+        json.dump({"libraries": lib_versions(), "seed": args.seed, "control_copies": args.copies,
+                   "models": len(families), "max_per_family": args.max_per_family,
+                   "measures": list(args.measures), "seconds": round(time.time() - t0)}, f, indent=1)
+    print(f"done in {time.time() - t0:.0f} s", flush=True)
 
-    # Now create the last heatmap with all the distances together
-    all_distances = []
-    print("Plotting all heatmaps together...")
-    for type in args.distance_types:
-        distances = np.load(os.path.join(out_dir, f"distances_{type}.npy"))
-        all_distances.append(distances)
-    print(all_distances[0].shape)
-    plot_all_heatmaps(
-        all_distances, 
-        os.path.join(out_dir, f"distances_all.png"),
-        titles=[
-            f"Static Distances with {type}" for type in args.distance_types
-        ], 
-        N_ROWS=1, N_COLS=3,
-        title="Pairwise distance between models of the dataset",
-        family_boundaries=family[:-1],
-        family_names=[d.replace("_", " ") for d in dirs_in_path]
-        )
-    
-    
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

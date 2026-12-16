@@ -1,0 +1,23 @@
+#--------------------------------------------------#
+# Generation of boolean models                     #
+#--------------------------------------------------#
+
+base_pool_dir: "../../../data/boolean_models/base_pool"
+optimization_results_dir: "../../../output/optimization"
+
+#--------------------------------------------------#
+# Remote execution                                 #
+#--------------------------------------------------#
+remote_results_path:    # e.g., "/home/user/results"
+remote_failed_path:   # e.g., "/home/user/failed"
+remote_temp_path:  # e.g., "/home/user/temp"
+hpc_script_name: 
+
+REMOTE_HPC_RESULTS_PATH: "/home/(user)/(some_path)/results_dir"
+REMOTE_HPC_FAILED_PATH: "/home/(user)/(some_path)/failed_jobs"
+HPC_TEMP_PATH: "/home/(user)/(some_path)/jobs" 
+HPC_LOGIN: "<user>@<domain>"
+HPC_SCRIPT_NAME: "/home/(user)/(some_path)/run_job.sh"
+POLLING_ATTEMPTS: 10
+POLLING_INTERVAL_SECONDS: 40
+WORKERS: 56

@@ -15,10 +15,17 @@
     </domain>
 
     <overall>
-        <max_time units="min">4030</max_time>
+        <max_time units="min">2160</max_time>
         <time_units>min</time_units>
         <space_units>micron</space_units>
-        <dt_diffusion units="min">0.256</dt_diffusion>
+        <!-- dt_diffusion 1.0 (prima 0.256), change diffusion-dt-1-threshold-20 del
+             2026-11-10: e' il costo dominante (-57% di tempo reale su ~200 cellule,
+             -65/-73% su ~3000). Deve dividere l'intervallo di salvataggio (60).
+             dt_mechanics e dt_phenotype restano questi: PhysiCell li esegue quando il
+             tempo trascorso supera dt - 0.5*dt_diffusion, quindi i passi effettivi
+             sono 1 min (meccanica) e 6 min (fenotipo). Il valore vero viene scritto
+             da sim_params (simulation_model_protocol.get_defaults). -->
+        <dt_diffusion units="min">1.0</dt_diffusion>
         <dt_mechanics units="min">0.152</dt_mechanics>
         <dt_phenotype units="min">5.718</dt_phenotype>
     </overall>
@@ -37,7 +44,7 @@
             <interval units="min">1000</interval>
             <enable>false</enable>
             <plot_substrate enabled="false" limits="false">
-                <substrate>TNF</substrate>
+                <substrate>input_sub</substrate>
                 <min_conc />
                 <max_conc />
                 <colormap>original</colormap>
@@ -55,7 +62,10 @@
     </options>
 
     <microenvironment_setup>
-        <variable name="TNF" units="dimensionless" ID="0">
+        <!-- Substrato generico di stimolo, chiamato come il nodo di input della
+             rete (input_sub). Parametri fisici (diffusione 1070, decay 0.0275)
+             dal modello TNF del tutorial upstream simple_tnf. -->
+        <variable name="input_sub" units="dimensionless" ID="0">
             <physical_parameter_set>
                 <diffusion_coefficient units="micron^2/min">1070</diffusion_coefficient>
                 <decay_rate units="1/min">0.0275</decay_rate>
@@ -157,23 +167,36 @@
                         <use_2D>true</use_2D>
                         <chemotaxis>
                             <enabled>false</enabled>
-                            <substrate>TNF</substrate>
+                            <substrate>input_sub</substrate>
                             <direction>1</direction>
                         </chemotaxis>
                         <advanced_chemotaxis>
                             <enabled>false</enabled>
                             <normalize_each_gradient>false</normalize_each_gradient>
                             <chemotactic_sensitivities>
-                                <chemotactic_sensitivity substrate="TNF">0.0</chemotactic_sensitivity>
+                                <chemotactic_sensitivity substrate="input_sub">0.0</chemotactic_sensitivity>
                             </chemotactic_sensitivities>
                         </advanced_chemotaxis>
                     </options>
                 </motility>
                 <secretion>
-                    <substrate name="TNF">
+                    <substrate name="input_sub">
                         <secretion_rate units="1/min">0</secretion_rate>
                         <secretion_target units="substrate density">1</secretion_target>
-                        <uptake_rate units="1/min">0</uptake_rate>
+                        <!-- uptake 0.3/min: il modello TNF originale (spheroid-tnf-v2-emews,
+                             Ponce-de-Leon 2022) consuma TNF con uptake = binding_rate (0.3/min)
+                             x recettori liberi (0..1 per cellula). Senza dinamica dei recettori
+                             si usa il limite superiore, recettori sempre liberi. Il tutorial
+                             upstream simple_tnf ha uptake 0. -->
+                        <!-- 1e20/min = pozzo perfetto: BioFVM (Euler implicito, stabile)
+                             divide la concentrazione del voxel per 1+dt*U*V_cell/V_voxel a ogni
+                             passo (misurato a dt 0.256 min) -> il voxel della cellula resta a ~1e-19 (zero
+                             numerico). Uptake e consumo binari. Misurato (EGFTNF_P1, left_med):
+                             rispetto a 1000 non cambia l'accumulo delle cellule lontane, perche'
+                             il substrato passa dai voxel SENZA centro di cellula (maglie del
+                             fronte), non dal residuo dell'uptake. Prima 0.3 (binding_rate di
+                             Ponce), tutorial upstream 0. -->
+                        <uptake_rate units="1/min">1e20</uptake_rate>
                         <net_export_rate units="total substrate/min">0</net_export_rate>
                     </substrate>
                 </secretion>
@@ -199,17 +222,46 @@
                     <bnd_filename>config/simple_tnf/boolean_network/cellfate.bnd</bnd_filename>
                     <cfg_filename>config/simple_tnf/boolean_network/cellfate.cfg</cfg_filename>
                     <settings>
-                        <intracellular_dt>518</intracellular_dt>
+                        <intracellular_dt>120</intracellular_dt>
                         <time_stochasticity>0.5</time_stochasticity>
-                        <scaling>60</scaling>
+                        <scaling>1</scaling>
                         <start_time>0.0</start_time>
                         <inheritance global="True" />
                     </settings>
                     <mapping>
-                        <input physicell_name="TNF" intracellular_name="TNF">
+                        <!-- Nodi di interfaccia con i nomi generici del paper/rebuttal:
+                             input_sub (input, alimentato dal substrato PhysiCell omonimo), Survival,
+                             Apoptosis, NonACD. Prima il mapping puntava a un nodo "TNF"
+                             e physiboss.py rinominava input_sub->TNF (e TNF->TNFOLD)
+                             copiando il bnd/cfg: rimosso, i file vanno usati cosi' come sono. -->
+                        <!-- Input letto dalla sostanza INTERNALIZZATA (segnale PhysiCell
+                             "intracellular input_sub" = internalized_total_substrates / volume
+                             cellula), non dalla concentrazione del voxel: con l'uptake a pozzo
+                             (vedi uptake_rate) il voxel e' ~0 quando viene letto. L'accumulo
+                             viene azzerato dopo ogni chiamata a MaBoSS in
+                             post_update_intracellular (custom.cpp): il nodo vede "quanto ho
+                             assorbito dall'ultima chiamata". Soglia 1 lasciata: primo tentativo
+                             binario. -->
+                        <input physicell_name="intracellular input_sub" intracellular_name="input_sub">
                             <settings>
                                 <action>activation</action>
-                                <threshold>1</threshold>
+                                <!-- soglia sul segnale = accumulo dall'ultima chiamata / volume cellula.
+                                     Taratura di settembre 2026, a dt_diffusion 0.256 (storica):
+                                     10 = 24.940 unita' nella finestra (~120 min) = ~53 unita' per
+                                     passo di diffusione. Misurato (drosophila_P2, left_med): bordo
+                                     1.000-2.000 unita'/passo, interno 2-34 -> con 10 il bordo si
+                                     accende, l'interno no. Con 1 (=5/passo) si accendeva quasi tutto
+                                     per il tunneling del solver implicito. -->
+                                <!-- 20 dal 2026-11-10 (change diffusion-dt-1-threshold-20): con
+                                     dt_diffusion 1.0 passa piu' substrato verso l'interno e la
+                                     soglia 10 accendeva piu' cellule. Ritarata facendo combaciare,
+                                     frame per frame e a parita' di seed, la frazione di cellule con
+                                     input_sub acceso con quella del riferimento (dt 0.256, soglia
+                                     10): cell_cycle__I090 protocollo 22, 22.0/21.9% contro 21.5%;
+                                     macrophage__I000 protocollo 0, intervallo buono 20-30. La
+                                     finestra e' il tempo fra due chiamate (intracellular_dt), non
+                                     un numero di passi: la soglia non si riscala col dt. -->
+                                <threshold>20</threshold>
                                 <smoothing>0</smoothing>
                             </settings>
                         </input>
@@ -226,6 +278,21 @@
                                 <action>activation</action>
                                 <value>1000000</value>
                                 <base_value>0</base_value>
+                                <smoothing>0</smoothing>
+                            </settings>
+                        </output>
+                        <!-- Survival -> "cycle entry" (rate di uscita dalla fase 0 del ciclo live,
+                             cioe' il rate di divisione). Senza questo output la rete puo' solo
+                             uccidere (Apoptosis/NonACD) e la proliferazione e' identica per ogni
+                             cellula. base_value = 0.0006/min: il ciclo del tutorial upstream
+                             simple_tnf (T=27.8h), uguale al <rate> del ciclo qui sopra.
+                             value = 0.0012/min con Survival=1: raddoppio del rate (T=13.9h),
+                             scelta di progetto. -->
+                        <output physicell_name="cycle entry" intracellular_name="Survival">
+                            <settings>
+                                <action>activation</action>
+                                <value>0.0012</value>
+                                <base_value>0.0006</base_value>
                                 <smoothing>0</smoothing>
                             </settings>
                         </output>
@@ -257,10 +324,23 @@
 
     <user_parameters>
         <random_seed type="int" units="dimensionless" description="">0</random_seed>
-        <number_of_cells type="int" units="none" description="initial number of cells (for each cell type)">21</number_of_cells>
+        <number_of_cells type="int" units="none" description="initial number of cells (for each cell type)">0</number_of_cells>
         <treatment type="bool" units="dimensionless" description="">True</treatment>
-        <treatment_substrate type="string" units="dimensionless" description="">TNF</treatment_substrate>
+        <treatment_substrate type="string" units="dimensionless" description="">input_sub</treatment_substrate>
         <treatment_period type="int" units="minutes" description="">800.0</treatment_period>
         <treatment_duration type="int" units="minutes" description="">200.0</treatment_duration>
+        <!-- Interruttori del clustering (change clustering-live-counts-early-stop):
+             spenti qui, li accende solo il clustering (SimulationParameters, scritti da
+             physiboss.py). Filtraggio offline ed estrazione li lasciano spenti, e le loro
+             simulazioni restano quelle di prima. Assenti = spenti (main.cpp). -->
+        <!-- a ogni frame salvato: "indice tempo vive" in output/live_counts.txt -->
+        <write_live_counts type="bool" units="dimensionless" description="">false</write_live_counts>
+        <!-- frame salvato con 0 cellule vive: marker di estinzione e stop -->
+        <stop_on_extinction type="bool" units="dimensionless" description="">false</stop_on_extinction>
+        <!-- tetto di 3500 sulle sole vive invece che su tutti gli agenti -->
+        <cell_cap_live_only type="bool" units="dimensionless" description="">false</cell_cap_live_only>
+        <!-- tetto di cellule (vive o tutti gli agenti, vedi sopra); assente = 3500 (main.cpp).
+             Offline ed estrazione lo portano a 20000 vive (change offline-dataset-failures-cell-cap) -->
+        <max_live_cells type="int" units="dimensionless" description="">3500</max_live_cells>
     </user_parameters>
 </PhysiCell_settings>

@@ -26,10 +26,20 @@ from scipy import stats
 
 # Helper function
 def load_alive_cells(output_path):
+    """Positions (x, y) of the alive cells.
+
+    cells[(1,2), :] is (2, N): the first row holds all the x, the second all the y.
+    The TRANSPOSE is needed to get the (x, y) pair of each cell.
+    It used to be .reshape(-1, 2), which does not transpose a (2, N): it flattens by row and
+    pairs consecutive elements, so it returned pairs of x values and pairs
+    of y values of different cells. The number of points was still N,
+    so the error did not show up as a crash or a wrong count, but
+    all eight spatial functions worked on positions that do not exist.
+    Checked against the pctk reader, which exposes the columns by name.
+    """
     cells = scipy.io.loadmat(output_path)['cells']
     alive_mask = cells[7, :] == 14
-    cells = cells[(1, 2), :][:, alive_mask].reshape(-1, 2)
-    return cells
+    return cells[(1, 2), :][:, alive_mask].T
 
 
 class SpatialEvaluationFunctionType(Enum):
@@ -174,3 +184,44 @@ if __name__== "__main__":
     evaluation_function = CircularEvaluationFunction(center=(0, 0), radius=100, function_type=SpatialEvaluationFunctionType.LINEAR)
     score = evaluation_function.run(path)
     print(f"Function score: {score}")
+
+
+# ==================== EVALUATION FROM AN IN-MEMORY FRAME ====================
+# The nine functions read from a MultiCellDS file, but the same content is
+# available in the json.gz produced by postprocess -- 2 KB against ~6 MB, for the
+# same information. Here ONLY the loading is replaced: the logic of the
+# functions stays the shared one, instead of being written a second time
+# and being able to diverge.
+#
+# AliveCells is separate because it is the only one that reads the raw matrix instead
+# of going through load_alive_cells: on the in-memory frame it is simply the
+# number of alive cells.
+
+SPATIAL_EVALUATION_FUNCTIONS = None   # initialised at the end of the module
+
+
+def evaluate_frame(x, y, phase):
+    """The nine functions on one frame (lists x, y, phase), in the order of
+    EVALUATION_FUNCTIONS_NAMES."""
+    import numpy as _np
+    alive = _np.array([[xi, yi] for xi, yi, p in zip(x, y, phase) if p == "alive"],
+                      dtype=float).reshape(-1, 2)
+    global load_alive_cells
+    original = load_alive_cells
+    load_alive_cells = lambda _path: alive
+    try:
+        return [float(len(alive))] + [float(fn.run(None)) for fn in SPATIAL_EVALUATION_FUNCTIONS]
+    finally:
+        load_alive_cells = original
+
+
+SPATIAL_EVALUATION_FUNCTIONS = [
+    CircularEvaluationFunction(center=(0, 0), radius=100, function_type=SpatialEvaluationFunctionType.LINEAR),
+    CircularEvaluationFunction(center=(0, 0), radius=100, function_type=SpatialEvaluationFunctionType.LINEAR_WT_DISTRIBUTION),
+    SquaredEvaluationFunction(center=(0, 0), side_length=100, function_type=SpatialEvaluationFunctionType.LINEAR),
+    SquaredEvaluationFunction(center=(0, 0), side_length=100, function_type=SpatialEvaluationFunctionType.LINEAR_WT_DISTRIBUTION),
+    CircularEvaluationFunction(center=(-50, -50), radius=100, function_type=SpatialEvaluationFunctionType.LINEAR),
+    CircularEvaluationFunction(center=(-50, -50), radius=100, function_type=SpatialEvaluationFunctionType.LINEAR_WT_DISTRIBUTION),
+    SquaredEvaluationFunction(center=(-50, -50), side_length=100, function_type=SpatialEvaluationFunctionType.LINEAR),
+    SquaredEvaluationFunction(center=(-50, -50), side_length=100, function_type=SpatialEvaluationFunctionType.LINEAR_WT_DISTRIBUTION),
+]

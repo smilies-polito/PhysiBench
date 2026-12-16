@@ -65,6 +65,9 @@
 ###############################################################################
 */
 
+// Cell cap: value used if the config does not give user_parameters/max_live_cells
+// (change offline-dataset-failures-cell-cap): selection and protocols stay at 3500,
+// offline and extraction raise it (20000 live) from the config.
 #define MAX_ALIVE_CELLS 3500
 
 #include <cstdio>
@@ -83,6 +86,35 @@
 
 using namespace BioFVM;
 using namespace PhysiCell;
+
+// PhysiBench switches read from <user_parameters> (change
+// clustering-live-counts-early-stop). Off in the template: only the
+// clustering turns them on. A switch missing from the XML counts as off, as for
+// "treatment" in custom.cpp.
+static bool physibench_switch( const std::string& name )
+{
+	return parameters.bools.find_index( name ) != -1 && parameters.bools( name );
+}
+
+// Cell cap from the config (user_parameters/max_live_cells), MAX_ALIVE_CELLS if absent.
+static int physibench_cell_cap( void )
+{
+	return parameters.ints.find_index( "max_live_cells" ) != -1 ? parameters.ints( "max_live_cells" ) : MAX_ALIVE_CELLS;
+}
+
+// Live cells = cycle phase with code PhysiCell_constants::live (14), the
+// same rule with which postprocess.py counts "alive". Dead cells (100, 101, 102)
+// have the death model as cycle and do not count.
+static int count_live_cells( void )
+{
+	int n = 0;
+	for( int i=0; i < (*all_cells).size(); i++ )
+	{
+		if( (*all_cells)[i]->phenotype.cycle.current_phase().code == PhysiCell_constants::live )
+		{ n++; }
+	}
+	return n;
+}
 
 int main( int argc, char* argv[] )
 {
@@ -184,6 +216,18 @@ int main( int argc, char* argv[] )
 		report_file<<"simulated time\tnum cells\tnum division\tnum death\twall time"<<std::endl;
 	}
 	
+	// clustering switches (see physibench_switch)
+	const bool write_live_counts = physibench_switch( "write_live_counts" );
+	const bool stop_on_extinction = physibench_switch( "stop_on_extinction" );
+	const bool cell_cap_live_only = physibench_switch( "cell_cap_live_only" );
+	const int cell_cap = physibench_cell_cap();
+	std::ofstream live_counts_file;
+	if( write_live_counts )
+	{
+		sprintf( filename , "%s/live_counts.txt" , PhysiCell_settings.folder.c_str() );
+		live_counts_file.open( filename );
+	}
+
 	// main loop 
 	
 	try 
@@ -199,15 +243,32 @@ int main( int argc, char* argv[] )
 					log_output( PhysiCell_globals.current_time , PhysiCell_globals.full_output_index, microenvironment, report_file);
 				}
 				
+				int live = -1;
+				if( write_live_counts || stop_on_extinction )
+				{ live = count_live_cells(); }
+
 				if( PhysiCell_settings.enable_full_saves == true )
 				{	
 					sprintf( filename , "%s/output%08u" , PhysiCell_settings.folder.c_str(),  PhysiCell_globals.full_output_index ); 
 					
 					save_PhysiCell_to_MultiCellDS_v2( filename , microenvironment , PhysiCell_globals.current_time ); 
+
+					// one row per saved frame: index, time, live cells
+					if( write_live_counts )
+					{ live_counts_file << PhysiCell_globals.full_output_index << " " << PhysiCell_globals.current_time << " " << live << std::endl; }
 				}
 				
 				PhysiCell_globals.full_output_index++; 
 				PhysiCell_globals.next_full_save_time += PhysiCell_settings.full_save_interval;
+
+				// Extinction: with 0 live cells none can come back (dead cells do not
+				// come back alive, no process adds cells), so all the following
+				// frames would have 0 live. The clustering completes the frames with 0.
+				if( stop_on_extinction && live == 0 )
+				{
+					std::cout << "PhysiBench: no live cells at t=" << PhysiCell_globals.current_time << ", stopping (extinction)" << std::endl;
+					break;
+				}
 			}
 			
 			// save SVG plot if it's time
@@ -239,7 +300,11 @@ int main( int argc, char* argv[] )
 			PhysiCell_globals.current_time += diffusion_dt;
 
 
-			if (get_number_agents() > MAX_ALIVE_CELLS)
+			// Cap: all agents (dead included, as before) or, with
+			// cell_cap_live_only, only the live cells. The message stays the same:
+			// it is the marker that the worker recognises (replicate_rule.CELL_CAP_MARKER).
+			int cap_count = cell_cap_live_only ? count_live_cells() : get_number_agents();
+			if (cap_count > cell_cap)
 			{
 				std::cout << "Warning: The number of live cells exceeds the maximum allowed. Please check your model." << std::endl;
 				
@@ -262,6 +327,9 @@ int main( int argc, char* argv[] )
 					sprintf( filename , "%s/output%08u" , PhysiCell_settings.folder.c_str(),  PhysiCell_globals.full_output_index ); 
 					
 					save_PhysiCell_to_MultiCellDS_v2( filename , microenvironment , PhysiCell_globals.current_time ); 
+
+					if( write_live_counts )
+					{ live_counts_file << PhysiCell_globals.full_output_index << " " << PhysiCell_globals.current_time << " " << count_live_cells() << std::endl; }
 				}
 				break;
 			}

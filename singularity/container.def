@@ -1,5 +1,27 @@
-Bootstrap: library
-From: ubuntu:20.04
+# Reproducible build (2026-11-14), like hpc_setup_helper/remote_container.def:
+#  1. base image pinned by DIGEST: ubuntu:22.04 = jammy-20261020, the tag in
+#     force from 29/10 to 12/11/2026, hence at the build of 06/11/2026;
+#  2. Ubuntu archive frozen with snapshot.ubuntu.com at the instant
+#     20261106T150000Z (the build of 06/11 is from 16:09 UTC);
+#  3. exact conda environment (lock/conda-explicit.txt, URL and build of each
+#     package) and pip packages with exact versions (lock/pip.txt).
+# The locks are read from the container.sif of 06/11/2026. At the end of the build, system
+# packages, conda, pip and libMaBoSS are compared with the locks: if they differ
+# the build fails.
+Bootstrap: docker
+From: ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11
+
+%setup
+    # The snapshot can be reached only over https, but the base image has no
+    # certificates. On the host (which has them) the 3 TLS packages are downloaded
+    # from the snapshot at the lock versions, checked with sha256; %post installs them
+    # before using apt.
+    mkdir -p "${SINGULARITY_ROOTFS}/opt/bootstrap-debs"
+    while read -r h p; do
+        f="${SINGULARITY_ROOTFS}/opt/bootstrap-debs/$(basename "$p")"
+        curl -sfL "https://snapshot.ubuntu.com/ubuntu/20261106T150000Z/$p" -o "$f" || exit 1
+        echo "$h  $f" | sha256sum -c - || exit 1
+    done < lock/bootstrap-debs.txt
 
 
 %runscript
@@ -15,18 +37,29 @@ From: ubuntu:20.04
             export PATH="/opt/mamba/bin:$PATH"
         fi
     fi
-    conda activate bidms
+    conda activate PhysiBench
 %files
     post.bash /opt/post.bash
     ../src/tasks/workflow/env/env.yml /root/env.yml
+    lock /opt/physibench_lock
     ../src/bin/physiboss/PhysiCell /bin/PhysiCell
 
 %environment
 	export PROMPT_COMMAND='source /opt/mamba/init.bash; unset PROMPT_COMMAND'
+	# Use the libstdc++ of the conda env (it has CXXABI_1.3.15 required by scipy/torch);
+	# the system one (ubuntu 22.04) is too old.
+	export LD_LIBRARY_PATH=/opt/mamba/envs/PhysiBench/lib:$LD_LIBRARY_PATH
 
 %post
     export TZ=America/Los_Angeles
-    apt update 
+    # Certificates (see %setup), then the frozen Ubuntu archive (see the header).
+    # (in %post /tmp is the host one, so the .deb files are in /opt)
+    dpkg -i /opt/bootstrap-debs/*.deb && rm -rf /opt/bootstrap-debs
+    # sources.list rewritten entirely: ONLY the snapshot, no live archive.
+    # (The [snapshot=...] option of apt 2.4 also queries the live archive.)
+    SNAP=https://snapshot.ubuntu.com/ubuntu/20261106T150000Z
+    printf 'deb %s %s main restricted universe multiverse\n' $SNAP jammy $SNAP jammy-updates $SNAP jammy-backports $SNAP jammy-security > /etc/apt/sources.list
+    apt update
     apt install -y python3 pip wget
     export DEBIAN_FRONTEND=noninteractive
     export TZ=Etc/UTC
@@ -40,8 +73,25 @@ From: ubuntu:20.04
     apt install -y --only-upgrade libstdc++6
     apt install -y graphviz
 
-    # Build physicell 
-    cd /bin/PhysiCell && make
+    # Build physicell
+    # "make PhysiBench" is the step that CONFIGURES the project: it copies
+    # custom_modules, main.cpp, the project Makefile (which sets
+    # PROGRAM_NAME) and its configs into the PhysiCell root. Without it, "make"
+    # compiles the default sample project (heterogeneity) and the container
+    # does not contain PhysiBench at all.
+    cd /bin/PhysiCell && make PhysiBench && make clean && make
+    # Check that the right project was compiled. The PhysiBench Makefile
+    # sets PROGRAM_NAME := project, which is the binary that the pipeline invokes
+    # (BIN_NAME in physiboss.py, ./project in the HPC scripts).
+    # Without "make PhysiBench" the build produces ./heterogeneity instead, and the
+    # difference would be found only when the simulations are already launched.
+    cd /bin/PhysiCell && test -x ./project || { echo "FATAL: PhysiBench not configured -- './project' missing (built the wrong sample project?)"; exit 1; }
+    # Check of the system packages and of libMaBoSS (conda and pip are checked
+    # in post.bash, after the environment is created).
+    dpkg-query -W -f='${Package} ${Version}\n' | LC_ALL=C sort > /tmp/dpkg.now
+    diff /opt/physibench_lock/dpkg.txt /tmp/dpkg.now || { echo "FATAL: system packages differ from lock/dpkg.txt"; exit 1; }
+    cd /bin/PhysiCell && sha256sum -c /opt/physibench_lock/libmaboss.sha256 || { echo "FATAL: libMaBoSS differs from lock/libmaboss.sha256"; exit 1; }
+    rm -f /tmp/dpkg.now
     # Create symbolic link from unexisting directory - that will be mounted - to PhysiCell config
     cd /bin/PhysiCell && rm -rf config && ln -s /virtualconfig config
     # Same for output

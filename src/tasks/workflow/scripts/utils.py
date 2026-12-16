@@ -17,3 +17,17 @@ def print_and_log(value):
     print(value)
     with open(LOG_PATH, "a") as f:
         f.write(value + "\n")
+
+# Time window of the behavioural signature (phase 0 and phase 1).
+# The paper states "final six recorded time points"; PHYSIBENCH_SIGNATURE_FRAMES
+# allows trying other windows without touching the default: "6" (default),
+# "all" (all saved frames), or an integer N (last N).
+import os as _os
+import numpy as _np
+
+def signature_window(alive_per_frame):
+    spec = _os.environ.get("PHYSIBENCH_SIGNATURE_FRAMES", "6").strip().lower()
+    a = _np.asarray(alive_per_frame)
+    if spec == "all":
+        return a
+    return a[-int(spec):]
