@@ -1,7 +1,22 @@
 **/.snakemake/
 **__pycache__/
 container.sif
-results/*
+output/*
+# Released record of the parent-interface assignments (paper: "released ... alongside the pool"):
+# the directory must be re-included first, or git cannot re-include its file.
+!output/interface/
+output/interface/*
+!output/interface/interface_assignment.jsonl
 data/*
-!data/simulation_dataset/initial_positions.json
+# Released definition of the dataset (change offline-dataset-simulations): the
+# directory must be re-included first, or git cannot re-include its files.
+!data/simulation_dataset/
+data/simulation_dataset/*
+!data/simulation_dataset/initial_conditions.json
+!data/simulation_dataset/extraction_contexts.json
 src/bin/physiboss/
+remote_container.sif
+
+!data/boolean_models/
+data/boolean_models/*
+!data/boolean_models/online_protocols.json

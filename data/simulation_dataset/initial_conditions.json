@@ -1,0 +1,77 @@
+{
+  "format_version": 1,
+  "initial_conditions_seed": 49,
+  "n_conditions": 5,
+  "coverage": {
+    "domain_half": 206.0,
+    "grid": 3,
+    "min_cells_per_sector": 5
+  },
+  "conditions": [
+    {
+      "number": 1,
+      "type": "circle",
+      "center": [
+        28.41163119712389,
+        -11.572891205215633
+      ],
+      "density": 0.6434842438178366,
+      "cell_type": "default",
+      "mode": "sparse",
+      "length": 167.2164944608669,
+      "seed": 287264509
+    },
+    {
+      "number": 2,
+      "type": "square",
+      "center": [
+        -4.26304991810791,
+        -10.719594611958678
+      ],
+      "density": 0.3103903954965853,
+      "cell_type": "default",
+      "mode": "sparse",
+      "length": 178.66783342182208,
+      "seed": 1228171947
+    },
+    {
+      "number": 3,
+      "type": "circle",
+      "center": [
+        -9.53852100140385,
+        10.46305020067895
+      ],
+      "density": 0.969491427815661,
+      "cell_type": "default",
+      "mode": "sparse",
+      "length": 166.32734901177108,
+      "seed": 1615168966
+    },
+    {
+      "number": 4,
+      "type": "circle",
+      "center": [
+        12.799636037458505,
+        -9.167638634085783
+      ],
+      "density": 0.8162823135209878,
+      "cell_type": "default",
+      "mode": "sparse",
+      "length": 184.39505344043465,
+      "seed": 1773195636
+    },
+    {
+      "number": 5,
+      "type": "square",
+      "center": [
+        1.505210551264156,
+        -16.736831099896555
+      ],
+      "density": 0.9500157667530058,
+      "cell_type": "default",
+      "mode": "sparse",
+      "length": 177.03364029368203,
+      "seed": 1095302696
+    }
+  ]
+}

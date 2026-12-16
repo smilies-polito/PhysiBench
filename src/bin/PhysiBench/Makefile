@@ -11,10 +11,19 @@ ifdef PHYSICELL_CPP
 	CC := $(PHYSICELL_CPP)
 endif
 
-### MaBoSS configuration 
-# MaBoSS max nodes
+### MaBoSS configuration
+# MaBoSS max nodes. 256 (not the PhysiCell upstream default of 128): PhysiBench
+# reference models go up to 157 nodes (macrophage) before any mutation, and
+# make_generic() and the mutation operators (mutate()) can add up to MAX_CREATED_NODES=45
+# more (see config.yaml), so the true ceiling is 202 -- 128 is not enough and
+# makes MaBoSS abort with BNException("maximum node count exceeded") instead
+# of failing gracefully (found via physibench_pipeline_smoke_test on
+# macrophage/157 nodes and prostate_cancer/133 nodes). 256 is one of the
+# standard sizes shipped pre-built in the official MaBoSS release that
+# setup_libmaboss.py downloads (alongside 128/512/1024), so a from-scratch
+# build does not need an extra "make Compile_MaBoSS" step.
 ifndef MABOSS_MAX_NODES
-MABOSS_MAX_NODES = 128
+MABOSS_MAX_NODES = 256
 endif
 
 # MaBoSS directory

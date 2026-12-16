@@ -29,13 +29,27 @@ def copy_model_files(src_dir, dest_family_dir, model_name):
         shutil.copy2(src_path, dest_path)
 
 
-def copy_manifest(src_root_dir, dest_root_dir):
-    src_manifest = os.path.join(src_root_dir, "variant_models_manifest.json")
-    if not os.path.isfile(src_manifest):
-        raise FileNotFoundError(f"Missing file: {src_manifest}")
+def write_flat_manifest(manifest_entries, dest_root_dir):
+    """Write manifest.json for the flat layout.
+
+    R3.1.b: bnd_file and cfg_file of variant_models_manifest.json point to the
+    per-model layout (<reference_model>_<variant_ID>_<model_ID>/model.bnd|.cfg),
+    which does not exist here. They are rewritten to the flat layout
+    (<reference_model>/<variant_ID>.bnd|.cfg); every other field is kept as is.
+    The file is always rewritten, so a stale manifest.json from an earlier run
+    cannot survive.
+    """
+    flat_entries = []
+    for entry in manifest_entries:
+        flat = dict(entry)
+        family = entry["reference_model"]
+        model = entry["variant_ID"]
+        flat["bnd_file"] = f"{family}/{model}.bnd"
+        flat["cfg_file"] = f"{family}/{model}.cfg"
+        flat_entries.append(flat)
     dest_manifest = os.path.join(dest_root_dir, "manifest.json")
-    if not os.path.exists(dest_manifest):
-        shutil.copy2(src_manifest, dest_manifest)
+    with open(dest_manifest, "w", encoding="utf-8") as handle:
+        json.dump(flat_entries, handle, indent=4)
 
 
 def build_flat_suite(benchmark_suite, flat_benchmark_suite):
@@ -45,8 +59,6 @@ def build_flat_suite(benchmark_suite, flat_benchmark_suite):
     os.makedirs(flat_benchmark_suite, exist_ok=True)
 
     manifest_entries = load_manifest(benchmark_suite)
-    if manifest_entries:
-        copy_manifest(benchmark_suite, flat_benchmark_suite)
 
     for entry in manifest_entries:
         family = entry.get("reference_model")
@@ -64,6 +76,8 @@ def build_flat_suite(benchmark_suite, flat_benchmark_suite):
         os.makedirs(dest_family_dir, exist_ok=True)
 
         copy_model_files(src_dir, dest_family_dir, model)
+
+    write_flat_manifest(manifest_entries, flat_benchmark_suite)
 
 
 def main():

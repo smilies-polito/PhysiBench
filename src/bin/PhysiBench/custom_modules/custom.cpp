@@ -129,6 +129,10 @@ void create_cell_types( void )
 	cell_defaults.functions.update_phenotype = phenotype_function; 
 	cell_defaults.functions.custom_cell_rule = custom_function; 
 	cell_defaults.functions.contact_function = contact_function; 
+	// Binary consumption of the internalized substance after each call to MaBoSS
+	// (see post_update_intracellular). The input of the mapping reads
+	// "intracellular input_sub" (accumulation since the last call / volume).
+	cell_defaults.functions.post_update_intracellular = post_update_intracellular; 
 	
 	/*
 	   This builds the map of cell definitions and summarizes the setup. 
@@ -209,6 +213,21 @@ void custom_function( Cell* pCell, Phenotype& phenotype , double dt )
 
 void contact_function( Cell* pMe, Phenotype& phenoMe , Cell* pOther, Phenotype& phenoOther , double dt )
 { return; } 
+
+void post_update_intracellular( Cell* pCell, Phenotype& phenotype, double dt )
+{
+	// Binary uptake and consumption: the cell absorbs all the substrate of its
+	// voxel ("sink" uptake_rate in the XML), MaBoSS reads the accumulation since the last
+	// call (signal "intracellular input_sub"), and here, right after the
+	// outputs have been applied, the accumulation is reset to zero. PhysiCell never
+	// consumes the internalized substances by itself (release notes 1.5.0); this is
+	// the equivalent of the "digest" of sample_projects/virus_macrophage, reduced
+	// to a reset.
+	static int nSub = microenvironment.find_density_index( "input_sub" );
+
+	phenotype.molecular.internalized_total_substrates[nSub] = 0.0;
+	return;
+}
 
 void treatment_function () 
 {

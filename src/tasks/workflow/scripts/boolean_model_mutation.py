@@ -39,7 +39,7 @@ class Operator:
     def mutate_operator(self):
         if (self.node_2 is None):
             raise Exception("Cannot mutate unary operator")
-        self.operator = np.random.choice(list(set(['&', '|', '+', '-', '*', '/'])-set([self.operator])))
+        self.operator = np.random.choice(sorted(set(['&', '|', '+', '-', '*', '/']) - set([self.operator])))
     def replace_child(self, new_child):
         if (self.node_2 is None):
             self.node_1 = new_child
@@ -275,6 +275,11 @@ class BooleanModel:
         self.nodes = {}
         self.variables = {}
         self.additional = []
+        # R3.3.a rebuttal: which node of the source model covers each interface
+        # role. Filled by make_generic(); None until it has been
+        # called. It allows documenting the assignment without regenerating the
+        # base pool (the information is otherwise lost in the renaming).
+        self.interface_assignment = None
 
     def to_conjunctive_form(self):
         def recursive_to_conjunctive(node):
@@ -362,7 +367,7 @@ class BooleanModel:
                 node.logic = remove_not_chain(node.logic)
     
         #Goal: logic is flat sequence of ANDs and NOTs. No nested expressions inside NOT
-        # Es A and B and not C ... is allowed. 
+        # E.g. A and B and not C ... is allowed. 
         # A and NOT (B and C) is not allowed
         created = dict()
         def recursive_clean(node):
@@ -394,6 +399,12 @@ class BooleanModel:
                 self.nodes[name] = node
 
     def to_graph_matrix(self, shuffle_nodes=False):
+        """Returns (matrix, names): the signed adjacency matrix (+1 activating,
+        -1 inhibiting) and the list of node names in the same row/
+        column order used to build it. The names are needed for the alignment by name
+        required by DeltaCon (matrix[i][j] alone is not enough to know which
+        real node index i is in a different model -- the index is only the
+        declaration order in the .bnd, not a stable identifier)."""
         num_nodes = len(self.nodes.keys())
         nodes = list(self.nodes.items())
         if shuffle_nodes:
@@ -409,7 +420,7 @@ class BooleanModel:
             elif isinstance(logic, Operator):
                 if (logic.operator == '&'):
                     add_edge_recursive(node_index, logic.node_1, m)
-                    add_edge_recursive(node_index, logic.node_2, m) 
+                    add_edge_recursive(node_index, logic.node_2, m)
                 elif (logic.operator == "!"):
                     add_edge_recursive(node_index, logic.node_1, -m)
                 else:
@@ -419,7 +430,7 @@ class BooleanModel:
         for name, node in nodes:
             node_index = nodes_to_index[name]
             add_edge_recursive(node_index, node.logic)
-        return matrix
+        return matrix, [name for name, _ in nodes]
 
 
     
@@ -517,38 +528,78 @@ class BooleanModel:
             expressions += f"\tDown: {node.down}\n"
         return f"""Model:\n{nodes}\n{variables}\n{expressions}"""
 
-    def make_generic(self):
-        remove_nodes = max(0, len(self.nodes.values())-63)
-        nodes_to_remove = np.random.choice(list(self.nodes.values()), remove_nodes, replace=False)
-        for n in nodes_to_remove:
-            del self.nodes[n.name]
-            n.replaced = np.random.choice(list(self.nodes.values()), 1, replace=False)[0]
-        # 1- Choose input node and set it as input_sub
-        # 2- Choose output node and set it as Survival
-        # 3- One random node becomes sec_activator
-        input_node, output_node, sec_activator, Apoptosis, NonACD = np.random.choice(list(self.nodes.values()), 5, replace=False)
-        del self.nodes[input_node.name]
-        input_node.name = "input_sub"
-        input_node.logic = input_node
-        self.nodes["input_sub"] = input_node
-        del self.nodes[output_node.name]
-        output_node.name = "Survival"
-        self.nodes["Survival"] = output_node
-        del self.nodes[sec_activator.name]
-        sec_activator.name = "sec_activator"
-        self.nodes["sec_activator"] = sec_activator
+    # Interface role -> already existing node names that can cover it.
+    # The first name found in the model is reused and renamed to the
+    # canonical name (the key); if none is present, a random node is renamed.
+    #
+    # The alias "TNF" for the input: if the source model already has a TNF node
+    # (tnf_cell_fate), it must be the one that gets the input_sub role, not a
+    # random node. The mapping in PhysiCell_settings.xml injects the TNF
+    # substrate directly into the input_sub node (no rename at run time).
+    INTERFACE_ALIASES = {
+        "input_sub": ["input_sub", "TNF"],
+        "Survival":  ["Survival"],
+        "Apoptosis": ["Apoptosis"],
+        "NonACD":    ["NonACD"],
+    }
 
-        del self.nodes[NonACD.name]
-        NonACD.name = "NonACD"
-        self.nodes["NonACD"] = NonACD
-        del self.nodes[Apoptosis.name]
-        Apoptosis.name = "Apoptosis"
-        self.nodes["Apoptosis"] = Apoptosis
+    def make_generic(self, assignment=None):
+        # Assign the standard interface: 1 input (input_sub) + 3 outputs (Survival, Apoptosis, NonACD).
+        # Reuse an existing node with the target name (or one of its aliases) if present;
+        # otherwise rename a random node.
+        #
+        # assignment (change two-level-signature-clustering): dict role -> name
+        # of the source node, already drawn by the caller with its own
+        # seeded generator (selection_candidates.py). With assignment=None the
+        # behaviour is the previous one (draw with np.random). Reused roles
+        # (name or alias already present) stay reused in any case:
+        # the assignment must report them equal, otherwise it is an error.
+        interface_names = list(BooleanModel.INTERFACE_ALIASES.keys())
+        # No reserved name can be drawn at random for another role,
+        # otherwise a role processed earlier could consume the node that
+        # a role processed later needs.
+        reserved = {n for names in BooleanModel.INTERFACE_ALIASES.values() for n in names}
+        self.interface_assignment = {}
+        for target in interface_names:
+            existing = next(
+                (self.nodes[name] for name in BooleanModel.INTERFACE_ALIASES[target] if name in self.nodes),
+                None
+            )
+            if existing is not None:
+                node = existing                                 # reuse existing node (target name or alias)
+                if assignment is not None and assignment[target] != node.name:
+                    raise ValueError(f"assignment[{target!r}] = {assignment[target]!r}, but the model "
+                                     f"already has {node.name!r} for that role")
+            elif assignment is not None:
+                name = assignment[target]
+                if name in reserved or name not in self.nodes:
+                    raise ValueError(f"assignment[{target!r}] = {name!r} is not a free node of the model")
+                node = self.nodes[name]
+            else:
+                candidates = [n for n in self.nodes.values() if n.name not in reserved]
+                node = np.random.choice(candidates)             # otherwise pick a random unused node
+            self.interface_assignment[target] = {
+                "source_node": node.name,                       # name in the source model, before the renaming
+                "reused": existing is not None,                 # False = node chosen at random, without biological meaning
+            }
+            if node.name != target:
+                del self.nodes[node.name]
+                node.name = target
+                self.nodes[target] = node
+            if target == "input_sub":
+                node.logic = node                               # input is a free/controllable node
 
+        # MaBoSS run parameters written in the .cfg. Under PhysiBoSS they matter
+        # little: max_time is overwritten at every update with
+        # intracellular_dt/scaling (maboss_network.cpp:127) and time_tick, with
+        # discrete_time=0, is only the time grid of the distributions
+        # of the MaBoSS batch run, which PhysiBoSS does not use (we only need the
+        # final state of the trajectory). Left at the MaBoSS default (0.5)
+        # instead of 0.01 because it is not a choice.
         self.additional = [
             "sample_count=1;",
             "max_time=1;",
-            "time_tick=.01;",
+            "time_tick=0.5;",
             "discrete_time=0;",
             "use_physrandgen=FALSE;",
             "seed_pseudorandom=37;",
@@ -677,9 +728,293 @@ class BooleanModel:
                 candidate.node_3 = negate(candidate.node_3)
         
 
+# ---------------------------------------------------------------------------
+# Reachability (change two-level-signature-clustering, spec
+# structural-candidate-filter). Regulatory graph: edge X -> Y if the name of X
+# appears in the logic or in the rates of Y. Names are read from the exported text,
+# like the script used for the counts on Notion, excluding the
+# tokens preceded by '$' (parameters) or '@' (@logic). No self-loops: a
+# node reaches itself anyway by definition.
+# ---------------------------------------------------------------------------
+
+OUTPUT_ROLES = ("Survival", "Apoptosis", "NonACD")
+INPUT_ROLE = "input_sub"
+_NAME_TOKEN = re.compile(r"(?<![\$@\w])[A-Za-z_]\w*")
+
+
+def regulatory_edges(model):
+    """{X: set of the Y such that X appears in the rule (logic, rate_up, rate_down) of Y}."""
+    names = set(model.nodes)
+    out = {n: set() for n in names}
+    for y, node in model.nodes.items():
+        text = " ".join(e.export() for e in (node.logic, node.up, node.down) if e is not None)
+        for x in set(_NAME_TOKEN.findall(text)) & names:
+            if x != y:
+                out[x].add(y)
+    return out
+
+
+def reachable_from(edges, source):
+    """Nodes reached from source, source included."""
+    seen, stack = {source}, [source]
+    while stack:
+        for w in edges[stack.pop()]:
+            if w not in seen:
+                seen.add(w)
+                stack.append(w)
+    return seen
+
+
+def reached_outputs(model, edges=None, input_name=INPUT_ROLE, outputs=OUTPUT_ROLES):
+    """O(G): the output nodes reached from the input."""
+    edges = edges if edges is not None else regulatory_edges(model)
+    return set(outputs) & reachable_from(edges, input_name)
+
+
+def input_path(model, edges=None, input_name=INPUT_ROLE, outputs=OUTPUT_ROLES):
+    """P(G): nodes reached from the input that reach at least one output."""
+    edges = edges if edges is not None else regulatory_edges(model)
+    forward = reachable_from(edges, input_name)
+    reverse = {n: set() for n in edges}
+    for x, ys in edges.items():
+        for y in ys:
+            reverse[y].add(x)
+    backward = set()
+    for o in outputs:
+        if o in reverse:
+            backward |= reachable_from(reverse, o)
+    return forward & backward
+
+
+# ---------------------------------------------------------------------------
+# LOGICAL comparison of the rules (change budget-batch-maxmin-selection, spec
+# structural-candidate-filter): used for the MUTANTS (duplicates, V_mod, logical
+# graph). Interfaces stay on the textual comparison (regulatory_edges).
+#
+# MaBoSS semantics (BooleanNetwork.h: Add/Sub/Mul/Div in double; And/Or/Xor
+# take (bool) of each side and give 0 or 1; Not gives !(bool)): a value is true if
+# it is different from zero, NaN and infinities included (in C++ (bool)NaN is true, like
+# bool(float('nan')) in Python). Division by zero gives +-inf, 0/0 gives NaN.
+# The export is fully parenthesised, so MaBoSS reads the same tree that
+# we evaluate here. Parameters ($...) are constants at their value in the model.
+# ---------------------------------------------------------------------------
+
+import hashlib as _hashlib
+import itertools as _itertools
+import json as _json
+import math as _math
+
+CANON_MAX_VARS = 16          # above this, the rule of that node is compared as text (counted)
+
+
+class _CanonError(Exception):
+    """The rule cannot be evaluated (unknown symbol, parameter without value...)."""
+
+
+def _div(a, b):
+    if b != 0:
+        return a / b
+    if a == 0 or _math.isnan(a):
+        return float("nan")
+    return _math.copysign(float("inf"), a) * _math.copysign(1.0, b)
+
+
+def eval_logic(expr, values):
+    """Value (float) of the expression with the nodes at `values` {name: 0/1}, MaBoSS semantics."""
+    if isinstance(expr, Node):
+        if expr.replaced is not None:
+            return eval_logic(expr.replaced, values)
+        if expr.name not in values:
+            raise _CanonError(f"node {expr.name} without a value")
+        return float(values[expr.name])
+    if isinstance(expr, Parameter):
+        try:
+            return float(expr.value)
+        except (TypeError, ValueError):
+            raise _CanonError(f"parameter {expr.name} = {expr.value!r} is not a number")
+    if isinstance(expr, Symbol):
+        try:
+            return float(expr.name)
+        except ValueError:
+            raise _CanonError(f"unknown symbol {expr.name}")
+    if isinstance(expr, TernaryOperator):
+        return eval_logic(expr.node_2 if bool(eval_logic(expr.node_1, values)) else expr.node_3, values)
+    if isinstance(expr, Operator):
+        a = eval_logic(expr.node_1, values)
+        if expr.node_2 is None:
+            if expr.operator == "!":
+                return float(not bool(a))
+            raise _CanonError(f"unary operator {expr.operator}")
+        b = eval_logic(expr.node_2, values)
+        op = expr.operator
+        if op == "&":
+            return float(bool(a) and bool(b))
+        if op == "|":
+            return float(bool(a) or bool(b))
+        if op == "^":
+            return float(bool(a) != bool(b))
+        if op == "+":
+            return a + b
+        if op == "-":
+            return a - b
+        if op == "*":
+            return a * b
+        if op == "/":
+            return _div(a, b)
+        raise _CanonError(f"operator {op}")
+    raise _CanonError(f"cannot evaluate {type(expr).__name__}")
+
+
+def _logic_nodes(expr):
+    """Names of the nodes that appear in the logic (sorted)."""
+    found = set()
+
+    def walk(e):
+        if e is None:
+            return
+        if isinstance(e, Node):
+            if e.replaced is not None:
+                walk(e.replaced)
+            else:
+                found.add(e.name)
+        elif isinstance(e, (Operator, TernaryOperator)):
+            for c in e.get_children():
+                walk(c)
+    walk(expr)
+    return sorted(found)
+
+
+def node_canon(model, name, max_vars=None):
+    """(canonical form, fallback) of the node `name`.
+
+    Canonical form = (sorted essential variables, truth table over them as a
+    string of 0/1 in binary order, text of the rates). Two rules with the same logical
+    function have the same form, however they are written. If the variables are more than
+    max_vars or the rule cannot be evaluated, it falls back to the text (fallback = True)."""
+    max_vars = CANON_MAX_VARS if max_vars is None else max_vars
+    node = model.nodes[name]
+    rates = tuple(e.export() if e is not None else None for e in (node.up, node.down))
+    if node.logic is None:
+        return (("NONE",), rates), False
+    vars_ = _logic_nodes(node.logic)
+    if len(vars_) > max_vars:
+        return (("TEXT", node.logic.export()), rates), True
+    try:
+        table = {}
+        for bits in _itertools.product((0, 1), repeat=len(vars_)):
+            table[bits] = bool(eval_logic(node.logic, dict(zip(vars_, bits))))
+    except _CanonError:
+        return (("TEXT", node.logic.export()), rates), True
+    essential = []
+    for i, v in enumerate(vars_):
+        if any(table[b] != table[b[:i] + (1 - b[i],) + b[i + 1:]] for b in table if b[i] == 0):
+            essential.append(i)
+    ess_names = tuple(vars_[i] for i in essential)
+    out = []
+    for bits in _itertools.product((0, 1), repeat=len(essential)):
+        full = [0] * len(vars_)
+        for i, bit in zip(essential, bits):
+            full[i] = bit
+        out.append("1" if table[tuple(full)] else "0")
+    return (("FUNC", ess_names, "".join(out)), rates), False
+
+
+def logical_edges(model, max_vars=None, rules=None):
+    """LOGICAL graph: X -> Y if X is an essential variable of the logic of Y or appears in the
+    rates of Y (like regulatory_edges, without self-loops). With the fallback all the
+    nodes of the logic text are used, as in the textual graph. rules: the canonical forms already
+    computed (canon_rules), to avoid recomputing them."""
+    names = set(model.nodes)
+    out = {n: set() for n in names}
+    for y, node in model.nodes.items():
+        canon = rules[y] if rules is not None else node_canon(model, y, max_vars)[0]
+        logic_part = canon[0]
+        if logic_part[0] == "FUNC":
+            srcs = set(logic_part[1])
+        elif node.logic is not None:
+            srcs = set(_NAME_TOKEN.findall(node.logic.export())) & names
+        else:
+            srcs = set()
+        rate_text = " ".join(e.export() for e in (node.up, node.down) if e is not None)
+        srcs |= set(_NAME_TOKEN.findall(rate_text)) & names
+        for x in srcs:
+            if x != y:
+                out[x].add(y)
+    return out
+
+
+def canon_rules(model, max_vars=None):
+    """{node: canonical form} and number of nodes that fell back to the text."""
+    rules, n_fallback = {}, 0
+    for name in model.nodes:
+        canon, fallback = node_canon(model, name, max_vars)
+        rules[name] = canon
+        n_fallback += fallback
+    return rules, n_fallback
+
+
+def canon_hash(model, max_vars=None, rules=None):
+    """(hash, nodes in fallback): equal for two logically equal models (same nodes,
+    same canonical form of every node, same initial states, same parameters).
+    rules: (canonical forms, fallback) already computed by canon_rules."""
+    rules, n_fallback = rules if rules is not None else canon_rules(model, max_vars)
+    items = sorted((name, _json.dumps(rules[name]), str(model.nodes[name].value)) for name in rules)
+    params = sorted((k, str(v.value)) for k, v in model.variables.items())
+    return _hashlib.sha256(_json.dumps([items, params]).encode()).hexdigest(), n_fallback
+
+
 def save_to_file(model, filename):
     with open(f"{filename}.bnd", 'w') as file:
         file.write(model.export())
     with open(f"{filename}.cfg", 'w') as file:
         file.write(model.export_cfg())
+
+
+
+# ---------------------------------------------------------------------------
+# Mutation operators. Moved here from create_boolean_variants.py (change
+# repo-cleanup-src-data-output) without modifications: same calls to
+# np.random.choice, hence same sequence of mutations for the same state
+# of np.random. MUTATION_P is a MODULE variable: whoever uses mutate() must
+# set boolean_model_mutation.MUTATION_P (a "from ... import *" followed
+# by a local assignment does NOT change it here).
+# ---------------------------------------------------------------------------
+
+# Global variable for mutation probabilities (set via command line)
+MUTATION_P = None
+
+MUTATION_TYPES = [
+    "switch_nodes_logic",
+    "replace_logical_operator",
+    "replace_node_inside_logic",
+    "negate_subexpression",
+    "add_input_to_logic",
+    "add_new_node",
+    "randomize_node_logic",
+    "randomize_parameter",
+]
+
+def mutate(file, temp_dir, N_ITER, created_nodes=0, max_created_nodes=45):
+    n_added = 0
+    mutation_counts = {t: 0 for t in MUTATION_TYPES}
+    print(f"Mutating {file}")
+    with open(f"{file}.bnd", 'r') as bnd_file:
+        with open(f"{file}.cfg", 'r') as cfg_file:
+            boolean_model = BooleanModel()
+            boolean_model.import_from_bnd(bnd_file, cfg_file)
+            for _ in range(N_ITER):
+                operation = np.random.choice(
+                    [boolean_model.switch_nodes_logic, boolean_model.replace_logical_operator,
+                        boolean_model.replace_node_inside_logic, boolean_model.negate_subexpression,
+                        boolean_model.add_input_to_logic, boolean_model.add_new_node, boolean_model.randomize_node_logic,
+                        boolean_model.randomize_parameter],
+                    p=MUTATION_P)
+                if operation == boolean_model.add_new_node:
+                    if created_nodes+n_added >= max_created_nodes:
+                        continue
+                    n_added += 1
+                operation()
+                mutation_counts[operation.__name__] += 1
+            save_to_file(boolean_model, temp_dir + "/tmp_boolean_model")
+    return n_added, mutation_counts
 

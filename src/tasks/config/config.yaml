@@ -3,13 +3,16 @@
 #--------------------------------------------------#
 
 source_boolean_models_dir: "../../data/reference_models"
-base_pool_dir: "../../data/boolean_models/base_pool"
-mutated_boolean_models_dir: "../../data/boolean_models/mutated"
+# Final pool of the selection (mutation phase: 57 interfaces x 35 = 1995 models): it is read by the
+# rules sampling, filtering and resource_characterization (mutation_counts.jsonl). It replaces the old
+# mutated_boolean_models_dir (data/boolean_models/mutated, September pool).
+selected_pool_dir: "../../data/boolean_models/selected_pool"
+# Number of models of the original paper. No longer used by the selection, which aims at
+# about 2000 models with the MUTATION block (change budget-batch-maxmin-selection).
 target_number_of_models: 2122
+# Threshold for the families taken whole (|V| <= 12: macrophage, tnf_cell_fate) and k
+# of the draw of the candidate interfaces of level 1.
 NUM_GENERICS_BY_FAMILY: 12
-
-MIN_DISTANCE: 0.15 # Min. distance threshold to the closest existing model
-MAX_TESTED: 200000 # Quit after testing this number of mutations
 
 MUTATION_P: [
     0.15,  #Switch nodes logic
@@ -25,20 +28,250 @@ MAX_CREATED_NODES: 45 # Max number of new nodes in the mutated model. It prevent
 MIN_MUTATIONS: 10
 MAX_MUTATIONS: 2000
 
+# R3.4.a rebuttal (reviewer 3): one dedicated seed per phase, not a single master
+# seed -- each phase reseeds random/np.random from its own value, so it is
+# reproducible on its own, independent of the order/number of stochastic
+# calls made by the previous phases in the same process.
+# R3.4.a rebuttal: the 48 online evaluation protocols are a RELEASED
+# artifact, not regenerated at every run. The file is read if it exists, and
+# written (after the validation of the protocols) if it is missing. Deleting it is the
+# deliberate way to regenerate it. A file written with another seed, another
+# number of protocols or another shape of the dataclasses aborts the run.
+online_protocols_file: "../../data/boolean_models/online_protocols.json"
+
+PROTOCOL_SEED: 41     # the 48 online evaluation protocols (released file online_protocols_file)
+INTERFACE_SEED: 42    # draw of the candidate interfaces (interface phase of the selection)
+MUTATION_SEED: 43     # draw of the candidate mutants: number of mutations, operators and nodes (mutation phase)
+SAMPLING_SEED: 44     # generation of subjects/contexts for the sampling (rule sampling) -- also the
+                       # seed with which the 215 contexts are subsampled from the 2000 grid
+                       # (doe_covering_array.subsample_pairwise_from_pool, see Context.get_covering_vector
+                       # in offline_sampling.py)
+EXTRACTION_GRID_SEED: 46   # R3.5.a rebuttal: a SINGLE seed shared by all 60 models for the
+                           # covering array of the extraction grid, so the 2000 contexts are
+                           # identical across all models (paired model-to-model comparisons) instead
+                           # of different per model. Used ALSO by rule sampling (same value,
+                           # same starting 2000 grid) to derive the 215 contexts of the
+                           # sampling as a literal subsample -- not a separate t=2 covering
+                           # array -- so the parameters are uniform across the two phases.
+                           # Ranges and convention of the 48 online protocols (change
+                           # unify-context-ranges): period 0.05-0.50 of max_time, duration 0.1-1.0
+                           # of the period, borders 0-10, 10 equally spaced levels.
+INITIAL_CONDITIONS_SEED: 49  # the 5 initial conditions shared by offline and dataset (change
+                             # offline-dataset-simulations): rule initial_conditions draws them once
+                             # and writes them to initial_conditions_file. Read without a default.
+                             # 49 = first free number after the seeds 41-48. If the 5 conditions
+                             # are rejected, this seed is changed and the discarded one is noted.
+
+# R3.5.a rebuttal (reviewer 3): stochastic replicates per context (different
+# random_seed, same combo/context), to estimate the variability due to the
+# simulator -- it does not change the number of distinct contexts (2000 for
+# the extraction, sampling_number_of_contexts for the sampling), it repeats them
+# REPLICATES times each with a different seed. Used by both rule sampling
+# and rule data_extraction_hpc.
+REPLICATES: 3
+
+
+#--------------------------------------------------#
+# Model selection: interface and mutation phases  #
+# (change interface-mutation-selection)            #
+#--------------------------------------------------#
+# A single driver, selection_driver.py --phase interface|mutation (rules interface_selection and
+# mutation_selection of rules/model_selection.smk). For each unit (interface: a base
+# model; mutation: a kept interface) the candidates are simulated in draw order and the
+# batch max-min selection is applied right away (change budget-batch-maxmin-selection, decisions
+# of the user and of the boss of 13-15/11/2026). Only EFFECTIVE (complete) candidates count.
+# Pool = first B, the N most distant from each other are chosen (max-min); r = distance of the last
+# chosen from the previous ones; batch = the next B effective ones; f = share of the batch farther than r from
+# all the chosen; stop if f < SELECTION_STOP_F (strict), otherwise the batch enters the pool;
+# stop anyway at M effective. The unit stops by itself; chunks in flight finish but do not enter
+# the selection.
+interface_output_dir: "../../output/interface"
+mutation_output_dir: "../../output/mutation"
+SELECTION_STOP_F: 0.05
+# Random reference in the report: minimum distance among N models taken at random from the
+# final pool, over DRAWS draws with this seed (median, minimum, maximum).
+SELECTION_RANDOM_BASELINE_SEED: 48
+SELECTION_RANDOM_BASELINE_DRAWS: 100
+# Mutant filter: LOGICAL comparison of the rules (essential variables + truth table
+# with the MaBoSS semantics). Above this number of variables in a rule the
+# table costs too much and that node is compared as text (counted as canon_fallback).
+CANON_MAX_VARS: 16
+# Seed of the repetitions: seed(candidate, r) = sha256("REPLICATE_SEED:id:r")
+# truncated to 31 bits (PhysiCell reads random_seed as int and saturates above
+# 2^31 - 1: bug of the run of 2026-11-07), different for each candidate.
+REPLICATE_SEED: 47
+# Repetitions: rule of Hoad, Robinson and Davies (2007) with jackknife error on
+# S2, in blocks of 2 (user decisions of 2026-11-10): zero filter after the
+# first block, first check at 4, confirmation of one block, cap at 15 (whoever
+# reaches it has the flag cap_reached and stays in the selection). Separate from REPLICATES
+# (offline filtering and extraction).
+# SELECTION_HOAD_E: relative precision on S2 (about half of it on its square root).
+# 0.20 chosen by the user on 2026-11-10 from the pilot (30 candidates for cell_cycle and EGFTNF):
+# 91-96 % of the candidates stop before the cap, against 64-81 % with 0.15 and
+# 23-32 % with 0.10.
+SELECTION_HOAD_E: 0.20
+SELECTION_HOAD_Z: 1.96
+SELECTION_FIRST_CHECK: 4
+SELECTION_BLOCK: 2
+SELECTION_LOOKAHEAD: 2
+SELECTION_MAX_REPLICATES: 15
+# Zero filter: if the mean of the first 2 repetitions has 0 live cells in at least
+# this fraction of the 1728 cells, the candidate is out (it does not respond to the protocols).
+SELECTION_ZERO_FRACTION: 0.70
+# TOTAL limit of chunks in flight of the two phases on the default account, counted from disk
+# under a shared lock (cpu_sapphire 4224 cores, study of 2026-11-10).
+SELECTION_TOTAL_MAX_CHUNKS: 15
+# HPC execution (sbatch selection_pool_job.sh). On the HPC everything is in selection_remote_base:
+# sbatch is launched from there (cd base && sbatch selection_pool_job.sh <chunk>), the sbatch
+# gets base from SLURM_SUBMIT_DIR and writes the logs in base/logs (to be created by hand). The remote
+# folders are the usual ones.
+selection_remote_base: "/home/rsmeriglio/repo/PhysiBench_new_submission"
+selection_pool_script_name: "selection_pool_job.sh"
+selection_remote_jobs_path: "/home/rsmeriglio/repo/PhysiBench_new_submission/jobs"
+selection_remote_results_path: "/home/rsmeriglio/repo/PhysiBench_new_submission/results"
+# Equivalence test (rule selection_equivalence_test): the files of the level 1 campaign against
+# which the interface phase is compared (phase1.json, ids.json, D.npy, parents.json), moved out
+# of the repo by the change interface-mutation-selection.
+selection_equivalence_reference_dir: "../../../../legacy/data/clustering"
+
+# Interface phase (per base model). The families with at most NUM_GENERICS_BY_FAMILY
+# valid interfaces (macrophage, tnf_cell_fate) are all simulated and all the
+# complete ones are kept, without selection.
+INTERFACE:
+  N: 10
+  B: 100
+  M: 1000
+  # Counts per sector: no (only the live ones, as in the campaign of 2026-11-10/12).
+  sectors: false
+  # Base models, in order (chunks are opened in turn on these).
+  families: ["cell_cycle", "EGFTNF", "drosophila", "gastric_cancer", "prostate_cancer",
+             "macrophage", "tnf_cell_fate"]
+  # Interfaces per chunk: 30 ~ 1 hour on 30 workers (estimate of 2026-11-10: ~7 s per simulation
+  # on local disk, 6-15 repetitions x 48 protocols per candidate).
+  chunk_size: 30
+  # SLURM limit per chunk (sbatch --time): a chunk that exceeds it resumes from where it was.
+  time_limit: "02:00:00"
+  # At most this many unfinished chunks at a time in this phase, across ALL families
+  # (6 x 32 cores = 192 cores; study of 2026-11-10), within SELECTION_TOTAL_MAX_CHUNKS.
+  max_chunks: 6
+  # Chunks open at most per family (see MUTATION.max_open_per_unit).
+  max_open_per_unit: 6
+  # No additional HPC account in this phase: only the default account (remote_url).
+  extra_accounts: []
+
+# Mutation phase (per interface kept by the interface phase): 57 x 35 = 1995 models,
+# checks at 700 and 1050.
+MUTATION:
+  N: 35
+  B: 350
+  M: 1050
+  # Counts per sector: yes (37 rows of 9 live cells per sector, internal use, they do not enter
+  # the selection).
+  sectors: true
+  # Interfaces: "all" (all the kept ones) or a list, e.g. ["cell_cycle__I003"].
+  units: "all"
+  # Mutants per chunk (one chunk = a single interface). 60 from 2026-11-15: in the pilot 30
+  # EGFTNF mutants = 10 minutes (70 % die after 2 replicates); prostate is about 3 times
+  # slower. 180 from 2026-11-19 (change level2-bigger-chunks): chunks opened before stay at 60.
+  chunk_size: 180
+  # Bigger chunks and longer limit (change level2-bigger-chunks, user decisions of
+  # 2026-11-19). Measures on 541 chunks of 60: jobs start ~9.3 per hour (priority), on average ~7
+  # slots busy out of 30; the 2 h limit cuts 82 % of the prostate_cancer chunks (median
+  # 170 min for 60 mutants), 30 % of macrophage, 4 % of gastric_cancer, and every cut redoes
+  # the queue. 2026-11-20: with 12 h jobs started ~2.5/h (against 9.3/h with 2 h): they do not fit in the
+  # backfill gaps. From here: 90 mutants for macrophage and prostate_cancer, 180 for the others.
+  # - chunk_size_by_family: mutants per chunk of the listed families (the others: chunk_size).
+  #   It applies to NEW chunks: the open ones stay as they are.
+  chunk_size_by_family:
+    prostate_cancer: 90
+    macrophage: 90
+  # - time_limit: SLURM limit of the chunks of the families not listed in time_limit_by_family.
+  # - time_limit_by_family (change level2-time-limit-by-family): SLURM limit per family,
+  #   chosen at every submission (resubmissions too). Values (design D3): p99.5 of the duration estimated
+  #   by resampling the measured chunks, + >= 10 min (5 min of signal and the collection), rounded to the
+  #   quarter hour: EGFTNF 1.8 h, cell_cycle 2.0, tnf_cell_fate 2.4 (only 10 samples: extra
+  #   margin), drosophila 4.3, gastric_cancer 5.5, prostate_cancer (90) 6.5, macrophage (90) 7.0.
+  #   Format "HH:MM:SS" in quotes (without them, YAML reads it as a number), at most 24:00:00.
+  time_limit: "06:00:00"
+  time_limit_by_family:
+    EGFTNF: "02:15:00"
+    cell_cycle: "02:30:00"
+    tnf_cell_fate: "03:00:00"
+    drosophila: "04:45:00"
+    gastric_cancer: "06:00:00"
+    prostate_cancer: "07:00:00"
+    macrophage: "07:30:00"
+  # Guard on the mutant draw: the draw advances in blocks of draw_block mutants
+  # (up to multiples of the block), each with at most draw_attempts_factor x block attempts;
+  # the first short block makes the interface "draw exhausted". It does not depend on the
+  # chunk size; 60 = exactly the draw made with the chunks of 60.
+  draw_block: 60
+  draw_attempts_factor: 100
+  # Full slots, fast ones first (change level2-fill-slots-fast-first, 2026-11-21).
+  # - family_priority: free slots go first to the interfaces without open chunks, in
+  #   this family order (those not listed after, in the order of parents.json); within a
+  #   family first the one with fewer chunks. Order (design D1): minutes of a 32-core job per
+  #   effective mutant, measured on 21/11: EGFTNF 1.4, cell_cycle 1.5, tnf_cell_fate 1.6,
+  #   drosophila 2.9, gastric_cancer 3.5, macrophage 7.6, prostate_cancer 8.1. Empty list: round-robin
+  #   turns among the families.
+  family_priority: [EGFTNF, cell_cycle, tnf_cell_fate, drosophila, gastric_cancer, macrophage,
+                    prostate_cancer]
+  # - max_open_per_unit: chunks open at most per interface (1 = one at a time). An extra chunk
+  #   opens only if no interface without a chunk is waiting and if the effective ones expected
+  #   with the mutants already assigned (done + yield x pending, design D3) stay below the next
+  #   check: waste at a check of about one chunk at most. 30 = no limit beyond the
+  #   slots and the waste.
+  max_open_per_unit: 30
+  # Additional HPC accounts (change two-hpc-accounts-level2). The default account stays
+  # remote_url with SELECTION_TOTAL_MAX_CHUNKS as cap. Each additional account has its own
+  # base folder (jobs/, results/, logs/, same container, tools, config_template and script,
+  # checked with sha256 at start) and its own cap max_chunks (mandatory, integer >= 0;
+  # 0 = no new chunk, those in flight are followed to the end). A chunk always stays
+  # on the account where it started. smilies was authorised by the user on 2026-11-19 only for the
+  # campaign of that date (finished): every new use must be authorised again, so the entry is
+  # commented out. To reactivate it, remove the comments after the authorisation.
+  extra_accounts: []
+  #  - name: smilies
+  #    remote_url: "smilies@hpc-legionlogin.polito.it"
+  #    remote_base: "/home/smilies/smeriglio/PhysiBench_new_submission"
+  #    max_chunks: 15
 
 #--------------------------------------------------#
 # Sensitivity Analysis / Sampling                  #
 #--------------------------------------------------#
 
-sampling_dir: "../../results/sampling"
+sampling_dir: "../../output/sampling"
+# Completion marker of the offline (change offline-dataset-failures-cell-cap, D7):
+# it is the ONLY output of the rule sampling. The results folder is not an output
+# of Snakemake, which would otherwise delete it if the rule fails or is resumed
+# with --rerun-incomplete. The client writes it only when the plan is complete.
+sampling_done_file: "../../output/sampling.done"
 sampling_number_of_contexts: 215
-sampling_number_of_subjects: 2122
+# Cell cap of offline and extraction (change offline-dataset-failures-cell-cap,
+# user decision 2026-12-03): 20000 LIVE cells, instead of the 3500 of selection and
+# protocols. Measured: the 36 simulations of the test that touched 3500 all reach
+# the end, at most 4462 live (tmp_tests/cell_cap_nocap). A simulation that still touches
+# the cap is kept, marked (run_info: stop = cell_cap).
+OFFLINE_EXTRACTION_MAX_LIVE_CELLS: 20000
+
+# Splitting of the filtering between two clusters (Polito / Unito). With both set to null
+# the run covers all subjects, as always. DO NOT split the pool folder:
+# the subject index is the position in the sorted list, so both
+# sides would restart from zero and the job names would overlap in the merge.
+# Both sites enumerate the WHOLE pool and submit only their own range.
+# Before merging the results: compare the digests (per model: assigned initial
+# condition and its recipe, from initial_conditions.json)
+#   python3 workflow/scripts/offline_sampling.py ... --initial-positions-digest sito.json
+#   python3 workflow/scripts/offline_sampling.py ... --compare-digests a.json b.json
+# After the merge: --check-merged, then --scores-only.
+sampling_subject_start: null
+sampling_subject_end: null
 
 # Remote execution settings (set use_remote to true to enable)
 use_remote: false
 remote_user: "(user)"  # e.g., "user"
 remote_host: "(domain)"  # e.g., "hpc-server.domain"
-remote_url: "(user)@(domain)"  # e.g., "user@hpc-server.domain"
+remote_url: "rsmeriglio@hpc-legionlogin.polito.it"
 remote_results_path:  "/home/(user)/(some_path)/results_dir"  # e.g., "/home/user/results"
 remote_failed_path: "/home/(user)/(some_path)/failed_jobs"  # e.g., "/home/user/failed"
 remote_temp_path: "/home/(user)/(some_path)/jobs"  # e.g., "/home/user/temp"
@@ -46,41 +279,240 @@ hpc_script_name: "/home/(user)/(some_path)/run_job.sh"
 max_jobs_stop: 480
 max_jobs_resume: 210
 
+# Execution backend, shared by rule sampling and rule data_extraction_hpc:
+#   "local-pool" (DEFAULT): few SLURM jobs (local_pool_chunk_total), each
+#     runs a pool of local workers on a whole node (tubulomodel
+#     Morris/Sobol style) -- it requires a dedicated sbatch script pre-configured
+#     on the HPC (see hpc_setup_helper/sampling_pool_job.sh,
+#     hpc_setup_helper/extraction_pool_job.sh) and local_pool_chunk_worker.py
+#     + local_pool_backend.py pre-deployed next to postprocess.py
+#     (same path as PYTHON_TOOLS_PATH already used by run_job_data_extraction.sh).
+#     Validated end-to-end at reduced scale (physibench_pipeline_smoke_test,
+#     native variant without container) before being promoted to default.
+#   "remote-per-job": one SLURM job per simulation (use_remote/max_jobs_stop/
+#     max_jobs_resume) -- selectable explicitly (--backend remote-per-job)
+#     when the dedicated sbatch for local-pool is not yet configured
+#     on the target HPC.
+execution_backend: "local-pool"
+local_pool_chunk_total: 10   # fallback, if local_pool_sampling_chunk_total is missing
+
+# Only for the sampling (1995 x 215 x 3 = 1,286,775 simulations). The extraction has no
+# number of slices: a chunk is one model x 500 contexts (see below).
+# Fixed value, chosen by hand. Duration estimated from the times of the pilot with 215
+# contexts (November 2026, local): on average ~11 s per simulation, ~33 s
+# for the prostate models, 5-8 s for the other families; on the HPC count
+# 1.3-1.5 times more. With 100 slices a chunk has ~12,900 simulations, ~430
+# per worker: ~1.5-2 h, up to ~4-6 h if it is made only of prostate
+# models (chunks are contiguous slices of models). The 24 h of walltime
+# are largely enough.
+# The number of slices is also the number of SLURM jobs to submit: beyond
+# the cap per account (OFFLINE_HPC.max_chunks) they wait on the client.
+local_pool_sampling_chunk_total: 100    # ~1.5-2 h/chunk on 30 workers, pilot times
+# SLURM limit per chunk of the offline (sbatch --time, overrides the 24 h of the script).
+# User decision of 2026-12-03: with 24 h the jobs do not fit in the backfill gaps
+# (in the selection: ~2.5 starts/h with 12 h against ~9.3/h with 2 h). Mean times per
+# simulation in the pilot offline215_positions (70 models, 215 contexts x 3): prostate 30.5 s,
+# macrophage 14.2 s, drosophila 6.7, gastric 5.0, tnf 3.9, EGFTNF 3.4, cell_cycle 3.2.
+# A chunk has ~430 simulations per worker; x 1.4 on the HPC: prostate ~5 h, macrophage ~2.4 h,
+# the others <= ~1.1 h. A chunk with at least one slow model gets the long limit
+# (chunks 70-98 out of 100). Cut by the limit, a chunk collects what it has finished and the
+# client resubmits only the rest.
+# 2026-12-05 (change offline-gastric-time-limit, D5): computation measured per whole chunk
+# (postprocess included) EGFTNF 44-81 min, cell_cycle 42-82, drosophila 56-103, gastric up
+# to ~3.1 h; estimated from the pilot relative to EGFTNF macrophage ~3.3 h (max ~4.7), prostate ~7 h
+# (max ~8.5). With the 30 min warning margin: 2 h of computation for the short chunks, 8.5 h for the slow ones.
+local_pool_sampling_time_limit: "02:30:00"
+local_pool_sampling_time_limit_slow: "09:00:00"
+# 2026-12-05 (change offline-gastric-time-limit): gastric_cancer too. Measured on the HPC,
+# postprocess included (~3 s): 21-26 s mean per simulation (long tail; median 4-8 s),
+# 2.5-3.1 h per whole chunk; with 2 h the chunks 52-68 were cut.
+local_pool_sampling_slow_families: ["prostate_cancer", "macrophage", "gastric_cancer"]
+# Walltime warning for the offline chunks, in seconds (sbatch --signal=B:TERM@<s>,
+# overrides the #SBATCH --signal=B:TERM@300 of the script; change offline-gastric-time-limit).
+# The final collection of a whole chunk (mv + tar of ~50,000 files, 1.4-3 GB, on the shared
+# disk of the HPC) takes 13-24 min: with 300 s the job was killed before the tar and the
+# marker, and the client downloaded file by file. Absent: the one of the script stays.
+local_pool_sampling_signal_margin: 1800
+# Extraction (change dataset-campaign-continuous-queue): one chunk = one model x a block of
+# 500 contexts x 5 conditions x 3 replicates = 7,500 simulations minus those already present;
+# 60 models x 2000 contexts = 240 chunks, in a single queue ordered by block, without waiting
+# between one block and the next. Same limits as the offline: from the times measured in the offline a
+# chunk lasts a median 0.6 h (fast families) and 0.8 h (slow, at most 4.4 h) for the
+# models that pass all the metrics. Whoever exceeds the limit is collected and
+# resubmitted only for the rest.
+# 2026-12-11 (user): limits reduced from 2:30/9:00 to 2:00/6:00 to start sooner in the gaps
+# of the queue. From the 18 measured chunks and the offline times: no fast chunk exceeds
+# 1.5 h of useful computation; 4 slow models per block are interrupted and resumed.
+# Applied also to the jobs already in the queue (scontrol update) on the same day.
+local_pool_extraction_time_limit: "02:00:00"
+local_pool_extraction_time_limit_slow: "06:00:00"
+local_pool_extraction_slow_families: ["prostate_cancer", "macrophage", "gastric_cancer"]
+local_pool_extraction_signal_margin: 1800
+
+# Note on cores: cpu_sapphire has nodes of 96 cores, and the sbatch scripts ask for
+# --cpus-per-task=32, so one node hosts THREE chunks. The number of slices is
+# the number of 32-core slots, not of nodes. compute_workers reserves 2 of them,
+# so the effective workers per chunk are 30, not 32: duration estimates
+# must be done on that.
+local_pool_poll_interval: 30
+local_pool_sampling_script_name: "sampling_pool_job.sh"
+local_pool_extraction_script_name: "extraction_pool_job.sh"
+
+# HPC accounts of the local-pool backend (change two-hpc-accounts-offline): one block for
+# the offline (rule sampling) and one for the extraction (rules reuse_test and
+# data_extraction_hpc), with the same shape, kept separate as in the code and in the paper.
+# - The default account is remote_url; remote_base is its base folder on the HPC, with
+#   jobs/, results/, logs/, container.sif (+ container_sandbox/), tools/, config_template/
+#   and the pool script (with base= equal to remote_base). The local-pool no longer reads
+#   remote_temp_path, remote_results_path and extraction_remote_base (they stay for the
+#   remote-per-job backend).
+# - max_chunks: attempts in flight at most on that account (integer >= 0; 0 = no
+#   new attempt, those in flight are followed to the end). Counted from the records on disk
+#   (chunk_logs/<attempt>/submitted.json), so also after a client restart.
+# - extra_accounts: additional accounts, each with name, remote_url, remote_base and
+#   max_chunks (mandatory). A new attempt goes to the account with the most free slots (on a
+#   tie the order below) and stays there until it is collected; the next attempt can
+#   go to another account.
+# - At start the client checks every account: folders present, base= of the script, and
+#   sha256 of script (without the base= line), tools/, config_template/ and container.sif
+#   equal to those of the default account.
+# Caps chosen by the user on 2026-12-03: 15 + 15 per stage, as in the selection.
+# smilies must be authorised again at every new use (authorised by the user on 2026-12-03 for
+# offline and extraction).
+OFFLINE_HPC:
+  remote_base: "/home/rsmeriglio/repo/PhysiBench_new_submission"
+  max_chunks: 15
+  extra_accounts:
+    - name: smilies
+      remote_url: "smilies@hpc-legionlogin.polito.it"
+      remote_base: "/home/smilies/smeriglio/PhysiBench_new_submission"
+      max_chunks: 15
+
+EXTRACTION_HPC:
+  remote_base: "/home/rsmeriglio/repo/PhysiBench_new_submission"
+  max_chunks: 15
+  extra_accounts:
+    - name: smilies
+      remote_url: "smilies@hpc-legionlogin.polito.it"
+      remote_base: "/home/smilies/smeriglio/PhysiBench_new_submission"
+      max_chunks: 15
+    - name: rbardini
+      remote_url: "rbardini@hpc-legionlogin.polito.it"
+      remote_base: "/home/rbardini/smeriglio/PhysiBench_new_submission"
+      max_chunks: 15
+
 #--------------------------------------------------#
 # Filtering of models                              #
 #--------------------------------------------------#
-filtering_output_dir: "../../results/filtering" # Store there filtering related
+filtering_output_dir: "../../output/filtering" # Store there filtering related
+# Change screening-threshold-figure: figure of the thresholds (supplementary, S2).
+filtering_figures_dir: "../../output/filtering_figures"
 filtered_output_dir: "../../data/boolean_models/benchmark_suite" # Store the final, filtered dataset and a manifest file
-filtered_output_dir_flattened: "../../data/boolean_models/filtered" 
-mean_threshold: 0.0
-abs_std_threshold: 10 #30.0
-norm_std_threshold: 0.05 #0.2
+filtered_output_dir_flattened: "../../data/boolean_models/filtered"
+# Metrics of the offline filtering (change offline-filter-spatial-metrics, 2026-12-09):
+# measures per simulation from the offline store (cells at frame 0; live cells also per
+# sector, centroid, aggregates and elongation at the final frame), one row per simulation, no thresholds.
+offline_metrics_dir: "../../output/offline_metrics"
+offline_metrics_workers: 16
+# No model is removed: all 1995 are released. Four metrics per model
+# (mean of the replicates per context, then sigma with ddof = 0 over the contexts); it passes if
+# value >= threshold. recommended = at least one (OR), passes_all_metrics = all four (AND).
+# All keys are mandatory. The two fragmentation_contact_um and
+# fragmentation_min_cells change the measure: changing them reruns offline_metrics.
+offline_filter:
+  population_sector_sigma_min: 0.15  # per sector: sigma of live/(initial/9) over the contexts
+  population_min_sectors: 8          # sectors (out of 9) that must reach it
+  position_min_cells: 9              # contexts below (mean of the replicates): excluded from the position
+  position_min_contexts: 30          # remaining contexts needed to evaluate the position (out of 215)
+  position_sd_min_um: 33.64          # standard distance; 2 cell diameters (2 x 16.82)
+  fragmentation_contact_um: 16.82    # distance between centres for contact (1 diameter); measure
+  fragmentation_min_cells: 6         # minimum cells to count an aggregate; measure
+  fragmentation_sigma_min: 1         # sigma of the number of aggregates over the contexts
+  shape_min_contexts: 30             # contexts with at least one aggregate needed to evaluate the shape (out of 215)
+  shape_sigma_min: 0.20              # sigma of the elongation (1 - b^2/a^2) over the contexts
+
+# Dataset models (change dataset-model-selection): for each of the 4 metrics, among the
+# models that pass it, the top ones by sigma and the top ones by outlier strength. Whoever is already
+# chosen or too similar to one chosen for the same metric is skipped. All mandatory.
+dataset_selection:
+  models_by_sigma: 8                 # per metric
+  models_by_outliers: 7              # per metric; (8 + 7) x 4 = 60 models
+  max_correlation: 0.85              # maximum |r| among the models chosen for the same metric
+  min_common_contexts: 30            # common contexts for r to be defined
+  outlier_z: 3.5                     # modified z beyond which a context is an outlier
+
+# R1.2.a rebuttal (change resource-characterization): structure, rules changed with respect
+# to the parent interface, offline outputs; per family and recommended vs no metric.
+resource_characterization_dir: "../../output/resource_characterization"
+RESOURCE_CHARACTERIZATION_NUM_PROCESSES: 4
+# R3.3.a rebuttal (change interface-effect-quantification): edges removed at the input node by the
+# 57 interfaces and distances between interfaces of the same family on the 48 phase 1 protocols.
+interface_effect_dir: "../../output/interface_effect"
+# R3.5.a rebuttal (change dataset-variance-decomposition): ANOVA decomposition of the variance
+# of the dataset into model, context, initial configuration, interactions and replicates.
+variance_decomposition_dir: "../../output/variance_decomposition"
+VARIANCE_DECOMPOSITION_NUM_PROCESSES: 16
+# R3.6.a / R1.2.b (change behavioral-heterogeneity-levels): behavioural statistics at four
+# levels with the definitions of the selection (offline_filter, dataset_selection); the dataset
+# is remeasured with the elongation (parts per store file, resumable).
+behavioral_levels_dir: "../../output/behavioral_levels"
+BEHAVIORAL_LEVELS_NUM_PROCESSES: 16
+# Release (change dataset-release-export): the pipeline writes the layout of the paper
+# (Data Records, "Directory organization") unzipped. Here only the records of the release.
+release_dir: "../../output/release"
+EXPORT_NUM_PROCESSES: 16
 
 
 #--------------------------------------------------#
 # Static distance measures                         #
 #--------------------------------------------------#
-static_distance_dir: "../../results/static_distances"
-STATIC_DISTANCE_NUM_PROCESSES: 32
-STATIC_DISTANCE_MAX_GRAPHS: -1 # -1 to use all graphs
-STATIC_DISTANCE_USE_GLOBAL: 0
-STATIC_DISTANCE_MEASURES: 
-    - "DeltaCon"
-    - "IpsenMikhailov"
-    - "QuantumJSD"
+static_distance_dir: "../../output/static_distances"
+# Change structural-distance-subset-figures: figures and reports on the 944 recommended and on the 60.
+static_distance_subsets_dir: "../../output/static_distances_subsets"
+static_distance_test_dir: "../../output/static_distances_test" # test on toy networks (table for the supplementary)
+static_distance_partial_dir: "../../output/static_distances_partial" # blocks of rows to resume an interrupted computation (outside the snakemake output)
+STATIC_DISTANCE_NUM_PROCESSES: 28
+STATIC_DISTANCE_MAX_PER_FAMILY: -1 # -1 = all models; otherwise a subsample with a seed per family (tests)
+STATIC_DISTANCE_CONTROL_COPIES: 8 # copies with permuted nodes for each reference model (control)
+STATIC_DISTANCE_SEED: 42 # permutations of the control and subsampling
+STATIC_DISTANCE_MEASURES: # library functions with default parameters: netrd 0.3.0, POT 0.9.7
+    - "IpsenMikhailov"     # netrd, undirected unsigned graph (P|N)
+    - "PortraitDivergence" # netrd, directed unsigned graph, edges regulator -> target
+    - "NetworkGW"          # POT ot.batch.solve_gromov_batch, (P, N) vector per ordered pair of nodes
 
 
 #--------------------------------------------------#
 # Data extraction                                  #
 #--------------------------------------------------#
-extraction_grid_size: 2000
+extraction_grid_size: 2000            # rows of the grid (single numbering 1-2000)
+extraction_number_of_contexts: 2000   # dataset block: 500, 1000, 1500 or 2000 (the first N contexts); to stop earlier, lower it and restart the client
+# Other models of the suite on the same contexts (README section 6, "Other models"):
+# a list of model_ID of final_pool.csv, e.g. [0, 1817]; null = the 60 of model_selection.json.
+# When set, the model list, working files, markers and exported dataset go to
+# extraction_models_dir, so the released dataset and its markers are never touched.
+extraction_models: null
+extraction_models_dir: "../../data/simulation_other_models"
 extraction_max_concurrent: 90
 extraction_save_time: 60
 extraction_max_retries: 1
 extraction_stale_minutes: 1500
 extraction_results_dir: "../../data/simulation_dataset"
-extraction_init_pos_json: "../../data/simulation_dataset/initial_positions.json"
-extraction_times_dir: "../../data/simulation_dataset/times"
+# Released files that define the dataset (change offline-dataset-simulations):
+# the 5 initial conditions (recipe: geometry + filling seed) and the
+# single numbering of the contexts (1-215 offline, 216-2000 the rest of the pool).
+initial_conditions_file: "../../data/simulation_dataset/initial_conditions.json"
+extraction_contexts_file: "../../data/simulation_dataset/extraction_contexts.json"
+# Reuse test (14 offline runs redone with the extraction code) and marker
+# of the conversion of the offline runs into the dataset. Outside the released dataset.
+reuse_test_file: "../../output/reuse_test/reuse_test.json"
+reuse_test_scratch_dir: "../../output/reuse_test/runs"
+conversion_done_file: "../../output/conversion/conversion_done.json"
+# Working files of the extraction, outside the released dataset (change dataset-release-export, D4):
+# per model <work>/<model>/data/store and <work>/<model>/converted.json, the times and the done marker.
+extraction_work_dir: "../../data/simulation_work"
+extraction_times_dir: "../../data/simulation_work/times"
+# Completion marker of the extraction: the only output of data_extraction_hpc (D7).
+extraction_done_file: "../../data/simulation_work/extraction.done"
 
 # Extra HPC settings
 extraction_remote_base: "/home/(user)/(some_path)" # Base directory on the HPC
@@ -90,7 +522,7 @@ extraction_remote_script: "/home/(user)/(some_path)/run_job_data_extraction.sh"
 #--------------------------------------------------#
 # Individual Simulations Run                       #
 #--------------------------------------------------#
-simulations_run_base_output: "../../results/simulations_run"
+simulations_run_base_output: "../../output/simulations_run"
 protocol_treatment_duration: 0.5
 protocol_treatment_period: 0.1
 protocol_xmin: 0

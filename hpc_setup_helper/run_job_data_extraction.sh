@@ -79,7 +79,7 @@ echo "container_runtime=$CONTAINER_RUNTIME"
 # --- SIMULAZIONE (CPU time: user+sys) ---
 mkdir -p "$job_path/post_json"
 if ! ( TIMEFORMAT=$'user=%U\nsys=%S\nelapsed=%E'
-       { time "$CONTAINER_RUNTIME" exec --cleanenv --bind "$job_path:/mounted" \
+       { time "$CONTAINER_RUNTIME" exec --cleanenv --env PYTHONNOUSERSITE=1 --bind "$job_path:/mounted" \
              "$SIM_CONTAINER" bash -lc 'cd /opt/PhysiCell && ./project' \
              > "$job_path/container_stdout.log" 2> "$job_path/container_stderr.log"; } \
        2> "$TIME_SIM_TXT"
@@ -109,7 +109,7 @@ echo "$job_name,$SLURM_JOB_ID,0" >> "$job_path/job_info.txt"
 
 # --- POSTPROCESS (CPU time: user+sys) ---
 if ! ( TIMEFORMAT=$'user=%U\nsys=%S\nelapsed=%E'
-       { time "$CONTAINER_RUNTIME" exec --cleanenv --bind "$job_path:/mounted" \
+       { time "$CONTAINER_RUNTIME" exec --cleanenv --env PYTHONNOUSERSITE=1 --bind "$job_path:/mounted" \
              "$PY_CONTAINER" python3 "$PYTHON_TOOLS_PATH/postprocess.py" \
              --job-dir "/mounted" --suffix "$SUFFIX"; } \
        2> "$TIME_POST_TXT"
