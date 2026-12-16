@@ -136,7 +136,26 @@ def distance_rows():
             ok = matches(expected[m], v)
             rows.append(["distance", case, desc, m, expected[m], f"{v:.6g}",
                          "reported" if ok is None else ("yes" if ok else "NO")])
+    rows += im_normalization_rows(base)
     return rows
+
+
+def im_normalization_rows(base):
+    """Ipsen-Mikhailov with per-graph normalization (change ipsen-mikhailov-size-normalization):
+    equal to netrd on graphs of equal size; symmetric in the argument order on graphs of
+    different size."""
+    m = "IpsenMikhailov"
+    g0 = pds.prepare(m, *base)
+    same = pds.prepare(m, *matrices(BASE_ARCS + [("A", "E", "+")], BASE_NODES))
+    big = pds.prepare(m, *matrices(BASE_ARCS + [("E", "F", "+")], BASE_NODES + ["F"]))
+    ours, lib = pds.ipsen_mikhailov(g0, same), pds.netrd.distance.IpsenMikhailov().dist(g0, same)
+    ab, ba = pds.ipsen_mikhailov(g0, big), pds.ipsen_mikhailov(big, g0)
+    return [
+        ["im_normalization", "equal size vs netrd", "A->E (+) added, 5 nodes both", m,
+         f"netrd {lib:.6g}", f"{ours:.6g}", "yes" if abs(ours - lib) <= 1e-9 else "NO"],
+        ["im_normalization", "different size, both orders", "node F and E->F (+) added, 5 vs 6 nodes", m,
+         f"d(a,b) = d(b,a)", f"{ab:.6g} / {ba:.6g}", "yes" if abs(ab - ba) <= 1e-9 and ab > 1e-9 else "NO"],
+    ]
 
 
 def write_tables(out, rows, versions):
@@ -167,7 +186,7 @@ def main():
         print(" | ".join(str(x) for x in r))
     if failed:
         sys.exit("graph construction differs from the expected arcs in: " + ", ".join(failed))
-    nd = [f"{r[1]} / {r[3]}" for r in rows if r[0] == "distance" and r[6] == "NO"]
+    nd = [f"{r[1]} / {r[3]}" for r in rows if r[0] in ("distance", "im_normalization") and r[6] == "NO"]
     if nd:
         print("distance cases different from the expectation (recorded, not a failure): " + ", ".join(nd))
 

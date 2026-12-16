@@ -486,6 +486,12 @@ STATIC_DISTANCE_MEASURES: # library functions with default parameters: netrd 0.3
 #--------------------------------------------------#
 extraction_grid_size: 2000            # rows of the grid (single numbering 1-2000)
 extraction_number_of_contexts: 2000   # dataset block: 500, 1000, 1500 or 2000 (the first N contexts); to stop earlier, lower it and restart the client
+# Other models of the suite on the same contexts (README section 6, "Other models"):
+# a list of model_ID of final_pool.csv, e.g. [0, 1817]; null = the 60 of model_selection.json.
+# When set, the model list, working files, markers and exported dataset go to
+# extraction_models_dir, so the released dataset and its markers are never touched.
+extraction_models: null
+extraction_models_dir: "../../data/simulation_other_models"
 extraction_max_concurrent: 90
 extraction_save_time: 60
 extraction_max_retries: 1

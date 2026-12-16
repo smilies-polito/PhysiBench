@@ -47,6 +47,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+plt.rcParams["font.size"] = 9   # figures drawn near their printed width (change ipsen-mikhailov-size-normalization)
 import physibench_palette as pal
 import numpy as np
 import pandas as pd
@@ -341,19 +342,21 @@ def _box_by_family(ax, models, col, ylabel, log=False):
     ax.set_ylabel(ylabel)
     if log:
         ax.set_yscale("symlog", linthresh=1)
+        ax.set_ylim(bottom=0)   # counts: no negative part of the symlog axis
     ax.grid(axis="y", alpha=0.3)
 
 
 def figure_size(models, out_dir):
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+    fig, axes = plt.subplots(1, 2, figsize=(6, 2.8))
     _box_by_family(axes[0], models, "nodes", "Nodes per model")
     _box_by_family(axes[1], models, "arcs", "Arcs per model")
+    fig.tight_layout()
     _save(fig, out_dir, "fig1_network_size")
 
 
 def figure_degrees(nodes, models, out_dir):
     fams = _fams(models)
-    fig, axes = plt.subplots(2, len(fams), figsize=(2.4 * len(fams), 4.8), sharey="row")
+    fig, axes = plt.subplots(2, len(fams), figsize=(1.15 * len(fams), 3.4), sharey="row")
     fam_of = models.set_index("model_ID")["family"]
     nodes = nodes.assign(family=nodes["model_ID"].map(fam_of))
     for j, f in enumerate(fams):
@@ -365,7 +368,7 @@ def figure_degrees(nodes, models, out_dir):
             ax.set_yscale("log")
             ax.set_xlabel(lab)
             if i == 0:
-                ax.set_title(FAMILY_LABEL.get(f, f), fontsize=9)
+                ax.set_title(FAMILY_LABEL.get(f, f), fontsize=8)
             if j == 0:
                 ax.set_ylabel("Nodes")
     fig.tight_layout()
@@ -373,9 +376,10 @@ def figure_degrees(nodes, models, out_dir):
 
 
 def figure_rules(models, out_dir):
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+    fig, axes = plt.subplots(1, 2, figsize=(6, 2.8))
     _box_by_family(axes[0], models, "n_mutations", "Mutation operations per model", log=True)
     _box_by_family(axes[1], models, "rules_changed", "Rules with a different function", log=True)
+    fig.tight_layout()
     _save(fig, out_dir, "fig3_rule_changes")
 
 
@@ -383,7 +387,7 @@ def figure_outputs(ctx, models, out_dir):
     fams = _fams(models)
     fam_of = models.set_index("model_ID")["family"]
     c = ctx.assign(family=ctx["model_ID"].map(fam_of))
-    fig, ax = plt.subplots(figsize=(8, 4))
+    fig, ax = plt.subplots(figsize=(6, 3))
     data = [c.loc[c["family"] == f, "live_ratio"].to_numpy(float) for f in fams]
     vp = ax.violinplot(data, showmedians=True)
     for body, f in zip(vp["bodies"], fams):
@@ -394,6 +398,7 @@ def figure_outputs(ctx, models, out_dir):
     ax.set_xticks(range(1, len(fams) + 1), [FAMILY_LABEL.get(f, f) for f in fams], rotation=35, ha="right")
     ax.set_ylabel("Live cells at the end / initial cells\n(mean over replicates, per context)")
     ax.grid(axis="y", alpha=0.3)
+    fig.tight_layout()
     _save(fig, out_dir, "fig4_offline_outputs")
 
 
@@ -402,7 +407,7 @@ def figure_groups(models, out_dir):
     cols = [("nodes", "Nodes"), ("arcs", "Arcs"), ("rules_changed", "Rules with a different function"),
             ("n_mutations", "Mutation operations"), ("live_ratio_mean", "Mean live / initial cells"),
             ("live_ratio_std", "SD of live / initial cells")]
-    fig, axes = plt.subplots(2, 3, figsize=(13, 7))
+    fig, axes = plt.subplots(2, 3, figsize=(7.5, 4.8))
     for ax, (col, lab) in zip(axes.ravel(), cols):
         pos = np.arange(len(fams))
         for k, g in enumerate(GROUPS.values()):
@@ -414,7 +419,7 @@ def figure_groups(models, out_dir):
             for b in bp["boxes"]:
                 b.set_facecolor(GROUP_COLOR[g])
         ax.set_xticks(pos, [FAMILY_LABEL.get(f, f) for f in fams], rotation=35, ha="right", fontsize=8)
-        ax.set_title(lab, fontsize=10)
+        ax.set_title(lab, fontsize=9)
         ax.grid(axis="y", alpha=0.3)
     handles = [plt.Rectangle((0, 0), 1, 1, color=GROUP_COLOR[g]) for g in GROUPS.values()]
     fig.legend(handles, [GROUP_LABEL[g] for g in GROUPS.values()], loc="upper center", ncol=2, frameon=False)

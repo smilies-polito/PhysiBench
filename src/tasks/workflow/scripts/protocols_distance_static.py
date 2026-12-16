@@ -1,10 +1,13 @@
 """Structural distances between the released models (change regulatory-graph-structural-distances).
 
 Each model becomes its regulatory graph (regulatory_graph.py): matrices P and N,
-rows = targets, columns = regulators. Three library distances, used as they are
-with their default parameters (no own solver, no restarts):
+rows = targets, columns = regulators. Three distances with default parameters (no own
+solver, no restarts); PD and NGW are the library functions as they are:
 
-  IpsenMikhailov      netrd.distance.IpsenMikhailov, undirected unsigned graph P|N
+  IpsenMikhailov      formula of netrd.distance.IpsenMikhailov (hwhm 0.08), undirected
+                      unsigned graph P|N, with each spectral density normalized by the
+                      node count of its own graph (netrd 0.3.0 uses the count of the
+                      first graph for both; change ipsen-mikhailov-size-normalization)
   PortraitDivergence  netrd.distance.PortraitDivergence, directed unsigned graph P|N,
                       arcs regulator -> target
   NetworkGW           ot.batch.solve_gromov_batch, edge vector (P, N) for each ordered
@@ -42,10 +45,16 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import physibench_palette as pal
+# Figures are drawn at about the width they are printed (text width, ~6 in), so 9 pt
+# text stays about 7 pt or more on paper (change ipsen-mikhailov-size-normalization).
+plt.rcParams["font.size"] = 9
 import networkx as nx
 import numpy as np
 import netrd
 from ot.batch import solve_gromov_batch
+from scipy.integrate import quad
+from scipy.linalg import eigh
+from scipy.sparse.csgraph import laplacian
 
 from regulatory_graph import regulatory_graph, edge_rows
 
@@ -88,9 +97,30 @@ def prepare(measure, P, N):
     raise ValueError(measure)
 
 
+IM_HWHM = 0.08   # netrd default
+IM_NOTE = ("IpsenMikhailov: netrd formula, each spectral density normalized by the node count "
+           "of its own graph (netrd 0.3.0 uses the first graph's count for both)")
+
+
+def ipsen_mikhailov(G1, G2, hwhm=IM_HWHM):
+    """Steps of netrd 0.3.0 _im_distance, with norm_k = (n_k - 1) pi/2 - sum arctan(-w_k/hwhm)
+    for each graph k, so that both densities integrate to 1. Equal to netrd for graphs of
+    equal size; symmetric in the argument order."""
+    dens = []
+    for G in (G1, G2):
+        A = nx.to_numpy_array(G)
+        w = np.sqrt(np.abs(eigh(laplacian(A, normed=False))[0][1:]))
+        norm = (len(A) - 1) * np.pi / 2 - np.sum(np.arctan(-w / hwhm))
+        dens.append((w, norm))
+    (w1, n1), (w2, n2) = dens
+    d1 = lambda x: np.sum(hwhm / ((x - w1) ** 2 + hwhm ** 2)) / n1
+    d2 = lambda x: np.sum(hwhm / ((x - w2) ** 2 + hwhm ** 2)) / n2
+    return np.sqrt(quad(lambda x: (d1(x) - d2(x)) ** 2, 0, np.inf, limit=100)[0])
+
+
 def distance(measure, a, b):
     if measure == "IpsenMikhailov":
-        return float(netrd.distance.IpsenMikhailov().dist(a, b))
+        return float(ipsen_mikhailov(a, b))
     if measure == "PortraitDivergence":
         return float(netrd.distance.PortraitDivergence().dist(a, b))
     if measure == "NetworkGW":
@@ -205,17 +235,23 @@ def family_segments(families):
 
 def plot_heatmaps(mats, families, path, title):
     seg = family_segments(families)
-    fig, axes = plt.subplots(1, len(mats), figsize=(6.5 * len(mats), 6))
+    fig, axes = plt.subplots(1, len(mats), figsize=(2.6 * len(mats), 2.5))
     for ax, (measure, D) in zip(np.atleast_1d(axes), mats.items()):
         im = ax.imshow(D, cmap=pal.sequential_cmap(), interpolation="nearest")
-        fig.colorbar(im, ax=ax, fraction=0.046)
+        fig.colorbar(im, ax=ax, fraction=0.046).ax.tick_params(labelsize=8)
         for _, s, _e in seg[1:]:
             ax.axvline(s - 0.5, color="white", lw=0.8)
             ax.axhline(s - 0.5, color="white", lw=0.8)
         ticks = [(s + e - 1) / 2 for _, s, e in seg]
+        # Small families (e.g. TNF cell fate) put two labels on top of each other:
+        # labels at least 11% of the axis apart, moved upwards from the last one.
+        gap = 0.11 * len(families)
+        for i in range(len(ticks) - 2, -1, -1):
+            ticks[i] = min(ticks[i], ticks[i + 1] - gap)
         labels = [f.replace("_", " ") for f, _, _ in seg]
         ax.set_xticks(ticks, labels, rotation=90, fontsize=8)
         ax.set_yticks(ticks, labels, fontsize=8)
+        ax.tick_params(length=0)
         ax.set_title(measure)
     fig.suptitle(title)
     fig.tight_layout()
@@ -224,7 +260,7 @@ def plot_heatmaps(mats, families, path, title):
 
 
 def plot_within_between(mats, families, path, title):
-    fig, axes = plt.subplots(1, len(mats), figsize=(5 * len(mats), 5))
+    fig, axes = plt.subplots(1, len(mats), figsize=(2.5 * len(mats), 2.8))
     for ax, (measure, D) in zip(np.atleast_1d(axes), mats.items()):
         w, b = within_between(D, families)
         vp = ax.violinplot([w, b], showmedians=True)
@@ -234,7 +270,7 @@ def plot_within_between(mats, families, path, title):
         for part in ("cbars", "cmins", "cmaxes", "cmedians"):
             vp[part].set_color(pal.INK_SOFT)
         ax.boxplot([w, b], widths=0.12, showfliers=False, medianprops={"color": pal.INK})
-        ax.set_xticks([1, 2], ["within family", "between families"])
+        ax.set_xticks([1, 2], ["within\nfamily", "between\nfamilies"])
         ax.set_ylabel("distance")
         ax.set_title(f"{measure}\nratio of means = {w.mean() / b.mean():.3f}")
     fig.suptitle(title)

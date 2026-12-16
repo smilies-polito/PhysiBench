@@ -2,6 +2,11 @@
 **__pycache__/
 container.sif
 output/*
+# Released record of the parent-interface assignments (paper: "released ... alongside the pool"):
+# the directory must be re-included first, or git cannot re-include its file.
+!output/interface/
+output/interface/*
+!output/interface/interface_assignment.jsonl
 data/*
 # Released definition of the dataset (change offline-dataset-simulations): the
 # directory must be re-included first, or git cannot re-include its files.

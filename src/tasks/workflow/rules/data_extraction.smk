@@ -13,10 +13,46 @@ import json as _json_extraction
 EXTRACTION_ACCOUNTS = _json_extraction.dumps(dict(config["EXTRACTION_HPC"], remote_url=config["remote_url"]))
 # TEST ONLY (task 8.1), all off by default (keys absent or null):
 #   test_selected_models     list of the selected models instead of model_selection.json
+#   (for other models of the suite use extraction_models, below)
 #   test_offline_contexts    offline contexts among which the reuse test chooses (the first K)
 #   test_extraction_contexts context numbers of the extraction and of the manifest (e.g. "1,2,216")
 if config.get("test_selected_models"):
     SELECTED_MODELS = config["test_selected_models"]
+# Other models of the suite on the same contexts: extraction_models in config.yaml is a
+# list of model_ID of final_pool.csv (null = the 60 of model_selection.json). The list is
+# written in extraction_models_dir, in the format of model_selection.json, and replaces it
+# for conversion, extraction and manifest; the model files come from selected_pool.
+# Working files, markers and exported dataset also move to extraction_models_dir, so the
+# released dataset is never touched. Seeds, contexts and initial conditions are unchanged.
+if config.get("extraction_models"):
+    import csv as _csv_extraction, os as _os_extraction
+    if config.get("test_selected_models"):
+        raise ValueError("set extraction_models or test_selected_models, not both")
+    _ids = [int(x) for x in config["extraction_models"]]
+    if len(set(_ids)) != len(_ids):
+        raise ValueError(f"extraction_models: duplicated model_ID in {_ids}")
+    with open(config["filtering_output_dir"] + "/final_pool.csv") as _f:
+        _suite = {int(r["model_ID"]): r for r in _csv_extraction.DictReader(_f)}
+    _missing = [i for i in _ids if i not in _suite]
+    if _missing:
+        raise ValueError(f"extraction_models: model_ID not in final_pool.csv: {_missing}")
+    _text = _json_extraction.dumps([{"reference_model": _suite[i]["family"], "variant_ID": _suite[i]["model"],
+                                     "model_ID": i} for i in _ids], indent=1) + "\n"
+    _base = config["extraction_models_dir"]
+    config["extraction_work_dir"] = _base + "/work"
+    config["extraction_times_dir"] = _base + "/work/times"
+    config["extraction_done_file"] = _base + "/work/extraction.done"
+    config["conversion_done_file"] = _base + "/conversion_done.json"
+    config["extraction_results_dir"] = _base + "/dataset"
+    SELECTED_MODELS = _base + "/model_list.json"
+    _os_extraction.makedirs(_os_extraction.path.dirname(SELECTED_MODELS), exist_ok=True)
+    # Rewritten only when the list changes, so that the file date stays the same.
+    if not _os_extraction.path.exists(SELECTED_MODELS) or open(SELECTED_MODELS).read() != _text:
+        with open(SELECTED_MODELS, "w") as _f:
+            _f.write(_text)
+EXPORT_DONE = (config["extraction_models_dir"] + "/dataset_export.json" if config.get("extraction_models")
+               else config["release_dir"] + "/dataset_export.json")
+SELECTION_FROM_POOL = bool(config.get("test_selected_models") or config.get("extraction_models"))
 TEST_REUSE = (f"--test-contexts {','.join(str(c) for c in range(1, int(config['test_offline_contexts']) + 1))}"
               if config.get("test_offline_contexts") else "")
 TEST_EXTRACTION = (f"--test-contexts {config['test_extraction_contexts']}"
@@ -156,7 +192,7 @@ rule data_extraction_hpc:
         test = TEST_EXTRACTION,
         # With the forced test list the models may not be among the filtered ones:
         # their files are taken from the selected_pool (same family/V.bnd structure).
-        input_pool = (config["selected_pool_dir"] if config.get("test_selected_models")
+        input_pool = (config["selected_pool_dir"] if SELECTION_FROM_POOL
                       else config["filtered_output_dir_flattened"]),
     shell:
         """
@@ -291,11 +327,11 @@ rule export_dataset_files:
         initial_conditions = config["initial_conditions_file"],
         script = "workflow/scripts/export_dataset_files.py",
     output:
-        done = config["release_dir"] + "/dataset_export.json",
+        done = EXPORT_DONE,
     params:
         dataset_root = config["extraction_results_dir"],
         work_dir = config["extraction_work_dir"],
-        selection = config["filtering_output_dir"] + "/model_selection.json",
+        selection = SELECTED_MODELS,
         n_contexts = config["extraction_number_of_contexts"],
         replicates = config["REPLICATES"],
         workers = config["EXPORT_NUM_PROCESSES"],
